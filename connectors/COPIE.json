@@ -1,0 +1,395 @@
+{
+  "version": 1,
+  "source": "https://github.com/Jazzyrux/sextant",
+  "sourceCommit": "ebb9ea29668b66225288b74ed0e8147df85975f2",
+  "sourceDate": "2026-12-16T12:37:50+00:00",
+  "copiedAt": "2026-12-16T12:59:23.765Z",
+  "root": "connectors/",
+  "note": "Copie intégrale, sans modification de contenu : l’arborescence interne de sextant est conservée sous connectors/. Aucun fichier .env ni secret.",
+  "totals": {
+    "files": 76,
+    "bytes": 3167283
+  },
+  "files": [
+    {
+      "path": "docs/ENTERPRISE-CONNECTORS.md",
+      "bytes": 27684,
+      "sha256": "4742ab4485f9d23a89694ab2b03687f2f73ecda41b7df67337d36b1373dfc043"
+    },
+    {
+      "path": "scripts/check-connector-docs.mjs",
+      "bytes": 5923,
+      "sha256": "f0793bd8c6cbc46fba7354493cbd8f17c6f0f81c039fec59abd847b01a038a87"
+    },
+    {
+      "path": "scripts/generate-connector-docs.mjs",
+      "bytes": 3679,
+      "sha256": "2f2b3ddce78a125d9289a8cc1cedb2c04812acff59e92746e8a5cad13276a31a"
+    },
+    {
+      "path": "server/security/connectionVault.js",
+      "bytes": 10031,
+      "sha256": "ccd1e7b74d9e186df192a5593bd45c278eac77d5001d1d1db6ca990d6892e01d"
+    },
+    {
+      "path": "server/vectors/crypto.js",
+      "bytes": 4980,
+      "sha256": "141aa41ee9f0b85f7ee5cdba766ec1e174cbfde4cc822f193639c8fe3fa843d1"
+    },
+    {
+      "path": "services/shared/numbers.js",
+      "bytes": 2914,
+      "sha256": "429e36110c2677b397a5c56577a9b861368959af89e488c97d12ec492fdc2b45"
+    },
+    {
+      "path": "services/shared/readers.js",
+      "bytes": 567,
+      "sha256": "ec948629a63f03117850abaf2a009261c710f79bdfc18bbd077dcd374d8d2555"
+    },
+    {
+      "path": "services/shared/write.js",
+      "bytes": 1030,
+      "sha256": "d97895e877dc81994edb00f4aff666519aa830bcafc43622a71c8b36e6676279"
+    },
+    {
+      "path": "services/starnet/agents/adapters/b2.test.mjs",
+      "bytes": 3614,
+      "sha256": "fcf93fa90da880eec84cc885b379f1a53cb9110c2320562f24558b2c709d130d"
+    },
+    {
+      "path": "services/starnet/agents/adapters/mysql.js",
+      "bytes": 1642,
+      "sha256": "c218f120542ef769b89602ee4e57f30e95b9a2bc9a6fd026ce429324d6916a97"
+    },
+    {
+      "path": "services/starnet/agents/adapters/mysql.test.mjs",
+      "bytes": 1878,
+      "sha256": "781d1a462801312f3a443e24d90fde4a2cac038b33e3e8a3babe86531386fdee"
+    },
+    {
+      "path": "services/starnet/agents/adapters/netsuite.js",
+      "bytes": 4755,
+      "sha256": "2cfb119591374db69a16b018522ab04b46c3b6390aff5dfcaab8969a575a4b3d"
+    },
+    {
+      "path": "services/starnet/agents/adapters/netsuite.test.mjs",
+      "bytes": 3082,
+      "sha256": "a36ca20d803b11487e8f24ec0d5ace759045b0d57baa6ea5ffc34d09c1902aa8"
+    },
+    {
+      "path": "services/starnet/agents/adapters/postgres.js",
+      "bytes": 1481,
+      "sha256": "0525941d5208231db39947d5b4e4a73a6c8d5b583b2c2f52f342d23783f702e6"
+    },
+    {
+      "path": "services/starnet/agents/adapters/postgres.test.mjs",
+      "bytes": 1941,
+      "sha256": "9af936e5f6b4580e4815522d842943254e0bfb8ca235ed10388ea24f6431bfb1"
+    },
+    {
+      "path": "services/starnet/agents/adapters/probe.js",
+      "bytes": 1194,
+      "sha256": "82920232f53d3a553e85e3213a7b29cf45e78ae8bcb37704393a8765b27820a8"
+    },
+    {
+      "path": "services/starnet/agents/adapters/s3-archive.js",
+      "bytes": 15403,
+      "sha256": "265512d2cecb607f8c78b936b02fe065197752a5d0e819f1b8c5f4fe35f25713"
+    },
+    {
+      "path": "services/starnet/agents/adapters/s3-archive.test.mjs",
+      "bytes": 8536,
+      "sha256": "df00f14104d217ab7cd0c9c1cec0aa061de6c4c75dbd6b9db24169e7cd4ffe31"
+    },
+    {
+      "path": "services/starnet/agents/adapters/s3.js",
+      "bytes": 11996,
+      "sha256": "b9235783aa8b8a3a3024db542eb05575fed545dd429ddf64c668407939eaa043"
+    },
+    {
+      "path": "services/starnet/agents/adapters/s3.test.mjs",
+      "bytes": 4216,
+      "sha256": "d72869118c4236a41cc4306e5ca95398c408001809224e0e4b82fd0248fcfed2"
+    },
+    {
+      "path": "services/starnet/agents/administrativeDivisions.js",
+      "bytes": 19171,
+      "sha256": "0e93ac5687f5d7fd55f6675b25e906a0f4a30f13fc29dbf3c147bacbdfa113e0"
+    },
+    {
+      "path": "services/starnet/agents/armyLifecycle.js",
+      "bytes": 2117,
+      "sha256": "f748aceafec5a8836b1b4b7a168bfbb72d620756b37f9c201726654422df3c55"
+    },
+    {
+      "path": "services/starnet/agents/bulkDirectories.js",
+      "bytes": 48153,
+      "sha256": "221d9b0b80c4b882aaa274665f8510a864333bf179a21285b713a7f46e151e01"
+    },
+    {
+      "path": "services/starnet/agents/communeIndex.js",
+      "bytes": 17361,
+      "sha256": "6235f7dea109bc5796e876d391b1bcf25ec1789400dc1080595d139677bd40a3"
+    },
+    {
+      "path": "services/starnet/agents/companyRows.js",
+      "bytes": 8045,
+      "sha256": "68da2fb9b59c652589f259572233ceb399c3068c8b4b67d4541bd7d4659b8ee6"
+    },
+    {
+      "path": "services/starnet/agents/connectorSmith.js",
+      "bytes": 51575,
+      "sha256": "6e060d96995661d9ea006816cceffca2039edd3b1991f912ca7a88d7f747d8e0"
+    },
+    {
+      "path": "services/starnet/agents/connectorSmith.test.mjs",
+      "bytes": 5237,
+      "sha256": "08a7a5af239780aa846a7ef69939867e26034109cd1a0eacd7a91e70922d2f56"
+    },
+    {
+      "path": "services/starnet/agents/connectors.test.mjs",
+      "bytes": 6294,
+      "sha256": "304889040814c99fbbedaee96c3ab27f67e28956a8a1049ce24b279467dc322f"
+    },
+    {
+      "path": "services/starnet/agents/countryArmy.js",
+      "bytes": 19040,
+      "sha256": "8c5481ed1d53c426d6f0be682f599fc4e7fecf4ef7a0d88e3ce1138070dbd2bf"
+    },
+    {
+      "path": "services/starnet/agents/countryMacroIntegration.js",
+      "bytes": 56619,
+      "sha256": "a48a9dc6e2b259607dd3d40f30a312037763a1b58e30d0e8cd272ed54523783d"
+    },
+    {
+      "path": "services/starnet/agents/countryRollup.js",
+      "bytes": 3095,
+      "sha256": "6b01bd3fc18c215d83c9d954027c598291aa56d1095bcbe0394b5b1914c835ed"
+    },
+    {
+      "path": "services/starnet/agents/dedupe.js",
+      "bytes": 4210,
+      "sha256": "46bcfbd8e87b57cbddbdec520347320f852a2ba45999b038f73de683c7f6c5dc"
+    },
+    {
+      "path": "services/starnet/agents/enterpriseConnectors.js",
+      "bytes": 47202,
+      "sha256": "f45feb87a59862efad83f2a93c30e34fbc7f6a4c9e078088fbcb310a8c6ec46e"
+    },
+    {
+      "path": "services/starnet/agents/enterpriseConnectors.test.mjs",
+      "bytes": 7948,
+      "sha256": "756438069483676ab72a628c55b8f61d8f51732adb0a8a1e3afc7b5fc504e52e"
+    },
+    {
+      "path": "services/starnet/agents/fetchPublic.js",
+      "bytes": 5708,
+      "sha256": "137c55be78483c7597657e7a951584938725f3fdc30bed54cb8f15ee1d1dfae0"
+    },
+    {
+      "path": "services/starnet/agents/integrationArmy.js",
+      "bytes": 44704,
+      "sha256": "2783c81394f34908df90716f1e0b57474fc3454938114ce811c0ee908c59a53a"
+    },
+    {
+      "path": "services/starnet/agents/keylessSources.js",
+      "bytes": 31299,
+      "sha256": "b5a99da6a6cf3cdda8ee642ebb2249c0beec394060ef73721e6dcf1ea43c402b"
+    },
+    {
+      "path": "services/starnet/agents/keylessSources.test.mjs",
+      "bytes": 8578,
+      "sha256": "a38e0adcfbd9eb24c239817e7e10bfefd76c5a39238955fcd8ab3a6d0817a892"
+    },
+    {
+      "path": "services/starnet/agents/layerItems.js",
+      "bytes": 3156,
+      "sha256": "9096fb374356d7ca437ec920b37fe71fee1e0ecaee10521fe113d1081c57b8e0"
+    },
+    {
+      "path": "services/starnet/agents/macroSources.js",
+      "bytes": 15873,
+      "sha256": "1aa9e36c91d586ae81b834bc88d3feab315262623af5e0dc356661c7c0d5cea5"
+    },
+    {
+      "path": "services/starnet/agents/macroWorld.js",
+      "bytes": 34042,
+      "sha256": "02acdab2cb4d068d447992f7447d2b178860b0c03f17ed5a5df244974193e13d"
+    },
+    {
+      "path": "services/starnet/agents/mcpClient.js",
+      "bytes": 6814,
+      "sha256": "5c7bedf70333744184e82a32522a2cebe3cc92d95537976cca8d1bfb38bdc4e0"
+    },
+    {
+      "path": "services/starnet/agents/mcpDataRead.js",
+      "bytes": 7101,
+      "sha256": "e01bd27dc7f84ab19d6e6c39b821233bad9e1b10c4a2049f0a2c5bf15f8829de"
+    },
+    {
+      "path": "services/starnet/agents/mcpDataRead.test.mjs",
+      "bytes": 5522,
+      "sha256": "10cb79553c99f5bf63ecea9b768fac96808c7e11a7b5d52d8f9acceb2cb37e62"
+    },
+    {
+      "path": "services/starnet/agents/mcpDiscovery.js",
+      "bytes": 14648,
+      "sha256": "b8e976efdff9ac2c3e728cc06fd6242af12ba136fac9b62936f6f6a25f7a52a1"
+    },
+    {
+      "path": "services/starnet/agents/mcpDiscovery.test.mjs",
+      "bytes": 5557,
+      "sha256": "ebf4d40f2b2761fe94d4055cba33e2ef4636e441b02bc2d84ddf28f355093221"
+    },
+    {
+      "path": "services/starnet/agents/mcpIntegration.js",
+      "bytes": 6024,
+      "sha256": "d50b2bd13cdbb4b97e4f177cd1ea7914a70790bc9a61af8f7644a8cafcfcfa1e"
+    },
+    {
+      "path": "services/starnet/agents/mcpOAuth.js",
+      "bytes": 12974,
+      "sha256": "435cb0dd073e15fa8fd2e15f05c989799798b56a1a3b86f8d08f7d412d334298"
+    },
+    {
+      "path": "services/starnet/agents/mcpRecipes.js",
+      "bytes": 9680,
+      "sha256": "ce969d74590c992b2a74a8d296ffe6c202fd2e69fcd880eb79fe2f1c4b72e9dc"
+    },
+    {
+      "path": "services/starnet/agents/mcpRecipes.test.mjs",
+      "bytes": 4424,
+      "sha256": "159ca6bd0e9e3e8a45fb2f35739311d866a434076d36e965bb8672c4bb4cc574"
+    },
+    {
+      "path": "services/starnet/agents/mcpTokenAgent.js",
+      "bytes": 17029,
+      "sha256": "9386d1f821003fefc955762b8005afcc80a6571967508428f930505714684288"
+    },
+    {
+      "path": "services/starnet/agents/mcpTokens.js",
+      "bytes": 4033,
+      "sha256": "2eaae9ce8b1f7dda3f62c52f00cabe07a3440f09d2edcb255990a05df39fd41c"
+    },
+    {
+      "path": "services/starnet/agents/mcpTokens.test.mjs",
+      "bytes": 12122,
+      "sha256": "66bc704ef6d35fd593d28a509b2aeacc044e2eb370dcc43587b94bcc3085a3a4"
+    },
+    {
+      "path": "services/starnet/agents/nameMatch.js",
+      "bytes": 1810,
+      "sha256": "1c73335534610bcdb63efa4b62253ed3189e160420c9b403b9a8f8534e185eb5"
+    },
+    {
+      "path": "services/starnet/agents/placeIndex.js",
+      "bytes": 4334,
+      "sha256": "63bf6a687e374a21e9b7ee866b0e90f5d102ba0a087bbfc0d896f98e804bc3c6"
+    },
+    {
+      "path": "services/starnet/agents/portalDiscovery.js",
+      "bytes": 10478,
+      "sha256": "14ee8f6dfaf44ae1f9d5b1a2e4e722da838f3527c64f9b68822268ddd1444d1a"
+    },
+    {
+      "path": "services/starnet/agents/registries.js",
+      "bytes": 41815,
+      "sha256": "710100d56babdb8120d0560bc8966754b8200ce5316737c9a5d0032db8d9533c"
+    },
+    {
+      "path": "services/starnet/agents/registryIntegration.test.mjs",
+      "bytes": 8257,
+      "sha256": "00bde3b42c45f03c95534d90a338da3d996e2bac1fb887597a3c105c6db7a22a"
+    },
+    {
+      "path": "services/starnet/agents/researchCandidates.js",
+      "bytes": 12786,
+      "sha256": "48e04ffaca8551c0741177ad2a2e8e0e603bfba21ebba9d6371c0675a70d5f19"
+    },
+    {
+      "path": "services/starnet/agents/revitSources.js",
+      "bytes": 9762,
+      "sha256": "82360402819a26ba50d55035f05ad1ace818cc914d5d645005f7f2255cfc02f1"
+    },
+    {
+      "path": "services/starnet/agents/sectors.js",
+      "bytes": 27356,
+      "sha256": "74010f0f22e53a2749155ddae98ee983b7b5cea306b1d2410c8eb4f1c1952313"
+    },
+    {
+      "path": "services/starnet/agents/sourceDiscovery.js",
+      "bytes": 6491,
+      "sha256": "e9858a984d470cd0424ecbc8fa2adb6ae4072d0f30b60ace1a49c144fad36200"
+    },
+    {
+      "path": "services/starnet/agents/sourceInventory.js",
+      "bytes": 14808,
+      "sha256": "a484e5a8219299f1d0481c00e201055732afd4a7cf85d3bd05287941ec20e4d1"
+    },
+    {
+      "path": "services/starnet/agents/sourceScout.js",
+      "bytes": 4588,
+      "sha256": "2c37a61c380bf143bdd5af4dd3127511cdbe3a9567388895054fe7df02c80802"
+    },
+    {
+      "path": "services/starnet/agents/stateLock.js",
+      "bytes": 5847,
+      "sha256": "1f6af55adb4b9f2280bfe075a884a4a2d5ef046a805eb1c35fa40b729fff4083"
+    },
+    {
+      "path": "services/starnet/agents/store.js",
+      "bytes": 51943,
+      "sha256": "999566eae2ed0055dca14c364e94c46e899e976946b391d1d614caf2bf680639"
+    },
+    {
+      "path": "services/starnet/agents/visualScraper.js",
+      "bytes": 13029,
+      "sha256": "2c8d8baaf5ed273e8c84984fa919924beff7ce0dc18a03cf2a6f04cdeb5bd65f"
+    },
+    {
+      "path": "services/starnet/agents/worldRegisters.js",
+      "bytes": 47680,
+      "sha256": "4c16ff7f9a6414d57830856ce6c0788eaaf834d8fa28653ffc5186a0218072bd"
+    },
+    {
+      "path": "services/starnet/agents/worldRegisters.test.mjs",
+      "bytes": 3414,
+      "sha256": "e12b805f7ca4b2900f51e610b1b1fadce8f00009400a319fe70d82d46221ca62"
+    },
+    {
+      "path": "services/starnet/agents/zipArchive.js",
+      "bytes": 9453,
+      "sha256": "ce9d071a3a5008ca63bffb30e90ebfd54060f3e13998790bbfb80b96efdba415"
+    },
+    {
+      "path": "src/live/citizenSensors.json",
+      "bytes": 844578,
+      "sha256": "ded3189f78ae841e7040750b005cd7aa19c0225961a52712f6de56aceb0af498"
+    },
+    {
+      "path": "src/live/extraSources.json",
+      "bytes": 2531,
+      "sha256": "7ad1b47f46477b6aa211a36c1e29d8e87e5100d473e434b259b4cbe07fc160fb"
+    },
+    {
+      "path": "src/live/protocols.mjs",
+      "bytes": 2657,
+      "sha256": "cac5fdab3cf486f2a90ca64c1437af0f756208e3facc09b4ff83bd40aaa4f1b9"
+    },
+    {
+      "path": "src/live/registry.mjs",
+      "bytes": 12000,
+      "sha256": "878c8f156ad4e9cc6bbb26c2305a3eb7a75f2f90a77f256394afdaca4639d408"
+    },
+    {
+      "path": "src/live/sourceGroups.json",
+      "bytes": 4709,
+      "sha256": "55a7f113b0f0010a3e10a72eb35bcda0c684373c46e6cd7275d34aa494e8d05b"
+    },
+    {
+      "path": "src/live/sources.json",
+      "bytes": 1365056,
+      "sha256": "22b4af4dd8c9edb5ab611ecb96783a5bd836773fae4ad47fc7b33061f76ebd13"
+    }
+  ]
+}
