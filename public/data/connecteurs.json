@@ -1,0 +1,2087 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-16T13:05:33.732Z",
+  "source": {
+    "repo": "https://github.com/Jazzyrux/sextant",
+    "commit": "ebb9ea29668b66225288b74ed0e8147df85975f2",
+    "copy": "connectors/COPIE.json",
+    "module": "connectors/index.js"
+  },
+  "honesty": "Relevé calculé sans identifiant et sans serveur : tous les connecteurs sont « config manquante » ou « sonde indisponible » sur le site statique. Une sonde réelle exige un serveur Node et les variables listées.",
+  "stateLabels": {
+    "ready": "disponible",
+    "needs-config": "config manquante",
+    "needs-adapter": "sonde indisponible"
+  },
+  "summary": {
+    "enterprise": 72,
+    "keyless": 31,
+    "accountRequired": 9,
+    "registers": 85
+  },
+  "inventory": {
+    "version": 1,
+    "kind": "enterprise",
+    "counts": {
+      "total": 72,
+      "ready": 0,
+      "needs-config": 72,
+      "needs-adapter": 0
+    },
+    "operationalProbes": 55,
+    "categories": [
+      "cdp",
+      "commerce",
+      "communication",
+      "crm",
+      "database",
+      "elt",
+      "erp",
+      "finance",
+      "marketing",
+      "productivity",
+      "project",
+      "spreadsheet",
+      "storage",
+      "support",
+      "warehouse"
+    ],
+    "entries": [
+      {
+        "id": "salesforce",
+        "label": "Salesforce",
+        "vendor": "Salesforce",
+        "category": "crm",
+        "description": "Comptes, contacts, opportunités, activités et propriétaires.",
+        "data": [
+          "accounts",
+          "contacts",
+          "opportunities",
+          "activities"
+        ],
+        "requires": [
+          "SALESFORCE_INSTANCE_URL",
+          "SALESFORCE_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "SALESFORCE_INSTANCE_URL",
+          "SALESFORCE_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "hubspot",
+        "label": "HubSpot",
+        "vendor": "HubSpot",
+        "category": "crm",
+        "description": "Contacts, sociétés, deals, tickets et activités.",
+        "data": [
+          "contacts",
+          "companies",
+          "deals",
+          "tickets"
+        ],
+        "requires": [
+          "HUBSPOT_PRIVATE_APP_TOKEN"
+        ],
+        "auth": "private-app-token",
+        "adapter": "http",
+        "docs": "https://developers.hubspot.com/docs/api/crm/understanding-the-crm",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "HUBSPOT_PRIVATE_APP_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "pipedrive",
+        "label": "Pipedrive",
+        "vendor": "Pipedrive",
+        "category": "crm",
+        "description": "Organisations, personnes, deals et pipelines.",
+        "data": [
+          "organizations",
+          "persons",
+          "deals",
+          "pipelines"
+        ],
+        "requires": [
+          "PIPEDRIVE_API_TOKEN"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://developers.pipedrive.com/docs/api/v1",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "PIPEDRIVE_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "zoho-crm",
+        "label": "Zoho CRM",
+        "vendor": "Zoho",
+        "category": "crm",
+        "description": "Comptes, contacts, deals et modules personnalisés.",
+        "data": [
+          "accounts",
+          "contacts",
+          "deals"
+        ],
+        "requires": [
+          "ZOHO_API_DOMAIN",
+          "ZOHO_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://www.zoho.com/crm/developer/docs/api/v8/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "ZOHO_API_DOMAIN",
+          "ZOHO_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "dynamics-365",
+        "label": "Microsoft Dynamics 365",
+        "vendor": "Microsoft",
+        "category": "crm",
+        "description": "Comptes, contacts, opportunités et activités Dataverse.",
+        "data": [
+          "accounts",
+          "contacts",
+          "opportunities",
+          "activities"
+        ],
+        "requires": [
+          "DYNAMICS_RESOURCE_URL",
+          "DYNAMICS_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://learn.microsoft.com/en-us/power-apps/developer/data-platform/webapi/overview",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "DYNAMICS_RESOURCE_URL",
+          "DYNAMICS_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "freshsales",
+        "label": "Freshsales",
+        "vendor": "Freshworks",
+        "category": "crm",
+        "description": "Contacts, comptes, deals et activités.",
+        "data": [
+          "contacts",
+          "accounts",
+          "deals"
+        ],
+        "requires": [
+          "FRESHSALES_DOMAIN",
+          "FRESHSALES_API_KEY"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://developers.freshworks.com/crm/api/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "FRESHSALES_DOMAIN",
+          "FRESHSALES_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "copper",
+        "label": "Copper CRM",
+        "vendor": "Copper",
+        "category": "crm",
+        "description": "Personnes, entreprises, opportunités et tâches.",
+        "data": [
+          "people",
+          "companies",
+          "opportunities",
+          "tasks"
+        ],
+        "requires": [
+          "COPPER_API_KEY",
+          "COPPER_EMAIL"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://developer.copper.com/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "COPPER_API_KEY",
+          "COPPER_EMAIL"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "close-crm",
+        "label": "Close",
+        "vendor": "Close",
+        "category": "crm",
+        "description": "Contacts, entreprises, opportunités et appels.",
+        "data": [
+          "contacts",
+          "companies",
+          "opportunities",
+          "activities"
+        ],
+        "requires": [
+          "CLOSE_API_KEY"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://developer.close.com/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "CLOSE_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "attio",
+        "label": "Attio",
+        "vendor": "Attio",
+        "category": "crm",
+        "description": "Objets, personnes, entreprises et listes.",
+        "data": [
+          "objects",
+          "people",
+          "companies",
+          "lists"
+        ],
+        "requires": [
+          "ATTIO_API_KEY"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://docs.attio.com/docs/overview",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "ATTIO_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "sap-s4hana",
+        "label": "SAP S/4HANA",
+        "vendor": "SAP",
+        "category": "erp",
+        "description": "Business partners, clients, fournisseurs et commandes.",
+        "data": [
+          "business-partners",
+          "customers",
+          "suppliers",
+          "orders"
+        ],
+        "requires": [
+          "SAP_BASE_URL",
+          "SAP_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "SAP_BASE_URL",
+          "SAP_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "netsuite",
+        "label": "Oracle NetSuite",
+        "vendor": "Oracle",
+        "category": "erp",
+        "description": "Clients, fournisseurs, factures et commandes.",
+        "data": [
+          "customers",
+          "vendors",
+          "invoices",
+          "sales-orders"
+        ],
+        "requires": [
+          "NETSUITE_ACCOUNT_ID",
+          "NETSUITE_CONSUMER_KEY",
+          "NETSUITE_CONSUMER_SECRET",
+          "NETSUITE_TOKEN_ID",
+          "NETSUITE_TOKEN_SECRET"
+        ],
+        "auth": "oauth1-token",
+        "adapter": "oauth",
+        "docs": "https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "NETSUITE_ACCOUNT_ID",
+          "NETSUITE_CONSUMER_KEY",
+          "NETSUITE_CONSUMER_SECRET",
+          "NETSUITE_TOKEN_ID",
+          "NETSUITE_TOKEN_SECRET"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "odoo",
+        "label": "Odoo",
+        "vendor": "Odoo",
+        "category": "erp",
+        "description": "Partenaires, produits, commandes et factures.",
+        "data": [
+          "partners",
+          "products",
+          "sales",
+          "invoices"
+        ],
+        "requires": [
+          "ODOO_URL",
+          "ODOO_DB",
+          "ODOO_LOGIN",
+          "ODOO_API_KEY"
+        ],
+        "auth": "api-key",
+        "adapter": "json-rpc",
+        "docs": "https://www.odoo.com/documentation/18.0/developer/reference/external_api.html",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "ODOO_URL",
+          "ODOO_DB",
+          "ODOO_LOGIN",
+          "ODOO_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "business-central",
+        "label": "Microsoft Dynamics 365 Business Central",
+        "vendor": "Microsoft",
+        "category": "erp",
+        "description": "Clients, articles, commandes et écritures.",
+        "data": [
+          "customers",
+          "items",
+          "sales-orders",
+          "ledger"
+        ],
+        "requires": [
+          "BC_TENANT_ID",
+          "BC_CLIENT_ID",
+          "BC_CLIENT_SECRET",
+          "BC_ENVIRONMENT",
+          "BC_COMPANY_ID"
+        ],
+        "auth": "oauth2-client-credentials",
+        "adapter": "oauth",
+        "docs": "https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/api-reference/v2.0/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "BC_TENANT_ID",
+          "BC_CLIENT_ID",
+          "BC_CLIENT_SECRET",
+          "BC_ENVIRONMENT",
+          "BC_COMPANY_ID"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "sage-intacct",
+        "label": "Sage Intacct",
+        "vendor": "Sage",
+        "category": "finance",
+        "description": "Clients, fournisseurs, factures et dimensions.",
+        "data": [
+          "customers",
+          "vendors",
+          "invoices",
+          "dimensions"
+        ],
+        "requires": [
+          "SAGE_INTACCT_SENDER_ID",
+          "SAGE_INTACCT_SENDER_PASSWORD",
+          "SAGE_INTACCT_COMPANY_ID",
+          "SAGE_INTACCT_USER_ID",
+          "SAGE_INTACCT_USER_PASSWORD"
+        ],
+        "auth": "xml-gateway",
+        "adapter": "xml",
+        "docs": "https://developer.intacct.com/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "SAGE_INTACCT_SENDER_ID",
+          "SAGE_INTACCT_SENDER_PASSWORD",
+          "SAGE_INTACCT_COMPANY_ID",
+          "SAGE_INTACCT_USER_ID",
+          "SAGE_INTACCT_USER_PASSWORD"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "quickbooks",
+        "label": "QuickBooks Online",
+        "vendor": "Intuit",
+        "category": "finance",
+        "description": "Clients, factures, paiements et comptes.",
+        "data": [
+          "customers",
+          "invoices",
+          "payments",
+          "accounts"
+        ],
+        "requires": [
+          "QUICKBOOKS_ACCESS_TOKEN",
+          "QUICKBOOKS_REALM_ID"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/account",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "QUICKBOOKS_ACCESS_TOKEN",
+          "QUICKBOOKS_REALM_ID"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "xero",
+        "label": "Xero",
+        "vendor": "Xero",
+        "category": "finance",
+        "description": "Contacts, factures, paiements et comptes.",
+        "data": [
+          "contacts",
+          "invoices",
+          "payments",
+          "accounts"
+        ],
+        "requires": [
+          "XERO_ACCESS_TOKEN",
+          "XERO_TENANT_ID"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://developer.xero.com/documentation/api/accounting/overview",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "XERO_ACCESS_TOKEN",
+          "XERO_TENANT_ID"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "stripe",
+        "label": "Stripe",
+        "vendor": "Stripe",
+        "category": "finance",
+        "description": "Clients, abonnements, factures et paiements.",
+        "data": [
+          "customers",
+          "subscriptions",
+          "invoices",
+          "payments"
+        ],
+        "requires": [
+          "STRIPE_SECRET_KEY"
+        ],
+        "auth": "secret-key",
+        "adapter": "http",
+        "docs": "https://docs.stripe.com/api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "STRIPE_SECRET_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "chargebee",
+        "label": "Chargebee",
+        "vendor": "Chargebee",
+        "category": "finance",
+        "description": "Clients, abonnements, factures et revenus récurrents.",
+        "data": [
+          "customers",
+          "subscriptions",
+          "invoices"
+        ],
+        "requires": [
+          "CHARGEBEE_SITE",
+          "CHARGEBEE_API_KEY"
+        ],
+        "auth": "basic-api-key",
+        "adapter": "http",
+        "docs": "https://apidocs.chargebee.com/docs/api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "CHARGEBEE_SITE",
+          "CHARGEBEE_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "zuora",
+        "label": "Zuora",
+        "vendor": "Zuora",
+        "category": "finance",
+        "description": "Comptes, abonnements, factures et paiements.",
+        "data": [
+          "accounts",
+          "subscriptions",
+          "invoices",
+          "payments"
+        ],
+        "requires": [
+          "ZUORA_BASE_URL",
+          "ZUORA_CLIENT_ID",
+          "ZUORA_CLIENT_SECRET"
+        ],
+        "auth": "oauth2-client-credentials",
+        "adapter": "oauth",
+        "docs": "https://developer.zuora.com/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "ZUORA_BASE_URL",
+          "ZUORA_CLIENT_ID",
+          "ZUORA_CLIENT_SECRET"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "pennylane",
+        "label": "Pennylane",
+        "vendor": "Pennylane",
+        "category": "finance",
+        "description": "Clients, fournisseurs, factures et écritures (France).",
+        "data": [
+          "customers",
+          "suppliers",
+          "invoices",
+          "ledger"
+        ],
+        "requires": [
+          "PENNYLANE_API_TOKEN",
+          "PENNYLANE_COMPANY_ID"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://pennylane.readme.io/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "PENNYLANE_API_TOKEN",
+          "PENNYLANE_COMPANY_ID"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "tiime",
+        "label": "Tiime",
+        "vendor": "Tiime",
+        "category": "finance",
+        "description": "Comptabilité, clients, fournisseurs et factures (France).",
+        "data": [
+          "customers",
+          "suppliers",
+          "invoices"
+        ],
+        "requires": [
+          "TIIME_API_TOKEN"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://developers.tiime.fr/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "TIIME_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "shopify",
+        "label": "Shopify",
+        "vendor": "Shopify",
+        "category": "commerce",
+        "description": "Commandes, clients, produits, variantes et inventaire.",
+        "data": [
+          "orders",
+          "customers",
+          "products",
+          "inventory"
+        ],
+        "requires": [
+          "SHOPIFY_STORE_DOMAIN",
+          "SHOPIFY_ADMIN_TOKEN"
+        ],
+        "auth": "admin-api-token",
+        "adapter": "http",
+        "docs": "https://shopify.dev/docs/api/admin-rest",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "SHOPIFY_STORE_DOMAIN",
+          "SHOPIFY_ADMIN_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "woocommerce",
+        "label": "WooCommerce",
+        "vendor": "Automattic",
+        "category": "commerce",
+        "description": "Commandes, clients, produits et coupons.",
+        "data": [
+          "orders",
+          "customers",
+          "products",
+          "coupons"
+        ],
+        "requires": [
+          "WOOCOMMERCE_URL",
+          "WOOCOMMERCE_CONSUMER_KEY",
+          "WOOCOMMERCE_CONSUMER_SECRET"
+        ],
+        "auth": "consumer-key-secret",
+        "adapter": "http",
+        "docs": "https://woocommerce.github.io/woocommerce-rest-api-docs/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "WOOCOMMERCE_URL",
+          "WOOCOMMERCE_CONSUMER_KEY",
+          "WOOCOMMERCE_CONSUMER_SECRET"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "bigcommerce",
+        "label": "BigCommerce",
+        "vendor": "BigCommerce",
+        "category": "commerce",
+        "description": "Commandes, clients, produits et inventaire.",
+        "data": [
+          "orders",
+          "customers",
+          "products",
+          "inventory"
+        ],
+        "requires": [
+          "BIGCOMMERCE_STORE_HASH",
+          "BIGCOMMERCE_ACCESS_TOKEN"
+        ],
+        "auth": "access-token",
+        "adapter": "http",
+        "docs": "https://developer.bigcommerce.com/docs/rest-management",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "BIGCOMMERCE_STORE_HASH",
+          "BIGCOMMERCE_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "magento",
+        "label": "Adobe Commerce / Magento",
+        "vendor": "Adobe",
+        "category": "commerce",
+        "description": "Clients, commandes, produits et stocks.",
+        "data": [
+          "customers",
+          "orders",
+          "products",
+          "stock"
+        ],
+        "requires": [
+          "MAGENTO_BASE_URL",
+          "MAGENTO_ACCESS_TOKEN"
+        ],
+        "auth": "bearer-token",
+        "adapter": "http",
+        "docs": "https://developer.adobe.com/commerce/webapi/rest/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "MAGENTO_BASE_URL",
+          "MAGENTO_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "prestashop",
+        "label": "PrestaShop",
+        "vendor": "PrestaShop",
+        "category": "commerce",
+        "description": "Clients, commandes, produits et catégories.",
+        "data": [
+          "customers",
+          "orders",
+          "products",
+          "categories"
+        ],
+        "requires": [
+          "PRESTASHOP_URL",
+          "PRESTASHOP_API_KEY"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://devdocs.prestashop-project.org/8/webservice/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "PRESTASHOP_URL",
+          "PRESTASHOP_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "squarespace",
+        "label": "Squarespace Commerce",
+        "vendor": "Squarespace",
+        "category": "commerce",
+        "description": "Commandes, produits, clients et transactions.",
+        "data": [
+          "orders",
+          "products",
+          "customers",
+          "transactions"
+        ],
+        "requires": [
+          "SQUARESPACE_API_KEY"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://developers.squarespace.com/commerce-apis/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "SQUARESPACE_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "postgresql",
+        "label": "PostgreSQL",
+        "vendor": "PostgreSQL",
+        "category": "database",
+        "description": "Tables et vues d’un entrepôt ou d’une base applicative.",
+        "data": [
+          "tables",
+          "views",
+          "schemas"
+        ],
+        "requires": [
+          "POSTGRES_URL"
+        ],
+        "auth": "dsn",
+        "adapter": "driver",
+        "docs": "https://www.postgresql.org/docs/current/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "POSTGRES_URL"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "mysql",
+        "label": "MySQL / MariaDB",
+        "vendor": "Oracle / MariaDB",
+        "category": "database",
+        "description": "Tables et vues d’une base applicative.",
+        "data": [
+          "tables",
+          "views",
+          "schemas"
+        ],
+        "requires": [
+          "MYSQL_URL"
+        ],
+        "auth": "dsn",
+        "adapter": "driver",
+        "docs": "https://dev.mysql.com/doc/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "MYSQL_URL"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "sql-server",
+        "label": "Microsoft SQL Server",
+        "vendor": "Microsoft",
+        "category": "database",
+        "description": "Tables, vues et schémas SQL Server.",
+        "data": [
+          "tables",
+          "views",
+          "schemas"
+        ],
+        "requires": [
+          "MSSQL_URL"
+        ],
+        "auth": "dsn",
+        "adapter": "driver",
+        "docs": "https://learn.microsoft.com/en-us/sql/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "MSSQL_URL"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "oracle-database",
+        "label": "Oracle Database",
+        "vendor": "Oracle",
+        "category": "database",
+        "description": "Tables, vues et schémas Oracle.",
+        "data": [
+          "tables",
+          "views",
+          "schemas"
+        ],
+        "requires": [
+          "ORACLE_CONNECT_STRING",
+          "ORACLE_USER",
+          "ORACLE_PASSWORD"
+        ],
+        "auth": "dsn",
+        "adapter": "driver",
+        "docs": "https://docs.oracle.com/en/database/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "ORACLE_CONNECT_STRING",
+          "ORACLE_USER",
+          "ORACLE_PASSWORD"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "mongodb",
+        "label": "MongoDB",
+        "vendor": "MongoDB",
+        "category": "database",
+        "description": "Collections et documents d’une base opérationnelle.",
+        "data": [
+          "collections",
+          "documents"
+        ],
+        "requires": [
+          "MONGODB_URI"
+        ],
+        "auth": "dsn",
+        "adapter": "driver",
+        "docs": "https://www.mongodb.com/docs/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "MONGODB_URI"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "snowflake",
+        "label": "Snowflake",
+        "vendor": "Snowflake",
+        "category": "warehouse",
+        "description": "Schémas, tables et vues d’un entrepôt analytique.",
+        "data": [
+          "databases",
+          "schemas",
+          "tables",
+          "views"
+        ],
+        "requires": [
+          "SNOWFLAKE_ACCOUNT",
+          "SNOWFLAKE_TOKEN"
+        ],
+        "auth": "bearer-token",
+        "adapter": "http",
+        "docs": "https://docs.snowflake.com/en/developer-guide/sql-api/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "SNOWFLAKE_ACCOUNT",
+          "SNOWFLAKE_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "bigquery",
+        "label": "Google BigQuery",
+        "vendor": "Google Cloud",
+        "category": "warehouse",
+        "description": "Datasets, tables et vues BigQuery.",
+        "data": [
+          "datasets",
+          "tables",
+          "views"
+        ],
+        "requires": [
+          "BIGQUERY_PROJECT_ID",
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://cloud.google.com/bigquery/docs/reference/rest",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "BIGQUERY_PROJECT_ID",
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "redshift",
+        "label": "Amazon Redshift",
+        "vendor": "Amazon Web Services",
+        "category": "warehouse",
+        "description": "Schémas, tables et vues Redshift.",
+        "data": [
+          "schemas",
+          "tables",
+          "views"
+        ],
+        "requires": [
+          "REDSHIFT_URL"
+        ],
+        "auth": "dsn",
+        "adapter": "driver",
+        "docs": "https://docs.aws.amazon.com/redshift/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "REDSHIFT_URL"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "databricks",
+        "label": "Databricks",
+        "vendor": "Databricks",
+        "category": "warehouse",
+        "description": "Catalogues Unity, schémas et tables Delta.",
+        "data": [
+          "catalogs",
+          "schemas",
+          "tables"
+        ],
+        "requires": [
+          "DATABRICKS_HOST",
+          "DATABRICKS_TOKEN"
+        ],
+        "auth": "personal-access-token",
+        "adapter": "http",
+        "docs": "https://docs.databricks.com/api/workspace/introduction",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "DATABRICKS_HOST",
+          "DATABRICKS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "supabase",
+        "label": "Supabase",
+        "vendor": "Supabase",
+        "category": "database",
+        "description": "Tables Postgres exposées par l’API REST Supabase.",
+        "data": [
+          "tables",
+          "views"
+        ],
+        "requires": [
+          "SUPABASE_URL",
+          "SUPABASE_SERVICE_ROLE_KEY"
+        ],
+        "auth": "service-role-key",
+        "adapter": "http",
+        "docs": "https://supabase.com/docs/guides/api",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "SUPABASE_URL",
+          "SUPABASE_SERVICE_ROLE_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "firebase",
+        "label": "Firebase / Firestore",
+        "vendor": "Google",
+        "category": "database",
+        "description": "Collections et documents Firestore.",
+        "data": [
+          "collections",
+          "documents"
+        ],
+        "requires": [
+          "FIREBASE_PROJECT_ID",
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://firebase.google.com/docs/firestore",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "FIREBASE_PROJECT_ID",
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "clickhouse",
+        "label": "ClickHouse",
+        "vendor": "ClickHouse",
+        "category": "warehouse",
+        "description": "Tables et vues analytiques ClickHouse.",
+        "data": [
+          "databases",
+          "tables",
+          "views"
+        ],
+        "requires": [
+          "CLICKHOUSE_URL",
+          "CLICKHOUSE_USER",
+          "CLICKHOUSE_PASSWORD"
+        ],
+        "auth": "basic",
+        "adapter": "http",
+        "docs": "https://clickhouse.com/docs/interfaces/http",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "CLICKHOUSE_URL",
+          "CLICKHOUSE_USER",
+          "CLICKHOUSE_PASSWORD"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "duckdb",
+        "label": "DuckDB",
+        "vendor": "DuckDB Foundation",
+        "category": "database",
+        "description": "Fichier analytique local, sans service à interroger.",
+        "data": [
+          "tables",
+          "views"
+        ],
+        "requires": [
+          "DUCKDB_PATH"
+        ],
+        "auth": "file-path",
+        "adapter": "driver",
+        "docs": "https://duckdb.org/docs/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "DUCKDB_PATH"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "google-sheets",
+        "label": "Google Sheets",
+        "vendor": "Google",
+        "category": "spreadsheet",
+        "description": "Classeurs, feuilles et valeurs tabulaires.",
+        "data": [
+          "spreadsheets",
+          "sheets",
+          "values"
+        ],
+        "requires": [
+          "GOOGLE_SHEETS_ID",
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://developers.google.com/sheets/api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "GOOGLE_SHEETS_ID",
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "airtable",
+        "label": "Airtable",
+        "vendor": "Airtable",
+        "category": "spreadsheet",
+        "description": "Bases, tables, champs et enregistrements.",
+        "data": [
+          "bases",
+          "tables",
+          "records"
+        ],
+        "requires": [
+          "AIRTABLE_TOKEN"
+        ],
+        "auth": "personal-access-token",
+        "adapter": "http",
+        "docs": "https://airtable.com/developers/web/api/introduction",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "AIRTABLE_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "notion",
+        "label": "Notion",
+        "vendor": "Notion",
+        "category": "spreadsheet",
+        "description": "Pages, bases de données et propriétés.",
+        "data": [
+          "pages",
+          "databases",
+          "properties"
+        ],
+        "requires": [
+          "NOTION_TOKEN"
+        ],
+        "auth": "integration-token",
+        "adapter": "http",
+        "docs": "https://developers.notion.com/reference/intro",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "NOTION_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "smartsheet",
+        "label": "Smartsheet",
+        "vendor": "Smartsheet",
+        "category": "spreadsheet",
+        "description": "Feuilles, lignes, colonnes et rapports.",
+        "data": [
+          "sheets",
+          "rows",
+          "columns"
+        ],
+        "requires": [
+          "SMARTSHEET_TOKEN"
+        ],
+        "auth": "access-token",
+        "adapter": "http",
+        "docs": "https://smartsheet.redoc.ly/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "SMARTSHEET_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "microsoft-excel",
+        "label": "Microsoft Excel / OneDrive",
+        "vendor": "Microsoft",
+        "category": "spreadsheet",
+        "description": "Classeurs Excel hébergés dans OneDrive ou SharePoint.",
+        "data": [
+          "workbooks",
+          "worksheets",
+          "tables"
+        ],
+        "requires": [
+          "MICROSOFT_ACCESS_TOKEN",
+          "EXCEL_DRIVE_ITEM_ID"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://learn.microsoft.com/en-us/graph/api/resources/excel",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "MICROSOFT_ACCESS_TOKEN",
+          "EXCEL_DRIVE_ITEM_ID"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "sharepoint",
+        "label": "SharePoint",
+        "vendor": "Microsoft",
+        "category": "productivity",
+        "description": "Sites, listes, bibliothèques et fichiers.",
+        "data": [
+          "sites",
+          "lists",
+          "libraries",
+          "files"
+        ],
+        "requires": [
+          "MICROSOFT_ACCESS_TOKEN",
+          "SHAREPOINT_SITE_ID"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://learn.microsoft.com/en-us/graph/api/resources/sharepoint",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "MICROSOFT_ACCESS_TOKEN",
+          "SHAREPOINT_SITE_ID"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "google-drive",
+        "label": "Google Drive",
+        "vendor": "Google",
+        "category": "storage",
+        "description": "Fichiers, dossiers et métadonnées de drive.",
+        "data": [
+          "files",
+          "folders",
+          "permissions"
+        ],
+        "requires": [
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://developers.google.com/drive/api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "GOOGLE_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "zendesk",
+        "label": "Zendesk",
+        "vendor": "Zendesk",
+        "category": "support",
+        "description": "Tickets, utilisateurs, organisations et satisfaction.",
+        "data": [
+          "tickets",
+          "users",
+          "organizations",
+          "satisfaction"
+        ],
+        "requires": [
+          "ZENDESK_SUBDOMAIN",
+          "ZENDESK_EMAIL",
+          "ZENDESK_API_TOKEN"
+        ],
+        "auth": "basic-api-token",
+        "adapter": "http",
+        "docs": "https://developer.zendesk.com/api-reference/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "ZENDESK_SUBDOMAIN",
+          "ZENDESK_EMAIL",
+          "ZENDESK_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "intercom",
+        "label": "Intercom",
+        "vendor": "Intercom",
+        "category": "support",
+        "description": "Contacts, conversations, tickets et entreprises.",
+        "data": [
+          "contacts",
+          "conversations",
+          "tickets",
+          "companies"
+        ],
+        "requires": [
+          "INTERCOM_ACCESS_TOKEN"
+        ],
+        "auth": "access-token",
+        "adapter": "http",
+        "docs": "https://developers.intercom.com/docs/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "INTERCOM_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "freshdesk",
+        "label": "Freshdesk",
+        "vendor": "Freshworks",
+        "category": "support",
+        "description": "Tickets, contacts, entreprises et agents.",
+        "data": [
+          "tickets",
+          "contacts",
+          "companies",
+          "agents"
+        ],
+        "requires": [
+          "FRESHDESK_DOMAIN",
+          "FRESHDESK_API_KEY"
+        ],
+        "auth": "basic-api-key",
+        "adapter": "http",
+        "docs": "https://developers.freshdesk.com/api/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "FRESHDESK_DOMAIN",
+          "FRESHDESK_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "front",
+        "label": "Front",
+        "vendor": "Front",
+        "category": "support",
+        "description": "Conversations, contacts, inboxes et messages.",
+        "data": [
+          "conversations",
+          "contacts",
+          "inboxes",
+          "messages"
+        ],
+        "requires": [
+          "FRONT_API_TOKEN"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://dev.frontapp.com/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "FRONT_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "help-scout",
+        "label": "Help Scout",
+        "vendor": "Help Scout",
+        "category": "support",
+        "description": "Conversations, clients, boîtes et tags.",
+        "data": [
+          "conversations",
+          "customers",
+          "mailboxes"
+        ],
+        "requires": [
+          "HELPSCOUT_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://developer.helpscout.com/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "HELPSCOUT_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "jira",
+        "label": "Jira",
+        "vendor": "Atlassian",
+        "category": "project",
+        "description": "Projets, issues, utilisateurs et composants.",
+        "data": [
+          "projects",
+          "issues",
+          "users"
+        ],
+        "requires": [
+          "JIRA_SITE",
+          "JIRA_EMAIL",
+          "JIRA_API_TOKEN"
+        ],
+        "auth": "basic-api-token",
+        "adapter": "http",
+        "docs": "https://developer.atlassian.com/cloud/jira/platform/rest/v3/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "JIRA_SITE",
+          "JIRA_EMAIL",
+          "JIRA_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "asana",
+        "label": "Asana",
+        "vendor": "Asana",
+        "category": "project",
+        "description": "Projets, tâches, équipes et utilisateurs.",
+        "data": [
+          "projects",
+          "tasks",
+          "teams",
+          "users"
+        ],
+        "requires": [
+          "ASANA_ACCESS_TOKEN"
+        ],
+        "auth": "pat",
+        "adapter": "http",
+        "docs": "https://developers.asana.com/docs",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "ASANA_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "monday",
+        "label": "monday.com",
+        "vendor": "monday.com",
+        "category": "project",
+        "description": "Boards, items, groupes et colonnes.",
+        "data": [
+          "boards",
+          "items",
+          "groups"
+        ],
+        "requires": [
+          "MONDAY_API_TOKEN"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://developer.monday.com/api-reference/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "MONDAY_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "trello",
+        "label": "Trello",
+        "vendor": "Atlassian",
+        "category": "project",
+        "description": "Boards, listes, cartes et membres.",
+        "data": [
+          "boards",
+          "lists",
+          "cards",
+          "members"
+        ],
+        "requires": [
+          "TRELLO_KEY",
+          "TRELLO_TOKEN"
+        ],
+        "auth": "key-token",
+        "adapter": "http",
+        "docs": "https://developer.atlassian.com/cloud/trello/rest/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "TRELLO_KEY",
+          "TRELLO_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "linear",
+        "label": "Linear",
+        "vendor": "Linear",
+        "category": "project",
+        "description": "Équipes, issues, projets et cycles.",
+        "data": [
+          "teams",
+          "issues",
+          "projects",
+          "cycles"
+        ],
+        "requires": [
+          "LINEAR_API_KEY"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://developers.linear.app/docs",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "LINEAR_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "klaviyo",
+        "label": "Klaviyo",
+        "vendor": "Klaviyo",
+        "category": "marketing",
+        "description": "Profils, listes, campagnes et événements.",
+        "data": [
+          "profiles",
+          "lists",
+          "campaigns",
+          "events"
+        ],
+        "requires": [
+          "KLAVIYO_API_KEY"
+        ],
+        "auth": "private-api-key",
+        "adapter": "http",
+        "docs": "https://developers.klaviyo.com/en/reference/api_overview",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "KLAVIYO_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "mailchimp",
+        "label": "Mailchimp",
+        "vendor": "Intuit",
+        "category": "marketing",
+        "description": "Audiences, membres, campagnes et segments.",
+        "data": [
+          "audiences",
+          "members",
+          "campaigns",
+          "segments"
+        ],
+        "requires": [
+          "MAILCHIMP_API_KEY",
+          "MAILCHIMP_SERVER_PREFIX"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://mailchimp.com/developer/marketing/api/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "MAILCHIMP_API_KEY",
+          "MAILCHIMP_SERVER_PREFIX"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "braze",
+        "label": "Braze",
+        "vendor": "Braze",
+        "category": "marketing",
+        "description": "Utilisateurs, segments, campagnes et événements.",
+        "data": [
+          "users",
+          "segments",
+          "campaigns",
+          "events"
+        ],
+        "requires": [
+          "BRAZE_API_KEY",
+          "BRAZE_REST_ENDPOINT"
+        ],
+        "auth": "api-key",
+        "adapter": "http",
+        "docs": "https://www.braze.com/docs/api/basics/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "BRAZE_API_KEY",
+          "BRAZE_REST_ENDPOINT"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "customerio",
+        "label": "Customer.io",
+        "vendor": "Customer.io",
+        "category": "marketing",
+        "description": "Clients, segments, campagnes et événements.",
+        "data": [
+          "customers",
+          "segments",
+          "campaigns",
+          "events"
+        ],
+        "requires": [
+          "CUSTOMERIO_API_KEY"
+        ],
+        "auth": "app-api-key",
+        "adapter": "http",
+        "docs": "https://customer.io/docs/api/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "CUSTOMERIO_API_KEY"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "slack",
+        "label": "Slack",
+        "vendor": "Salesforce",
+        "category": "communication",
+        "description": "Canaux, utilisateurs et messages publiés.",
+        "data": [
+          "channels",
+          "users",
+          "messages"
+        ],
+        "requires": [
+          "SLACK_BOT_TOKEN"
+        ],
+        "auth": "bot-token",
+        "adapter": "http",
+        "docs": "https://api.slack.com/methods",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "SLACK_BOT_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "microsoft-teams",
+        "label": "Microsoft Teams",
+        "vendor": "Microsoft",
+        "category": "communication",
+        "description": "Équipes, canaux et membres via Microsoft Graph.",
+        "data": [
+          "teams",
+          "channels",
+          "members"
+        ],
+        "requires": [
+          "MICROSOFT_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "MICROSOFT_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "segment",
+        "label": "Segment",
+        "vendor": "Twilio",
+        "category": "cdp",
+        "description": "Sources, destinations, espaces et événements.",
+        "data": [
+          "sources",
+          "destinations",
+          "workspaces"
+        ],
+        "requires": [
+          "SEGMENT_PUBLIC_API_TOKEN"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://segment.com/docs/api/public-api/",
+        "direction": "read",
+        "operational": false,
+        "probeAvailable": false,
+        "missing": [
+          "SEGMENT_PUBLIC_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "fivetran",
+        "label": "Fivetran",
+        "vendor": "Fivetran",
+        "category": "elt",
+        "description": "Connecteurs, destinations et statuts de synchronisation.",
+        "data": [
+          "connectors",
+          "destinations",
+          "sync-status"
+        ],
+        "requires": [
+          "FIVETRAN_API_KEY",
+          "FIVETRAN_API_SECRET"
+        ],
+        "auth": "basic",
+        "adapter": "http",
+        "docs": "https://fivetran.com/docs/rest-api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "FIVETRAN_API_KEY",
+          "FIVETRAN_API_SECRET"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "airbyte",
+        "label": "Airbyte",
+        "vendor": "Airbyte",
+        "category": "elt",
+        "description": "Sources, destinations, connexions et jobs.",
+        "data": [
+          "sources",
+          "destinations",
+          "connections",
+          "jobs"
+        ],
+        "requires": [
+          "AIRBYTE_URL",
+          "AIRBYTE_API_TOKEN"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://docs.airbyte.com/api-documentation",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "AIRBYTE_URL",
+          "AIRBYTE_API_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "dbt-cloud",
+        "label": "dbt Cloud",
+        "vendor": "dbt Labs",
+        "category": "elt",
+        "description": "Projets, environnements, runs et modèles.",
+        "data": [
+          "projects",
+          "environments",
+          "runs"
+        ],
+        "requires": [
+          "DBT_CLOUD_API_TOKEN",
+          "DBT_CLOUD_ACCOUNT_ID"
+        ],
+        "auth": "api-token",
+        "adapter": "http",
+        "docs": "https://docs.getdbt.com/dbt-cloud/api-v2",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "DBT_CLOUD_API_TOKEN",
+          "DBT_CLOUD_ACCOUNT_ID"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "amazon-s3",
+        "label": "Amazon S3",
+        "vendor": "Amazon Web Services",
+        "category": "storage",
+        "description": "Objets, préfixes et manifestes d’exports.",
+        "data": [
+          "objects",
+          "prefixes",
+          "manifests"
+        ],
+        "requires": [
+          "AWS_ACCESS_KEY_ID",
+          "AWS_SECRET_ACCESS_KEY",
+          "AWS_REGION",
+          "S3_BUCKET"
+        ],
+        "auth": "aws-signature-v4",
+        "adapter": "aws",
+        "docs": "https://docs.aws.amazon.com/s3/",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "AWS_ACCESS_KEY_ID",
+          "AWS_SECRET_ACCESS_KEY",
+          "AWS_REGION",
+          "S3_BUCKET"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "backblaze-b2",
+        "label": "Backblaze B2",
+        "vendor": "Backblaze",
+        "category": "storage",
+        "description": "Stockage objet S3-compatible : sauvegardes de bases, exports et archives.",
+        "data": [
+          "objects",
+          "prefixes",
+          "manifests"
+        ],
+        "requires": [
+          "AWS_ACCESS_KEY_ID",
+          "AWS_SECRET_ACCESS_KEY",
+          "AWS_REGION",
+          "S3_BUCKET",
+          "S3_ENDPOINT"
+        ],
+        "auth": "aws-signature-v4",
+        "adapter": "aws",
+        "docs": "https://www.backblaze.com/apidocs/introduction-to-the-s3-compatible-api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "AWS_ACCESS_KEY_ID",
+          "AWS_SECRET_ACCESS_KEY",
+          "AWS_REGION",
+          "S3_BUCKET",
+          "S3_ENDPOINT"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "google-cloud-storage",
+        "label": "Google Cloud Storage",
+        "vendor": "Google Cloud",
+        "category": "storage",
+        "description": "Objets, buckets et préfixes.",
+        "data": [
+          "objects",
+          "buckets"
+        ],
+        "requires": [
+          "GOOGLE_ACCESS_TOKEN",
+          "GCS_BUCKET"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://cloud.google.com/storage/docs/json_api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "GOOGLE_ACCESS_TOKEN",
+          "GCS_BUCKET"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "azure-blob",
+        "label": "Azure Blob Storage",
+        "vendor": "Microsoft",
+        "category": "storage",
+        "description": "Conteneurs, blobs et préfixes.",
+        "data": [
+          "containers",
+          "blobs"
+        ],
+        "requires": [
+          "AZURE_STORAGE_ACCOUNT",
+          "AZURE_STORAGE_SAS_TOKEN",
+          "AZURE_BLOB_CONTAINER"
+        ],
+        "auth": "sas-token",
+        "adapter": "http",
+        "docs": "https://learn.microsoft.com/en-us/rest/api/storageservices/blob-service-rest-api",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "AZURE_STORAGE_ACCOUNT",
+          "AZURE_STORAGE_SAS_TOKEN",
+          "AZURE_BLOB_CONTAINER"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      },
+      {
+        "id": "dropbox",
+        "label": "Dropbox",
+        "vendor": "Dropbox",
+        "category": "storage",
+        "description": "Fichiers, dossiers et liens partagés.",
+        "data": [
+          "files",
+          "folders",
+          "shared-links"
+        ],
+        "requires": [
+          "DROPBOX_ACCESS_TOKEN"
+        ],
+        "auth": "oauth2-access-token",
+        "adapter": "http",
+        "docs": "https://www.dropbox.com/developers/documentation/http/documentation",
+        "direction": "read",
+        "operational": true,
+        "probeAvailable": true,
+        "missing": [
+          "DROPBOX_ACCESS_TOKEN"
+        ],
+        "status": "needs-config",
+        "stateLabel": "config manquante"
+      }
+    ]
+  }
+}

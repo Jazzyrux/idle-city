@@ -1,0 +1,1616 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-16T13:06:04.087Z",
+  "source": {
+    "repo": "https://github.com/Jazzyrux/sextant",
+    "commit": "ebb9ea29668b66225288b74ed0e8147df85975f2",
+    "date": "2026-12-16T12:37:50+00:00"
+  },
+  "honesty": "Relevé généré depuis le dépôt Jazzyrux/sextant à la tête ebb9ea29. Les chiffres et preuves sont datés ; aucun agent ne déclare fait ce que la preuve ne montre pas.",
+  "roster": {
+    "hero": {
+      "id": "agent",
+      "name": "NOVA",
+      "role": "Chef de mission (héros STARNET)",
+      "glyph": "★",
+      "source": "docs/STARNET.md"
+    },
+    "crew": {
+      "countries": 220,
+      "factionRoles": 1980,
+      "units": 218,
+      "teamLeads": 221,
+      "teamRoles": 884,
+      "night": 10,
+      "totalWithoutNova": 3533,
+      "totalWithNova": 3534
+    },
+    "offices": [
+      {
+        "id": "acquisition",
+        "label": "Bureau des armées",
+        "glyph": "⌖",
+        "mission": "Prendre le terrain : une unité par pays, un registre, une source nationale, aucun point inventé.",
+        "modules": [
+          "countryArmy.js",
+          "countryAcquisitionArmy.js",
+          "integrationArmy.js",
+          "factions.js",
+          "registerScout.js",
+          "connectorSmith.js"
+        ],
+        "future": false,
+        "patron": {
+          "id": "ultron",
+          "name": "ULTRON",
+          "role": "Chef de cellule — orchestrateur des factions",
+          "glyph": "⚡",
+          "source": "services/starnet/agents/factions.js"
+        },
+        "team": [
+          {
+            "id": "faction-fr-role-veille",
+            "name": "Veille",
+            "role": "Veille",
+            "mission": "lire l’état réel du pays et de sa file",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-recensement",
+            "name": "Recensement",
+            "role": "Recensement",
+            "mission": "surveiller l’import du registre national et relancer un pays parqué",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-collecte",
+            "name": "Collecte",
+            "role": "Collecte",
+            "mission": "récolter les entreprises du pays dans les registres",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-enrichissement",
+            "name": "Enrichissement",
+            "role": "Enrichissement",
+            "mission": "compléter les fiches du pays (effectifs, chiffre, activité)",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-juridictions",
+            "name": "Juridictions",
+            "role": "Juridictions",
+            "mission": "lire ce que publie chaque juridiction du pays",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-connecteurs",
+            "name": "Connecteurs",
+            "role": "Connecteurs",
+            "mission": "apprendre le registre ouvert du pays, vérifier la recette sur deux fiches et l’écrire",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-sources",
+            "name": "Sources",
+            "role": "Sources",
+            "mission": "inventorier les sources exploitables du pays",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-macro",
+            "name": "Macro",
+            "role": "Macro",
+            "mission": "surveiller les valeurs macro nationales et infranationales",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          },
+          {
+            "id": "faction-fr-role-controle",
+            "name": "Contrôle",
+            "role": "Contrôle",
+            "mission": "vérifier que les fiches du pays sont localisées et enrichies",
+            "cell": "France (FR)",
+            "glyph": "◆",
+            "source": "services/starnet/agents/factions.js"
+          }
+        ],
+        "facts": {
+          "status": "empty",
+          "staffed": false,
+          "modulesPresent": 6,
+          "modulesDeclared": 6,
+          "moduleBytes": 210825
+        },
+        "source": "services/starnet/core/offices.js"
+      },
+      {
+        "id": "source",
+        "label": "Bureau de la source",
+        "glyph": "▤",
+        "mission": "Faire entrer les jeux de données publics, les qualifier et tenir le curseur de lecture.",
+        "modules": [
+          "datasetCatalog.js",
+          "sourceCensus.js",
+          "sourceInventory.js",
+          "bulkSources.js",
+          "keylessSources.js"
+        ],
+        "future": false,
+        "patron": {
+          "id": "jarvis",
+          "name": "JARVIS",
+          "role": "Revue et contrôle des sources",
+          "glyph": "✦",
+          "source": "docs/STARNET.md"
+        },
+        "team": [
+          {
+            "id": "integration-veille-sources",
+            "name": "Veille sources",
+            "role": "Équipe d’intégration",
+            "mission": "rôle de l’équipe d’intégration STARNET",
+            "cell": "GLOBAL",
+            "glyph": "◇",
+            "source": "services/starnet/agents/integrationArmy.js"
+          },
+          {
+            "id": "integration-revue-licence",
+            "name": "Revue licence",
+            "role": "Équipe d’intégration",
+            "mission": "rôle de l’équipe d’intégration STARNET",
+            "cell": "GLOBAL",
+            "glyph": "◇",
+            "source": "services/starnet/agents/integrationArmy.js"
+          },
+          {
+            "id": "integration-constructeur-connecteur",
+            "name": "Constructeur connecteur",
+            "role": "Équipe d’intégration",
+            "mission": "rôle de l’équipe d’intégration STARNET",
+            "cell": "GLOBAL",
+            "glyph": "◇",
+            "source": "services/starnet/agents/integrationArmy.js"
+          },
+          {
+            "id": "integration-controle-qualite",
+            "name": "Controle qualite",
+            "role": "Équipe d’intégration",
+            "mission": "rôle de l’équipe d’intégration STARNET",
+            "cell": "GLOBAL",
+            "glyph": "◇",
+            "source": "services/starnet/agents/integrationArmy.js"
+          }
+        ],
+        "facts": {
+          "status": "empty",
+          "staffed": false,
+          "modulesPresent": 5,
+          "modulesDeclared": 5,
+          "moduleBytes": 91943
+        },
+        "source": "services/starnet/core/offices.js"
+      },
+      {
+        "id": "nuit",
+        "label": "Quart de nuit",
+        "glyph": "☾",
+        "mission": "Améliorer l’app sans intervention : lire l’état, forger la compétence manquante, charger le module écrit et recouper les recettes.",
+        "modules": [
+          "steward.js",
+          "roadmap.js",
+          "roadmapProbe.js",
+          "codeSmith.js",
+          "factionRepair.js",
+          "intents.js",
+          "trainingSet.js",
+          "localModel.js"
+        ],
+        "future": false,
+        "patron": {
+          "id": "forge",
+          "name": "FORGE",
+          "role": "Équipe d’intégration Forge (skill, soul, agent)",
+          "glyph": "⚒",
+          "source": "docs/STARNET.md"
+        },
+        "team": [
+          {
+            "id": "night-archiviste",
+            "name": "Archiviste",
+            "role": "Quart de nuit",
+            "mission": "lire l’état réel — recettes, factions, compétences — et nommer ce qui manque",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-forgeron",
+            "name": "Forgeron",
+            "role": "Quart de nuit",
+            "mission": "écrire la compétence manquante au format SKILL.md, à partir de ce qui a été observé",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-mecanicien",
+            "name": "Mécanicien",
+            "role": "Quart de nuit",
+            "mission": "diagnostiquer un rôle bloqué depuis son message, sonder la capacité du dépôt, écrire la leçon et remettre le rôle au travail",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-programmeur",
+            "name": "Programmeur",
+            "role": "Quart de nuit",
+            "mission": "écrire le module qu’un item réclame, le charger pour de vrai, rejouer son test et ne garder le fichier que si rien ne régresse",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-batisseur",
+            "name": "Bâtisseur",
+            "role": "Quart de nuit",
+            "mission": "remettre au travail la faction du plus gros pays sans recette",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-verificateur",
+            "name": "Vérificateur",
+            "role": "Quart de nuit",
+            "mission": "recouper une recette apprise sur un seul spécimen en la rejouant sur une autre entreprise",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-cartographe",
+            "name": "Cartographe",
+            "role": "Quart de nuit",
+            "mission": "écrire le graphe d’une société à partir de ce que le carnet sait déjà, et le garder daté",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-dresseur",
+            "name": "Dresseur",
+            "role": "Quart de nuit",
+            "mission": "écrire le dataset de fine-tuning à partir des traces de collecte, et refuser d’écrire du vide",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-sentinelle",
+            "name": "Sentinelle",
+            "role": "Quart de nuit",
+            "mission": "charger pour de vrai les modules que la feuille de route déclare, et écrire la preuve — un fichier présent n’est pas un item livré",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          },
+          {
+            "id": "night-greffier",
+            "name": "Greffier",
+            "role": "Quart de nuit",
+            "mission": "tenir le journal du quart et le carnet de ce qui a changé",
+            "cell": "nuit",
+            "glyph": "☾",
+            "source": "services/starnet/agents/steward.js"
+          }
+        ],
+        "facts": {
+          "status": "empty",
+          "staffed": false,
+          "modulesPresent": 8,
+          "modulesDeclared": 8,
+          "moduleBytes": 146705
+        },
+        "source": "services/starnet/core/offices.js"
+      },
+      {
+        "id": "marketing",
+        "label": "Bureau du marketing",
+        "glyph": "◈",
+        "mission": "Faire connaître ce que le monde montre déjà : message, preuve, canal, sans promettre une donnée absente.",
+        "modules": [],
+        "future": true,
+        "patron": null,
+        "team": [],
+        "facts": {
+          "status": "empty",
+          "staffed": false,
+          "modulesPresent": 0,
+          "modulesDeclared": 0,
+          "moduleBytes": 0
+        },
+        "source": "services/starnet/core/offices.js"
+      },
+      {
+        "id": "analytics",
+        "label": "Bureau des analyses",
+        "glyph": "◎",
+        "mission": "Mesurer l’usage, la couverture et le revenu, puis nommer la question à laquelle personne ne peut encore répondre.",
+        "modules": [],
+        "future": true,
+        "patron": null,
+        "team": [],
+        "facts": {
+          "status": "empty",
+          "staffed": false,
+          "modulesPresent": 0,
+          "modulesDeclared": 0,
+          "moduleBytes": 0
+        },
+        "source": "services/starnet/core/offices.js"
+      },
+      {
+        "id": "commerce",
+        "label": "Bureau du commerce",
+        "glyph": "◇",
+        "mission": "Transformer une capacité prouvée en offre vendable, avec un prix, une preuve et un acheteur identifié.",
+        "modules": [],
+        "future": true,
+        "patron": null,
+        "team": [],
+        "facts": {
+          "status": "empty",
+          "staffed": false,
+          "modulesPresent": 0,
+          "modulesDeclared": 0,
+          "moduleBytes": 0
+        },
+        "source": "services/starnet/core/offices.js"
+      }
+    ]
+  },
+  "namedAgents": {
+    "nova": {
+      "present": true,
+      "source": "docs/STARNET.md"
+    },
+    "ultron": {
+      "present": true,
+      "source": "services/starnet/agents/factions.js"
+    },
+    "jarvis": {
+      "present": true,
+      "source": "docs/STARNET.md"
+    },
+    "forge": {
+      "present": true,
+      "source": "docs/STARNET.md"
+    }
+  },
+  "chantiers": [
+    {
+      "id": "catalogue-ckan",
+      "title": "Catalogue CKAN : un point pour chaque jeu",
+      "bureau": "source",
+      "resume": "Le catalogue CKAN publie un point par jeu sans perdre les jeux sans coordonnées. Chaque point dérivé porte sa preuve.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "entrées publiées",
+          "value": 167406
+        },
+        {
+          "label": "couches CKAN",
+          "value": 18
+        },
+        {
+          "label": "morceaux du manifeste",
+          "value": 96
+        },
+        {
+          "label": "points publiés",
+          "value": 63220
+        },
+        {
+          "label": "points sans coordonnée réelle",
+          "value": 104186
+        },
+        {
+          "label": "points posés après correction",
+          "value": 167406
+        },
+        {
+          "label": "jeux bloqués",
+          "value": 0
+        },
+        {
+          "label": "nbval exact",
+          "value": "1753/1753"
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Apprentissage daté — catalogue CKAN",
+          "source": "obsidian/apprentissages/2026-12-16-catalogue-ckan-point-derive-pour-chaque-jeu-preuve-et-zero-p.md",
+          "commit": "ebb9ea29",
+          "date": "2026-12-16T12:37:50+00:00",
+          "subject": "Coffre — apprentissage catalogue CKAN : point dérivé avec preuve, aucun (0, 0)",
+          "excerpt": "167 406 entrées, 63220 publiés, 16678 géocodés, 87508 centre pays, 0 bloqué ; nbval 1753/1753"
+        },
+        {
+          "label": "Code de dérivation d’un point",
+          "source": "services/pipeline/cataloguePoint.mjs",
+          "commit": "0f9aa8bc",
+          "date": "2026-12-16T12:37:19+00:00",
+          "subject": "ATLAS — catalogue CKAN : aucun jeu hors carte faute de coordonnées",
+          "excerpt": "validCoordinates rejette (0, 0) et les valeurs nulles"
+        },
+        {
+          "label": "Générateur du catalogue",
+          "source": "services/pipeline/ckanCatalogue.mjs",
+          "commit": "0f9aa8bc",
+          "date": "2026-12-16T12:37:19+00:00",
+          "subject": "ATLAS — catalogue CKAN : aucun jeu hors carte faute de coordonnées",
+          "excerpt": "catalogue ckan-catalogue/2"
+        },
+        {
+          "label": "Fiche de jeu",
+          "source": "public/atlas/live-datasets.js",
+          "commit": "0f9aa8bc",
+          "date": "2026-12-16T12:37:19+00:00",
+          "subject": "ATLAS — catalogue CKAN : aucun jeu hors carte faute de coordonnées",
+          "excerpt": "Point dérivé (approximatif)"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "ckan-publies",
+          "kind": "prouve",
+          "label": "Relire les 63 220 points publiés",
+          "detail": "Points lus avec coordonnée réelle sur 167 406 entrées.",
+          "relu": false
+        },
+        {
+          "id": "ckan-geocodes",
+          "kind": "prouve",
+          "label": "Relire les 16 678 points géocodés (Nominatim)",
+          "detail": "Nom ou adresse extrait des champs structurés, puis géocodé par Nominatim (OpenStreetMap).",
+          "relu": false
+        },
+        {
+          "id": "ckan-centre-pays",
+          "kind": "prouve",
+          "label": "Relire les 87 508 points au centre du pays",
+          "detail": "Repli Natural Earth 1:10m marqué « approximatif — centre du pays ».",
+          "relu": false
+        },
+        {
+          "id": "ckan-nbval",
+          "kind": "prouve",
+          "label": "Vérifier nbval 1753/1753",
+          "detail": "Vérification exhaustive 104186/104186 points dérivés valides ; 60/60 tests ciblés.",
+          "relu": false
+        },
+        {
+          "id": "ckan-zero-bloque",
+          "kind": "constat",
+          "label": "0 jeu bloqué faute de localisation",
+          "detail": "Un jeu sans aucun moyen de localisation donne un blocage chiffré (cause + needed), jamais un point inventé.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "derivation-points",
+      "title": "Dérivation des points sans coordonnées",
+      "bureau": "source",
+      "resume": "Les jeux sans coordonnée réelle (Dublin, Hong Kong, noms et adresses seuls) reçoivent un point dérivé avec preuve, jamais (0, 0).",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "entrées sans point réel",
+          "value": 104186
+        },
+        {
+          "label": "points dérivés valides",
+          "value": "104186/104186"
+        },
+        {
+          "label": "dont géocodés",
+          "value": 16678
+        },
+        {
+          "label": "dont centre du pays",
+          "value": 87508
+        },
+        {
+          "label": "bloqués",
+          "value": 0
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Preuve de dérivation",
+          "source": "obsidian/apprentissages/2026-12-16-catalogue-ckan-point-derive-pour-chaque-jeu-preuve-et-zero-p.md",
+          "commit": "ebb9ea29",
+          "date": "2026-12-16T12:37:50+00:00",
+          "subject": "Coffre — apprentissage catalogue CKAN : point dérivé avec preuve, aucun (0, 0)",
+          "excerpt": "104186 entrées sans point réel : toutes point (0, 0), objects = 0, basis point-lu. Après correction : 104186/104186 valides."
+        },
+        {
+          "label": "Règle de coordonnée valide",
+          "source": "services/pipeline/cataloguePoint.mjs",
+          "commit": "0f9aa8bc",
+          "date": "2026-12-16T12:37:19+00:00",
+          "subject": "ATLAS — catalogue CKAN : aucun jeu hors carte faute de coordonnées",
+          "excerpt": "rejette null, vides, non finis, hors bornes et (0, 0)"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "deriv-rejet-00",
+          "kind": "prouve",
+          "label": "Rejeter (0, 0) et les coordonnées nulles",
+          "detail": "Cause : Number(null) === 0 publiait (0, 0) dans catalogueEntryOf.",
+          "relu": false
+        },
+        {
+          "id": "deriv-geocode",
+          "kind": "prouve",
+          "label": "Géocoder nom ou adresse avec preuve",
+          "detail": "Nominatim (OpenStreetMap), 1 requête/seconde, cache JSON, désambiguïsation par pays et contexte.",
+          "relu": false
+        },
+        {
+          "id": "deriv-pays",
+          "kind": "prouve",
+          "label": "Repli au centre du pays Natural Earth 1:10m",
+          "detail": "Marqué « approximatif — centre du pays » ; jamais basis point-lu.",
+          "relu": false
+        },
+        {
+          "id": "deriv-blockers",
+          "kind": "constat",
+          "label": "Nommer les blocages sans inventer de point",
+          "detail": "Pays inconnu sans lieu : blocage chiffré (cause + needed). Résultat mesuré : 0 bloqué.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "actualites-lieux",
+      "title": "Actualités des fiches de lieux : preuve mesurée",
+      "bureau": "nuit",
+      "resume": "Chaque article affiché sur une fiche de lieu porte sa preuve de pertinence. Les homonymes sont départagés par le contexte.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "points testés (graine 20261217)",
+          "value": 20
+        },
+        {
+          "label": "points couverts par un article pertinent",
+          "value": 20
+        },
+        {
+          "label": "articles lus",
+          "value": 160
+        },
+        {
+          "label": "articles retenus avec preuve",
+          "value": 118
+        },
+        {
+          "label": "articles rejetés",
+          "value": 42
+        },
+        {
+          "label": "articles hors sujet affichés",
+          "value": 0
+        },
+        {
+          "label": "avant règle : articles affichés",
+          "value": 151
+        },
+        {
+          "label": "avant règle : hors sujet",
+          "value": 56
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Apprentissage daté — actualités",
+          "source": "obsidian/apprentissages/2026-12-16-actualites-20-points-graine-20261217-118-articles-pertinents.md",
+          "commit": "62fe28a6",
+          "date": "2026-12-16T11:56:06+00:00",
+          "subject": "Coffre — apprentissages actualités de lieu : preuve mesurée, désambiguïsation et mesure 20 points",
+          "excerpt": "160 articles lus, 118 retenus avec preuve, 42 rejetés ; 20/20 points couverts, zéro hors sujet."
+        },
+        {
+          "label": "Fiche de lieu — actualités",
+          "source": "public/atlas/place-sheet.js",
+          "commit": "9c227edd",
+          "date": "2026-12-16T11:56:05+00:00",
+          "subject": "ATLAS — actualités d’un lieu : preuve mesurée, désambiguïsation par le contexte et vide honnête daté",
+          "excerpt": "preuve mesurée, désambiguïsation par le contexte, vide honnête daté"
+        },
+        {
+          "label": "Tests ciblés de la fiche",
+          "source": "tests/atlas-place-sheet.test.mjs",
+          "commit": "9c227edd",
+          "date": "2026-12-16T11:56:05+00:00",
+          "subject": "ATLAS — actualités d’un lieu : preuve mesurée, désambiguïsation par le contexte et vide honnête daté",
+          "excerpt": "35/35 tests"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "news-preuve",
+          "kind": "prouve",
+          "label": "Exiger une preuve par article",
+          "detail": "Graine 20261217 : 118 retenus sur 160 lus, 42 rejetés.",
+          "relu": false
+        },
+        {
+          "id": "news-homonymes",
+          "kind": "prouve",
+          "label": "Départager les homonymes par le contexte",
+          "detail": "Plougras, Saint-Julien, Rognon, Grigny, La Ferrière, Vert interrogés avec le code postal.",
+          "relu": false
+        },
+        {
+          "id": "news-vide",
+          "kind": "constat",
+          "label": "Afficher un vide honnête daté",
+          "detail": "20/20 points couverts ; aucun flux nbval actualités dédié dans scripts/place-nbval.mjs.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "mcp-publics",
+      "title": "MCP publics branchés dans ATLAS",
+      "bureau": "acquisition",
+      "resume": "Six serveurs MCP publics répondent sans clé en JSON-RPC réel ; leurs couches sont posées et vérifiées à 100/100.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "serveurs MCP publics",
+          "value": 6
+        },
+        {
+          "label": "couches MCP posées",
+          "value": 27
+        },
+        {
+          "label": "nbval par couche",
+          "value": "100/100"
+        },
+        {
+          "label": "communes Open-Meteo",
+          "value": 2280
+        },
+        {
+          "label": "capitales du monde posées",
+          "value": 211
+        },
+        {
+          "label": "alertes NWS avec polygone",
+          "value": 697
+        },
+        {
+          "label": "gares OSM",
+          "value": 2934
+        },
+        {
+          "label": "phares OSM",
+          "value": 588
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Note chiffrée des six serveurs MCP",
+          "source": "docs/sources/equipe-5-mcp.md",
+          "commit": "369f16ce",
+          "date": "2026-12-15T09:40:32-05:00",
+          "subject": "docs — équipe 5 : 27 couches MCP, capitales 211/211, altitude, inondation, normales et ensemble",
+          "excerpt": "6 serveurs joints en JSON-RPC réel, 27 couches posées, nbval 100/100 par couche."
+        },
+        {
+          "label": "Greffon MCP du catalogue",
+          "source": "public/atlas/mcp-bases.js",
+          "commit": "3189bf0a",
+          "date": "2026-12-15T09:34:26-05:00",
+          "subject": "ATLAS — chefs-lieux partagés et cache layers-search 20261215n",
+          "excerpt": "lecteurs communs des couches MCP"
+        },
+        {
+          "label": "Client MCP natif STARNET (copié)",
+          "source": "connectors/services/starnet/agents/mcpClient.js",
+          "commit": null,
+          "date": null,
+          "subject": null,
+          "excerpt": "openMcpSession"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "mcp-mcp",
+          "kind": "prouve",
+          "label": "Relire mcp.data.gouv.fr (v1.30.0, 10 outils)",
+          "detail": "Serveur MCP public https://mcp.data.gouv.fr/mcp, HTTP 200 sans clé au relevé du 15/12/2026.",
+          "relu": false
+        },
+        {
+          "id": "mcp-open-meteo",
+          "kind": "prouve",
+          "label": "Relire open-meteo.caseyjhand.com (v0.11.5, 11 outils)",
+          "detail": "Serveur MCP public https://open-meteo.caseyjhand.com/mcp, HTTP 200 sans clé au relevé du 15/12/2026.",
+          "relu": false
+        },
+        {
+          "id": "mcp-eurostat",
+          "kind": "prouve",
+          "label": "Relire eurostat.caseyjhand.com (v0.11.5, 8 outils)",
+          "detail": "Serveur MCP public https://eurostat.caseyjhand.com/mcp, HTTP 200 sans clé au relevé du 15/12/2026.",
+          "relu": false
+        },
+        {
+          "id": "mcp-worldbank",
+          "kind": "prouve",
+          "label": "Relire worldbank.caseyjhand.com (v0.6.3, 9 outils)",
+          "detail": "Serveur MCP public https://worldbank.caseyjhand.com/mcp, HTTP 200 sans clé au relevé du 15/12/2026.",
+          "relu": false
+        },
+        {
+          "id": "mcp-couches",
+          "kind": "prouve",
+          "label": "Vérifier les 27 couches MCP",
+          "detail": "nbval 100/100 sur chacune des 27 couches ; 71 entrées au catalogue navigateur.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "taxis-vtc",
+      "title": "Taxis et VTC France : sources ouvertes mesurées",
+      "bureau": "source",
+      "resume": "Découverte des sources taxis ouvertes (data.gouv et portails CKAN) et classement taxis / VTC sur les champs réels des ressources.",
+      "progress": 0.938,
+      "measured": [
+        {
+          "label": "sources taxis",
+          "value": 15
+        },
+        {
+          "label": "points taxis",
+          "value": 2512
+        },
+        {
+          "label": "dont sources en France",
+          "value": 11
+        },
+        {
+          "label": "sources étrangères",
+          "value": 4
+        },
+        {
+          "label": "points étrangers",
+          "value": 709
+        },
+        {
+          "label": "sources VTC",
+          "value": 0
+        },
+        {
+          "label": "jeux VTC examinés",
+          "value": 71
+        },
+        {
+          "label": "jeux data.gouv examinés",
+          "value": 98
+        },
+        {
+          "label": "points dérivés",
+          "value": 34
+        },
+        {
+          "label": "erreurs",
+          "value": 1
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Relevé des sources taxis",
+          "source": "public/atlas/taxis/sources.json",
+          "commit": "9d3ecf2f",
+          "date": "2026-12-16T09:08:50+00:00",
+          "subject": "ATLAS — taxis : découverte des sources ouvertes et catalogue sources.json",
+          "excerpt": "generatedAt 2026-12-16T08:55:24.718Z — 15 sources, 2512 points, VTC 0 source / 0 point, 1 erreur."
+        },
+        {
+          "label": "Découverte des sources",
+          "source": "scripts/discover-taxis.mjs",
+          "commit": "9d3ecf2f",
+          "date": "2026-12-16T09:08:50+00:00",
+          "subject": "ATLAS — taxis : découverte des sources ouvertes et catalogue sources.json",
+          "excerpt": "requêtes taxi, station taxi, emplacements réservés ; requête VTC"
+        },
+        {
+          "label": "Route et lecture des taxis",
+          "source": "scripts/atlas-taxis.mjs",
+          "commit": "3ec110cb",
+          "date": "2026-12-16T09:08:50+00:00",
+          "subject": "ATLAS — taxis : route Worker /api/atlas/taxis et relais de développement",
+          "excerpt": "route /api/atlas/taxis"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "taxis-sources",
+          "kind": "prouve",
+          "label": "Relire 15 sources et 2 512 points taxis",
+          "detail": "Relevé du 2026-12-16T08:55:24.718Z : 11 sources en France, 4 étrangères (709 points).",
+          "relu": false
+        },
+        {
+          "id": "taxis-vtc-vide",
+          "kind": "constat",
+          "label": "Constat VTC : 0 source sur 71 jeux examinés",
+          "detail": "Aucune source VTC retenue : le relevé le dit, sans inventer de point VTC.",
+          "relu": false
+        },
+        {
+          "id": "taxis-erreurs",
+          "kind": "constat",
+          "label": "1 erreur, 34 points dérivés",
+          "detail": "49 ressources lues sur 55 tentées.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "data-gouv",
+      "title": "data.gouv.fr : les jeux réellement différents",
+      "bureau": "source",
+      "resume": "Comptage mesuré du catalogue national : fiches lues, schémas obtenus, blocages chiffrés.",
+      "progress": 0.782,
+      "measured": [
+        {
+          "label": "jeux réellement différents",
+          "value": 39468
+        },
+        {
+          "label": "fiches annoncées par l’API",
+          "value": 77779
+        },
+        {
+          "label": "pages lues",
+          "value": 78
+        },
+        {
+          "label": "ressources déclarées",
+          "value": 399965
+        },
+        {
+          "label": "fiches avec au moins une ressource",
+          "value": 71286
+        },
+        {
+          "label": "fiches sans ressource",
+          "value": 6493
+        },
+        {
+          "label": "schémas lus directement",
+          "value": 55891
+        },
+        {
+          "label": "schémas lus (%)",
+          "value": 71.86,
+          "unit": "%"
+        },
+        {
+          "label": "fiches avec schéma connu",
+          "value": 60789
+        },
+        {
+          "label": "fiches sans schéma",
+          "value": 16990
+        },
+        {
+          "label": "fiches sans table lisible",
+          "value": 7149
+        },
+        {
+          "label": "fiches en échec de lecture",
+          "value": 9568
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Mesure data.gouv.fr",
+          "source": "docs/sources/data-gouv-jeux-reels.md",
+          "commit": "0b4e98d6",
+          "date": "2026-12-15T11:09:48+00:00",
+          "subject": "data.gouv.fr : publie 39 468 jeux et la liste des fiches non lues",
+          "excerpt": "77779 fiches, 399965 ressources, 39468 jeux réellement différents, 55891 schémas lus (71.86 %)."
+        },
+        {
+          "label": "Recensement data.gouv",
+          "source": "docs/FRANCE.md",
+          "commit": "1114953e",
+          "date": "2026-12-13T01:44:58+00:00",
+          "subject": "feat(atlas): la BAN entière, 102 départements, et plus aucun plafond de dessin",
+          "excerpt": "78 pages de 1 000 jeux, 77 741 jeux lus le 12/12/2026"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "dg-fiches",
+          "kind": "prouve",
+          "label": "Relire les 78 pages de 1 000 fiches",
+          "detail": "77779 fiches annoncées, 399965 ressources, 71286 fiches avec au moins une ressource.",
+          "relu": false
+        },
+        {
+          "id": "dg-schemas",
+          "kind": "prouve",
+          "label": "Relire 55 891 schémas (71.86 %)",
+          "detail": "Avec les schémas rattachés : 60 789 fiches (78.16 %).",
+          "relu": false
+        },
+        {
+          "id": "dg-doublons",
+          "kind": "prouve",
+          "label": "Compter 39 468 jeux réellement différents",
+          "detail": "Fourchette de sensibilité : 38 141 à 42 506.",
+          "relu": false
+        },
+        {
+          "id": "dg-blocages",
+          "kind": "constat",
+          "label": "Nommer les blocages : 7149 sans table, 9568 en échec",
+          "detail": "Chaque blocage est chiffré et nommé, jamais corrigé par un chiffre inventé.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "nappes",
+      "title": "Nappes : stations piézométriques Hubeau",
+      "bureau": "source",
+      "resume": "Stations de suivi des nappes lues par mailles bbox et dédoublonnées par code BSS ; plafond de pagination dit en clair.",
+      "progress": 0.854,
+      "measured": [
+        {
+          "label": "stations annoncées",
+          "value": 23416
+        },
+        {
+          "label": "stations lisibles au maximum",
+          "value": 20000
+        },
+        {
+          "label": "stations inaccessibles",
+          "value": 3416
+        },
+        {
+          "label": "erreur de pagination",
+          "value": "HTTP 400"
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Relevé de la source Hubeau",
+          "source": "docs/sources/equipe-1-sources.md",
+          "commit": "f3f77133",
+          "date": "2026-12-15T01:10:56+00:00",
+          "subject": "Marchés publics — le compteur lit le total du jeu, pas la somme des groupes",
+          "excerpt": "count 23416 stations piézométriques ; un point par station."
+        },
+        {
+          "label": "Blocage chiffré de la pagination",
+          "source": "docs/sources/equipe-4-trous.md",
+          "commit": "339809a4",
+          "date": "2026-12-15T02:01:35+00:00",
+          "subject": "Note équipe 4 — les quatre trous fermés, comptes avant/après et blocages chiffrés",
+          "excerpt": "page * size plafonné à 20 000 : 20000 lisibles, 3416 inaccessibles."
+        },
+        {
+          "label": "Lecteur des nappes par 8 mailles",
+          "source": "public/atlas/open-bases.js",
+          "commit": "5cefcdde",
+          "date": "2026-12-15T12:38:28+00:00",
+          "subject": "Culture et patrimoine — huit couches du ministère de la Culture dans Couches",
+          "excerpt": "readNappesPiezometriques, dédoublonnage par code_bss"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "nappes-lecture",
+          "kind": "prouve",
+          "label": "Lire les 23 416 stations annoncées",
+          "detail": "Source Hubeau/ADES (BRGM), un point par station piézométrique.",
+          "relu": false
+        },
+        {
+          "id": "nappes-blocage",
+          "kind": "blocage",
+          "label": "Constat : 3 416 stations inaccessibles",
+          "detail": "HTTP 400 au-delà de 20 000 résultats (page * size ≤ 20 000). Preuve requise avant toute reprise.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "cadastre",
+      "title": "Cadastre : parcelles du WFS IGN",
+      "bureau": "source",
+      "resume": "Parcelles cadastrales lues sur le WFS public IGN et posées à leur centroïde, avec position estimée déclarée.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "parcelles lues",
+          "value": 17537
+        },
+        {
+          "label": "parcelles posées",
+          "value": 17537
+        },
+        {
+          "label": "source",
+          "value": "PCI, WFS IGN, fenêtre de Montpellier"
+        },
+        {
+          "label": "licence",
+          "value": "LO 2.0"
+        },
+        {
+          "label": "position",
+          "value": "centroïde, `positionEstimated`"
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Recensement France — cadastre",
+          "source": "docs/FRANCE.md",
+          "commit": "1114953e",
+          "date": "2026-12-13T01:44:58+00:00",
+          "subject": "feat(atlas): la BAN entière, 102 départements, et plus aucun plafond de dessin",
+          "excerpt": "17537 parcelles, 17537 posées, LO 2.0, centroïde, `positionEstimated`"
+        },
+        {
+          "label": "Couche cadastre",
+          "source": "public/data/layers/fr-cadastre-parcels.json",
+          "commit": "3c44be60",
+          "date": "2026-12-14T01:02:09+00:00",
+          "subject": "Termine le cadastre : 101 départements en assets de Release",
+          "excerpt": "couche posée"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "cadastre-lu",
+          "kind": "prouve",
+          "label": "Relire 17 537 parcelles",
+          "detail": "PCI, WFS IGN, fenêtre de Montpellier — lecture WFS publique sans clé.",
+          "relu": false
+        },
+        {
+          "id": "cadastre-centroide",
+          "kind": "constat",
+          "label": "Déclarer la position estimée (centroïde)",
+          "detail": "La forme est perdue au centroïde ; les propriétaires ne sont pas publiés.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "dvf",
+      "title": "DVF : ventes immobilières",
+      "bureau": "source",
+      "resume": "Demandes de valeurs foncières (département 2A, millésime 2024) lues et posées avec coordonnée publiée.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "ventes lues",
+          "value": 7390
+        },
+        {
+          "label": "ventes posées",
+          "value": 7390
+        },
+        {
+          "label": "source",
+          "value": "DVF, département 2A, millésime 2024"
+        },
+        {
+          "label": "licence",
+          "value": "LO 2.0"
+        },
+        {
+          "label": "position",
+          "value": "publiée"
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Recensement France — DVF",
+          "source": "docs/FRANCE.md",
+          "commit": "1114953e",
+          "date": "2026-12-13T01:44:58+00:00",
+          "subject": "feat(atlas): la BAN entière, 102 départements, et plus aucun plafond de dessin",
+          "excerpt": "7390 ventes, 7390 posées, LO 2.0, publiée"
+        },
+        {
+          "label": "Couche DVF",
+          "source": "public/data/layers/fr-dvf-sales.json",
+          "commit": "9cf05594",
+          "date": "2026-12-13T18:26:08+00:00",
+          "subject": "feat(france): la DVF entière, six millésimes posés à leur maille",
+          "excerpt": "couche posée"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "dvf-lu",
+          "kind": "prouve",
+          "label": "Relire 7 390 ventes",
+          "detail": "DVF, département 2A, millésime 2024 — millésime 2024, licence LO 2.0.",
+          "relu": false
+        },
+        {
+          "id": "dvf-limite",
+          "kind": "constat",
+          "label": "Limite dite : une mutation peut couvrir plusieurs lots",
+          "detail": "Le point ne le dit pas ; la fiche le déclare.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "ban",
+      "title": "BAN : la Base Adresse Nationale entière",
+      "bureau": "source",
+      "resume": "Lecture complète des fichiers adresses/latest de la BAN, département par département, sans plafond de dessin.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "fichiers départementaux",
+          "value": 102
+        },
+        {
+          "label": "adresses lues",
+          "value": 26056276
+        },
+        {
+          "label": "adresses posées",
+          "value": 26056276
+        },
+        {
+          "label": "licence",
+          "value": "LO 2.0"
+        },
+        {
+          "label": "position",
+          "value": "publiée (`lon`, `lat`)"
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Recensement France — BAN",
+          "source": "docs/FRANCE.md",
+          "commit": "1114953e",
+          "date": "2026-12-13T01:44:58+00:00",
+          "subject": "feat(atlas): la BAN entière, 102 départements, et plus aucun plafond de dessin",
+          "excerpt": "26056276 adresses sur 102 fichiers départementaux, LO 2.0, publiée (`lon`, `lat`)"
+        },
+        {
+          "label": "Couche BAN",
+          "source": "public/data/layers/fr-ban-adresses.json",
+          "commit": "e414ed6e",
+          "date": "2026-12-13T17:23:44+00:00",
+          "subject": "fix(ban): la maille passe à 500 m, sans plafond",
+          "excerpt": "couche posée"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "ban-lu",
+          "kind": "prouve",
+          "label": "Relire 26 056 276 adresses",
+          "detail": "Base Adresse Nationale, 102 fichiers départementaux, licence LO 2.0.",
+          "relu": false
+        },
+        {
+          "id": "ban-limite",
+          "kind": "constat",
+          "label": "Limite dite : ce que les communes versent",
+          "detail": "La BAN n’est pas un contrôle terrain.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "connecteurs-starnet",
+      "title": "Connecteurs STARNET repris dans Idle City",
+      "bureau": "acquisition",
+      "resume": "Copie intégrale des connecteurs natifs STARNET : 72 connecteurs d’entreprise, adaptateurs, chaîne MCP et sources sans clé, avec leurs tests.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "connecteurs d’entreprise",
+          "value": 72
+        },
+        {
+          "label": "connecteurs avec sonde réelle",
+          "value": 55
+        },
+        {
+          "label": "sondes HTTP",
+          "value": 50
+        },
+        {
+          "label": "connecteurs sans sonde",
+          "value": 17
+        },
+        {
+          "label": "adaptateurs",
+          "value": 6
+        },
+        {
+          "label": "modules MCP",
+          "value": 8
+        },
+        {
+          "label": "sources sans compte",
+          "value": 31
+        },
+        {
+          "label": "dont APIs",
+          "value": 16
+        },
+        {
+          "label": "registres monde",
+          "value": 85
+        },
+        {
+          "label": "fichiers copiés",
+          "value": 76
+        },
+        {
+          "label": "tests copiés",
+          "value": 16
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Documentation du registre",
+          "source": "connectors/docs/ENTERPRISE-CONNECTORS.md",
+          "commit": null,
+          "date": null,
+          "subject": null,
+          "excerpt": "**72 connecteurs**, **55 connecteurs ont une sonde de connexion réelle**, 50 sondes HTTP, **17 connecteurs n’ont pas de sonde**"
+        },
+        {
+          "label": "Manifeste de copie",
+          "source": "connectors/COPIE.json",
+          "commit": null,
+          "date": null,
+          "subject": null,
+          "excerpt": "76 fichiers, 3167283 octets, source sextant ebb9ea29, aucun secret"
+        },
+        {
+          "label": "Sources sans compte",
+          "source": "docs/KEYLESS-SOURCES.md",
+          "commit": "fac0f731",
+          "date": "2026-12-03T04:46:24+00:00",
+          "subject": "merge: intégrer les représentations et la prévision automatique dans main",
+          "excerpt": "31 sources vérifiées le 12 November 2026 : 16 APIs, pages publiques, téléchargements en masse et catalogues ouverts."
+        },
+        {
+          "label": "Adaptateurs",
+          "source": "connectors/services/starnet/agents/adapters/probe.js",
+          "commit": null,
+          "date": null,
+          "subject": null,
+          "excerpt": "mysql, netsuite, postgres, probe, s3, s3-archive"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "conn-entreprise",
+          "kind": "prouve",
+          "label": "Vérifier les 72 connecteurs d’entreprise",
+          "detail": "Liste des identifiants comparée à sextant ebb9ea29 ; 55 avec sonde réelle, 17 sans sonde.",
+          "relu": false
+        },
+        {
+          "id": "conn-adapters",
+          "kind": "prouve",
+          "label": "Relire les 6 adaptateurs",
+          "detail": "mysql, netsuite, postgres, probe, s3, s3-archive — tests copiés et exécutés.",
+          "relu": false
+        },
+        {
+          "id": "conn-mcp",
+          "kind": "prouve",
+          "label": "Relire la chaîne MCP (8 modules)",
+          "detail": "mcpClient.js, mcpDiscovery.js, mcpRecipes.js, mcpTokens.js, mcpTokenAgent.js, mcpDataRead.js, mcpIntegration.js, mcpOAuth.js — module d’accès : connectors/index.js (inventaire, sonde, lecture).",
+          "relu": false
+        },
+        {
+          "id": "conn-keyless",
+          "kind": "prouve",
+          "label": "Relire 31 sources sans clé et 85 registres",
+          "detail": "keylessSources.js, fetchPublic.js, registries.js, worldRegisters.js copiés avec leurs tests.",
+          "relu": false
+        },
+        {
+          "id": "conn-sans-secret",
+          "kind": "constat",
+          "label": "Aucun secret copié",
+          "detail": "Aucun .env, jeton ni clé dans connectors/ ; la vue Connecteurs n’expose que des noms de variables.",
+          "relu": false
+        }
+      ]
+    },
+    {
+      "id": "bureaux-starnet",
+      "title": "Bureaux et carte STARNET mesurés",
+      "bureau": "acquisition",
+      "resume": "Six bureaux déclarés, zéro staffé, blocages chiffrés ; 125 points de carte localisés sans coordonnée saisie à la main.",
+      "progress": 1,
+      "measured": [
+        {
+          "label": "bureaux déclarés",
+          "value": 6
+        },
+        {
+          "label": "bureaux staffés",
+          "value": 0
+        },
+        {
+          "label": "bureaux vides",
+          "value": 6
+        },
+        {
+          "label": "points de carte",
+          "value": 125
+        },
+        {
+          "label": "points localisés",
+          "value": 125
+        },
+        {
+          "label": "catégories de points",
+          "value": 4
+        },
+        {
+          "label": "blocages chiffrés",
+          "value": 14
+        },
+        {
+          "label": "registres monde",
+          "value": 25
+        },
+        {
+          "label": "connecteurs plateforme",
+          "value": 103
+        },
+        {
+          "label": "skills",
+          "value": 8
+        }
+      ],
+      "proofs": [
+        {
+          "label": "Instantané des bureaux",
+          "source": "public/data/starnet/offices.json",
+          "commit": "38f56791",
+          "date": "2026-12-16T08:32:01+00:00",
+          "subject": "StarNet — carte 125 points en ligne et binding ATLAS_SERVICE réel",
+          "excerpt": "6 bureaux, 0 staffé, 6 vide ; modules mesurés sur disque."
+        },
+        {
+          "label": "Instantané de la carte",
+          "source": "public/data/starnet/map.json",
+          "commit": "38f56791",
+          "date": "2026-12-16T08:32:01+00:00",
+          "subject": "StarNet — carte 125 points en ligne et binding ATLAS_SERVICE réel",
+          "excerpt": "125 points, 125 localisés, 14 blocages chiffrés, aucune coordonnée saisie à la main."
+        },
+        {
+          "label": "Résumé de plateforme",
+          "source": "public/data/starnet/platform-summary.json",
+          "commit": "38f56791",
+          "date": "2026-12-16T08:32:01+00:00",
+          "subject": "StarNet — carte 125 points en ligne et binding ATLAS_SERVICE réel",
+          "excerpt": "25 calques, 103 connecteurs, 8 skills, 3 agents."
+        }
+      ],
+      "tasks": [
+        {
+          "id": "bureaux-etat",
+          "kind": "constat",
+          "label": "Constat : 0 bureau staffé sur 6",
+          "detail": "Les états persistants (.gev) sont absents ou vides : les modules sont présents sur disque, le travail n’est pas déclaré staffé.",
+          "relu": false
+        },
+        {
+          "id": "bureaux-carte",
+          "kind": "prouve",
+          "label": "Relire 125/125 points localisés",
+          "detail": "4 catégories : bureaux, armées, entité, villes de référence.",
+          "relu": false
+        },
+        {
+          "id": "bureaux-blocages",
+          "kind": "constat",
+          "label": "Lire les 14 blocages chiffrés",
+          "detail": "Chaque blocage nomme sa source et sa cause ; aucun zéro inventé.",
+          "relu": false
+        }
+      ]
+    }
+  ],
+  "platform": {
+    "counts": {
+      "layer": 25,
+      "agent": 3,
+      "connector": 103,
+      "skill": 8,
+      "use-case": 5
+    },
+    "intelCities": 33,
+    "intelCitiesLocated": 33
+  },
+  "connectors": {
+    "copy": "connectors/COPIE.json",
+    "commit": "ebb9ea29668b66225288b74ed0e8147df85975f2",
+    "files": 76,
+    "bytes": 3167283,
+    "enterpriseIds": [
+      "salesforce",
+      "hubspot",
+      "pipedrive",
+      "zoho-crm",
+      "dynamics-365",
+      "freshsales",
+      "copper",
+      "close-crm",
+      "attio",
+      "sap-s4hana",
+      "netsuite",
+      "odoo",
+      "business-central",
+      "sage-intacct",
+      "quickbooks",
+      "xero",
+      "stripe",
+      "chargebee",
+      "zuora",
+      "pennylane",
+      "tiime",
+      "shopify",
+      "woocommerce",
+      "bigcommerce",
+      "magento",
+      "prestashop",
+      "squarespace",
+      "postgresql",
+      "mysql",
+      "sql-server",
+      "oracle-database",
+      "mongodb",
+      "snowflake",
+      "bigquery",
+      "redshift",
+      "databricks",
+      "supabase",
+      "firebase",
+      "clickhouse",
+      "duckdb",
+      "google-sheets",
+      "airtable",
+      "notion",
+      "smartsheet",
+      "microsoft-excel",
+      "sharepoint",
+      "google-drive",
+      "zendesk",
+      "intercom",
+      "freshdesk",
+      "front",
+      "help-scout",
+      "jira",
+      "asana",
+      "monday",
+      "trello",
+      "linear",
+      "klaviyo",
+      "mailchimp",
+      "braze",
+      "customerio",
+      "slack",
+      "microsoft-teams",
+      "segment",
+      "fivetran",
+      "airbyte",
+      "dbt-cloud",
+      "amazon-s3",
+      "backblaze-b2",
+      "google-cloud-storage",
+      "azure-blob",
+      "dropbox"
+    ],
+    "adapters": [
+      "mysql",
+      "netsuite",
+      "postgres",
+      "probe",
+      "s3",
+      "s3-archive"
+    ],
+    "mcpModules": [
+      "mcpClient.js",
+      "mcpDiscovery.js",
+      "mcpRecipes.js",
+      "mcpTokens.js",
+      "mcpTokenAgent.js",
+      "mcpDataRead.js",
+      "mcpIntegration.js",
+      "mcpOAuth.js"
+    ],
+    "keylessModules": [
+      "keylessSources.js",
+      "fetchPublic.js",
+      "registries.js",
+      "worldRegisters.js"
+    ],
+    "testFiles": [
+      "b2.test.mjs",
+      "mysql.test.mjs",
+      "netsuite.test.mjs",
+      "postgres.test.mjs",
+      "s3-archive.test.mjs",
+      "s3.test.mjs",
+      "connectorSmith.test.mjs",
+      "connectors.test.mjs",
+      "enterpriseConnectors.test.mjs",
+      "keylessSources.test.mjs",
+      "mcpDataRead.test.mjs",
+      "mcpDiscovery.test.mjs",
+      "mcpRecipes.test.mjs",
+      "mcpTokens.test.mjs",
+      "registryIntegration.test.mjs",
+      "worldRegisters.test.mjs"
+    ],
+    "docs": {
+      "enterpriseCount": 72,
+      "enterpriseOperational": 55,
+      "enterpriseHttpProbes": 50,
+      "enterpriseNoProbe": 17,
+      "keylessDocCount": 31,
+      "keylessApis": 16,
+      "keylessAuditDate": "12 November 2026"
+    }
+  }
+}
