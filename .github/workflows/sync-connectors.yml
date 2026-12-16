@@ -31,6 +31,8 @@ jobs:
           git -C /tmp/sextant rev-parse HEAD
       - name: Copier les connecteurs natifs
         run: node sync/copier-connecteurs.mjs /tmp/sextant
+      - name: Installer les dépendances des adaptateurs
+        run: npm install --no-audit --no-fund --ignore-scripts
       - name: Vérifier la liste des 72 identifiants
         run: |
           node --input-type=module -e "
@@ -38,6 +40,8 @@ jobs:
             console.log('connecteurs:', ENTERPRISE_CONNECTORS.length);
             if (ENTERPRISE_CONNECTORS.length !== 72) process.exit(1);
           "
+      - name: Lancer les tests des connecteurs
+        run: npm run connectors:test
       - name: Commit et push
         run: |
           git config user.name 'idle-city sync'
