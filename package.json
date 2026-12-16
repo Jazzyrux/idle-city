@@ -1,0 +1,23 @@
+{
+  "name": "idle-city",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Idle City — la ville autonome : jeu d'agents (maire, patrons de bureau, agents, habitants) et connecteurs natifs STARNET.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.14.0"
+  },
+  "scripts": {
+    "dev": "node scripts/serve.mjs",
+    "build": "node scripts/build.mjs",
+    "releve": "node scripts/build-releve.mjs",
+    "connectors:snapshot": "node scripts/build-connectors-snapshot.mjs",
+    "connectors:test": "node --test connectors/services/starnet/agents/*.test.mjs connectors/services/starnet/agents/adapters/*.test.mjs",
+    "test": "node --test connectors/services/starnet/agents/*.test.mjs connectors/services/starnet/agents/adapters/*.test.mjs tests/*.test.mjs"
+  },
+  "dependencies": {
+    "mysql2": "3.24.6",
+    "pg": "8.23.1"
+  }
+}
