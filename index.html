@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fr" data-block="aube">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#141a33" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Idle City" />
+  <title>Idle City</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141a33'/%3E%3Cpath d='M10 44h44v6H10z' fill='%233d4f8a'/%3E%3Cpath d='M16 22h12v22H16zM34 14h14v30H34z' fill='%23ffd166'/%3E%3Ccircle cx='40' cy='24' r='4' fill='%23141a33'/%3E%3Ccircle cx='22' cy='30' r='3' fill='%23141a33'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./src/styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header id="hud" class="hud" aria-label="Tableau de bord de la ville"></header>
+    <div id="views" class="views">
+      <section id="view-ville" class="view view-ville" data-view="ville" aria-label="Ville">
+        <div id="scene-wrap" class="scene-wrap" data-block="aube">
+          <svg id="city" class="city" role="img" aria-label="Vue animée de la ville"></svg>
+          <canvas id="fx" class="fx-canvas" aria-hidden="true"></canvas>
+          <div id="scene-top" class="scene-top"></div>
+          <div id="scene-combo" class="scene-combo" aria-live="polite"></div>
+          <div id="scene-hint" class="scene-hint"></div>
+        </div>
+        <div id="ville-panel" class="ville-panel"></div>
+      </section>
+      <section id="view-missions" class="view" data-view="missions" aria-label="Missions"></section>
+      <section id="view-equipe" class="view" data-view="equipe" aria-label="Équipe"></section>
+      <section id="view-planning" class="view" data-view="planning" aria-label="Planning"></section>
+      <section id="view-connecteurs" class="view" data-view="connecteurs" aria-label="Connecteurs"></section>
+    </div>
+    <nav id="tabbar" class="tabbar" aria-label="Navigation">
+      <button class="tab-btn" data-tab="ville" type="button"><span class="tab-ico">🏙</span><span>Ville</span></button>
+      <button class="tab-btn" data-tab="missions" type="button"><span class="tab-ico">🎯</span><span>Missions</span><i class="tab-dot" data-dot="missions"></i></button>
+      <button class="tab-btn" data-tab="equipe" type="button"><span class="tab-ico">👥</span><span>Équipe</span></button>
+      <button class="tab-btn" data-tab="planning" type="button"><span class="tab-ico">🗓</span><span>Planning</span></button>
+      <button class="tab-btn" data-tab="connecteurs" type="button"><span class="tab-ico">🔌</span><span>Outils</span></button>
+    </nav>
+    <div id="sheet-backdrop" class="backdrop" hidden>
+      <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-label="Détail"></div>
+    </div>
+    <div id="modal-root" class="modal-root"></div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <div id="boot" class="boot"><div class="boot-card"><div class="boot-logo">🏙</div><h1>Idle City</h1><p id="boot-text">Chargement du relevé réel…</p></div></div>
+  </div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
