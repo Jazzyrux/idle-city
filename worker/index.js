@@ -34,7 +34,7 @@ export default {async fetch(req,env){
   return Response.json(results,{headers:{'cache-control':'no-store'}})
  }
  if(p==='/api/staff'&&req.method==='GET')return Response.json(JSON.parse((await sql(env.DB,'SELECT snapshot FROM staff_state WHERE mission=?',jobId).first())?.snapshot||'null'),{headers:{'cache-control':'no-store'}})
- if(p==='/api/staff/pulse'&&req.method==='POST'&&req.headers.get('x-city')==='1')return Response.json(await runOffices(env.DB))
+ if(p==='/api/staff/pulse'&&req.method==='POST'&&req.headers.get('x-city')==='1')return Response.json(await runOffices(env.DB,null,env.AGENTS))
  if(p==='/api/mayor')return Response.json(await env.DB.prepare('SELECT m.objective,o.label,o.lead,i.acknowledged_at FROM mayor_orders m JOIN office_inbox i ON i.order_id=m.id JOIN mayor_offices o ON o.id=i.office ORDER BY m.priority,m.issued_at LIMIT 1').first(),{headers:{'cache-control':'no-store'}})
  if(p==='/api/public-check')return publicCheck(url.searchParams.get('id'))
  if(p==='/api/bay'){const slot=url.searchParams.get('slot')==='new'?2:1;const db=env.DB;if(req.method==='GET')return Response.json(await db.prepare('SELECT * FROM bay WHERE id=?').bind(slot).first(),{headers:{'cache-control':'no-store'}});if(req.headers.get('x-city')!=='1')return new Response(null,{status:403});const {rev,body}=await req.json();if(typeof body!=='string'||body.length>80000)return new Response(null,{status:400});const w=await db.prepare('INSERT INTO bay VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rev=excluded.rev WHERE bay.rev=?').bind(slot,rev+1,body,rev).run();return new Response(null,{status:w.meta.changes?200:409})}

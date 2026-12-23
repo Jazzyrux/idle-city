@@ -1,14 +1,14 @@
 const officeStaff=JSON.parse(files['/data/releve.json']).roster.offices.flatMap(o=>o.team.map(a=>({name:a.name,office:o.id}))).concat(['NOVA','ULTRON','JARVIS','FORGE'].map((name,i)=>({name,office:['mairie','acquisition','source','nuit'][i]})))
 const jobId='atlas-it-1'
 const sql=(db,q,...p)=>db.prepare(q).bind(...p)
-async function runOffices(db,continuation=null){
+async function runOffices(db,continuation=null,config){
  const mail=await sql(db,'SELECT i.office,m.priority FROM office_inbox i JOIN mayor_orders m ON m.id=i.order_id WHERE i.order_id=?',jobId).first()
  if(mail?.office!=='source')return {status:'aucun mandat'}
  const key=crypto.randomUUID(),now=Date.now()
  const lock=await sql(db,'INSERT INTO staff_state(mission,until_ms,owner) VALUES (?,?,?) ON CONFLICT(mission) DO UPDATE SET until_ms=excluded.until_ms,owner=excluded.owner WHERE staff_state.until_ms<? OR staff_state.owner=? RETURNING snapshot',jobId,now+120000,key,now,continuation).first()
  if(!lock)return {status:'occupé ou en veille'}
  const old=JSON.parse(lock.snapshot||'{}'),cycle=(old.cycle||0)+1
- const s={...old,mission:jobId,cycle,at:new Date().toISOString(),agents:[],events:[],priority:mail.priority}
+ const s={...old,mission:jobId,cycle,at:new Date().toISOString(),agents:[],events:[],decisions:{},priority:mail.priority}
  const needs={23:[],25:[23],24:[23],26:[23],0:[24],15:[26,25],9:[15],6:[9],10:[9],11:[6,10],12:[11],1:[0],2:[1],4:[24],5:[2],16:[5,4],18:[16],3:[18],8:[3],19:[8],7:[19],17:[19],13:[12],20:[13],14:[20],21:[7,17],22:[21,14]}
  const jobs=new Map()
  const act=(i,fn)=>jobs.set(i,fn)
@@ -22,11 +22,15 @@ async function runOffices(db,continuation=null){
   await sql(db,'UPDATE office_inbox SET acknowledged_at=COALESCE(acknowledged_at,CURRENT_TIMESTAMP) WHERE order_id=?',jobId).run()
   s.cursor=old.queue?.cursor??old.cursor??base.report.results.catalogues.next
   s.sourceError=true;s.limit=old.sourceError?Math.max(5,Math.floor((old.limit||20)/2)):old.yieldRate>.8?40:20
+  const limits=[...new Set([s.limit,...[5,10,20,40].filter(n=>n<=s.limit)])]
+  s.decisions.JARVIS=await decide(config,'JARVIS','Optimise les nouvelles notices par page en limitant les erreurs. Choisis la taille du lot.',limits,{recent:old.training?.slice(-5)||[],error:!!old.sourceError},old.decisions?.JARVIS)
+  s.limit=s.decisions.JARVIS.choice
   return 'Mandat Italie accepté · CKAN depuis '+s.cursor+' · lot de '+s.limit
  })
- act(24,()=>{
+ act(24,async()=>{
   const todo=old.queue?.regions?.length?[...old.queue.regions]:base.rows.slice().sort((a,b)=>(old.health?.[a.it_regione]?.[2]||0)-(old.health?.[b.it_regione]?.[2]||0)).map(x=>x.it_regione)
-  const id=todo.shift()
+  s.decisions.ULTRON=await decide(config,'ULTRON','Priorise une région sans couverture puis les régions les moins couvertes.',todo,{communes:todo.map(id=>[id,old.health?.[id]?.[2]??null])},old.decisions?.ULTRON)
+  const [id]=todo.splice(todo.indexOf(s.decisions.ULTRON.choice),1)
   s.slice=Number(id);s.remaining=todo
   return 'Priorité · '+base.rows.find(x=>x.it_regione===id).name+' · '+todo.length+' régions en file'
  })
@@ -91,6 +95,6 @@ async function runOffices(db,continuation=null){
  const follow=!continuation&&!s.sourceError&&s.delta>0&&Date.now()-now<18000
  const json=JSON.stringify(s)
  await db.batch([sql(db,'INSERT INTO staff_journal SELECT mission,?,? FROM staff_state WHERE mission=? AND owner=?',cycle,json,jobId,key),sql(db,'UPDATE staff_state SET snapshot=?,until_ms=?,owner=? WHERE mission=? AND owner=?',json,Date.now()+120000,follow?key:null,jobId,key),sql(db,'DELETE FROM staff_journal WHERE mission=? AND cycle<?',jobId,cycle-60)])
- if(follow)return runOffices(db,key)
+ if(follow)return runOffices(db,key,config)
  return s
 }

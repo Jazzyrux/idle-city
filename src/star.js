@@ -48,7 +48,7 @@ function liveStatus(){
  el.textContent=f.message
  if(!r)return
  el.textContent+=' · '+r.agents.filter(a=>a.state==='ok').length+'/27 rôles sans erreur · '+r.total+' notices · '+r.totalHealth+' établissements rattachés · '+(r.queue?.regions.length??0)+' régions en file · '+(r.queue?.retry.length??0)+' reprises'
- groups[0]=['Italie',r.agents.map(a=>({label:a.name,description:a.note+(a.after?.length?' · Après '+a.after.map(i=>r.agents[i].name).join(', '):''),more:a.runId,detail:a.office+' · '+(a.state==='ok'?'terminé':a.state==='blocked'?'en attente':'à reprendre')+' · '+new Date(a.at).toLocaleTimeString('fr-FR')}))]
+ groups[0]=['Italie',r.agents.map(a=>({label:a.name,description:a.note+(a.decision?' · '+a.decision.mode+' · choix '+a.decision.choice:'')+(a.after?.length?' · Après '+a.after.map(i=>r.agents[i].name).join(', '):''),more:a.runId,detail:a.office+' · '+(a.state==='ok'?'terminé':a.state==='blocked'?'en attente':'à reprendre')+' · '+new Date(a.at).toLocaleTimeString('fr-FR')}))]
  groups[1][1]=f.release.rows.map(x=>{const h=r.health?.[x.it_regione];return {label:x.name,detail:'ISTAT '+x.it_regione,description:h?h[0]+' pharmacies · '+h[1]+' parapharmacies · '+h[2]+' communes · IODL 2.0':'En attente'}})
  const buttons=panel.querySelectorAll('nav button')
  if(buttons[0])buttons[0].textContent='Italie · 27'

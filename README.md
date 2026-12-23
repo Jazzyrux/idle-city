@@ -1,3 +1,26 @@
+# Idle City · moteur de travail ATLAS
+
+La ville affiche les résultats du serveur dans les bureaux et STARNET. Les 27 rôles exécutent des outils métier. Deux responsables peuvent déléguer une décision à un modèle compatible Chat Completions.
+
+## Configuration des agents
+
+Définir côté serveur IDLE_CHAT_URL (URL complète HTTPS ou HTTP sur localhost), IDLE_MODEL et éventuellement IDLE_CHAT_KEY avant npm run dev. Sans URL, les règles locales restent actives. Aucun fournisseur inclus.
+
+JARVIS choisit la taille réelle de la requête CKAN dans les limites du bureau. ULTRON choisit une région en attente pour le calcul Santé. Chaque appel reçoit uniquement les indicateurs du rôle, le choix précédent et les options disponibles. Le serveur valide le choix, applique les règles locales en cas de réponse invalide ou après six secondes et conserve la décision dans le journal. Deux appels possibles par cycle, y compris lors des continuations. Tester avec node tests/agents.mjs après compilation.
+
+## Exécution locale
+
+Node 24.14 ou ultérieur. Lancer `npm ci`, puis `npm run dev` et ouvrir http://127.0.0.1:3000. SQLite conserve les résultats dans .idle.sqlite. Les migrations initialisent le mandat Italie sur une base neuve. La page lit le serveur sans déclencher de traitement.
+
+Pour exécuter le mandat localement, serveur ouvert, utiliser `curl -X POST -H 'x-city: 1' http://127.0.0.1:3000/api/staff/pulse`. Cette commande contacte le catalogue public italien via le serveur. Un ordonnanceur externe doit appeler ce point d’entrée pour un fonctionnement sans navigateur. Protéger cet accès par authentification avant exposition réseau, x-city seul ne constitue pas une authentification.
+
+- worker/runtime.js ordonne les outils selon leurs dépendances et trace les résultats, erreurs et blocages.
+- worker/staff.js gère le mandat, le verrou, la reprise et les opérations CKAN. Les agrégats Santé utilisent le relevé local, pas une collecte en direct.
+- GET /api/staff expose le dernier bilan. GET /api/staff/documents fournit les 50 dernières notices dans STARNET → Livrables. Les ressources elles-mêmes ne sont pas téléchargées. Aucune écriture directe dans Sextant.
+- Vérifier avec `npm run build && node tests/runtime.mjs && node tests/server.mjs && npm test`. Le test du moteur simule CKAN et utilise SQLite en mémoire.
+
+## Documentation historique du jeu initial
+
 # Idle City
 
 Jeu mobile (web, iPhone d'abord) de simulation de ville : un **maire autonome**, des **agents** employés des bureaux (sources, données, intégration) et des **habitants (PNJ)** qui produisent les services du quotidien. Les agents travaillent sur de **vrais chantiers** (relevé réel daté du dépôt `Jazzyrux/sextant`), chaque agent développe une **conscience relative simulée** à partir de son vécu, et la ville prolifère ou se vide selon les règles et la graine.

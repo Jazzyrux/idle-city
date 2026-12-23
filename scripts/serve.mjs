@@ -1,11 +1,12 @@
 import http from 'node:http'
 import worker from '../dist/server/index.js'
 import {openDB} from './db.mjs'
+const AGENTS={url:process.env.IDLE_CHAT_URL,model:process.env.IDLE_MODEL,key:process.env.IDLE_CHAT_KEY}
 const DB=openDB('.idle.sqlite')
 http.createServer(async(req,res)=>{
  try{
   const request=new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:req,duplex:'half'})
-  const result=await worker.fetch(request,{DB})
+  const result=await worker.fetch(request,{DB,AGENTS})
   res.writeHead(result.status,Object.fromEntries(result.headers))
   res.end(Buffer.from(await result.arrayBuffer()))
  }catch{res.writeHead(500);res.end()}
