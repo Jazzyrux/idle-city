@@ -33,6 +33,7 @@ action={action:'submit',to:23}
 assert.equal((await next()).agents[23].state,'blocked')
 action={action:'submit',to:8}
 assert.equal((await next()).next,8)
+global.fetch=async()=>new Response(null,{status:404})
 action={action:'approve'}
 assert.equal((await next()).completed,0)
 AGENTS.writer='private-token'

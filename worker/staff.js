@@ -14,6 +14,7 @@ async function runOffices(db,continuation,config){
  if(old.runtime===2)Object.assign(s,old,{cycle,at:s.at})
  const regions=JSON.parse(files['/data/it-release.json']).rows.map(r=>r.it_regione)
  const rows=JSON.parse(files['/data/it-health.json'])
+ const turn=async()=>{
  const i=s.next,a=s.agents[i]
  const record=(state,note,action)=>{
   Object.assign(a,{state,note,at:now,runId:jobId+'/'+cycle+'/'+i,action})
@@ -30,8 +31,18 @@ async function runOffices(db,continuation,config){
  try{
   if(s.pending)await deliver()
   else{
-   const m=await think(config,{order,actor:team[i],team:team.map(t=>t.name),regions,tools:s.tools,
+   let reference=null
+   if(s.review&&s.result){
+    const {region,activity,measure:op}=s.result.output
+    const towns=rows.filter(([k,r,c])=>r===region&&[0,1].includes(k)&&(activity==='all'||activity===k)&&/^\d{6}$/.test(c)).map(r=>r[2])
+    const groups=Object.values(Object.groupBy(towns,t=>t))
+    reference={region,activity,measure:op,rows:towns.length,value:op==='towns'?groups.length:op==='rows'?towns.length:Math.max(...groups.map(g=>g.length))}
+    if(JSON.stringify(reference)!==JSON.stringify(s.result.output))throw Error('recipe')
+   }
+   const m=await think(config,{order,reference,actor:team[i],team:team.map(t=>t.name),regions,tools:s.tools,
     catalog:s.catalog,history:s.history,memory:a.memory,result:s.result,review:s.review,published:s.proofs.map(p=>p.id)})
+   if(config?.publicDecision&&m.action==='create'&&s.proofs.some(p=>p.id===['it',m.region,m.activity,m.measure,'20261216'].join('-')))throw Error('duplicate')
+   a.engine=m.engine
    const target=Number.isInteger(m.to)&&team[m.to]&&m.to!==i
    let note=m.note
    switch(m.action){
@@ -81,7 +92,7 @@ async function runOffices(db,continuation,config){
      if(JSON.stringify(check)!==JSON.stringify(output))throw Error('recipe')
      const id=['it',output.region,output.activity,output.measure,'20261216'].join('-')
      if(s.proofs.some(p=>p.id===id))throw Error('duplicate')
-     s.pending={id,mission:jobId,cycle,author,reviewer:i,tool,output,summary:s.review.summary,review:m.note,
+     s.pending={id,mission:jobId,cycle,author,reviewer:i,engines:[s.agents[author].engine,m.engine],tool,output,summary:s.review.summary,review:m.note,
       source:'Jazzyrux/idle-city@08f3f559322bccfd3f3ec6f6ccffce273dbe9a4e/public/data/it-health.json',licence:'IODL 2.0'}
      break
     }
@@ -94,6 +105,11 @@ async function runOffices(db,continuation,config){
   }
  }catch(e){
   record('blocked',e.message==='catalog'?'Catalogue indisponible':s.pending?'Écriture Sextant non vérifiée':(['action','recipe','empty','duplicate'].includes(e.message)?'Action refusée · '+e.message:'Modèle indisponible ou réponse invalide'),'blocked')
+ }
+ }
+ for(let step=0;step<Math.min(6,config?.turns||1);step++){
+  await turn()
+  if(['blocked','verified','catalog','wait'].includes(s.history.at(-1)?.action)||Date.now()-now>45000)break
  }
  s.completed=s.proofs.length
  const json=JSON.stringify(s)

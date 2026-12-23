@@ -1,8 +1,13 @@
+import {publicDecision} from './public-model.mjs'
 import {localModel} from './brain.mjs'
 import http from 'node:http'
 import worker from '../dist/server/index.js'
 import {openDB} from './db.mjs'
 const AGENTS={local:process.env.IDLE_BRAIN==="codex"?localModel:null,writer:process.env.SEXTANT_TOKEN,url:process.env.IDLE_CHAT_URL,model:process.env.IDLE_MODEL,key:process.env.IDLE_CHAT_KEY}
+if(!AGENTS.url && !AGENTS.local && !process.env.IDLE_MODEL){
+ AGENTS.publicDecision=publicDecision
+ AGENTS.turns=3
+}
 const DB=openDB('.idle.sqlite')
 http.createServer(async(req,res)=>{
  try{

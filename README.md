@@ -1,12 +1,14 @@
 # Idle City · moteur de travail ATLAS
 
-La ville affiche les reçus du serveur. Les 27 identités partagent un moteur de décision, chacune possède sa mémoire et peut déléguer. Une impulsion autorisée traite un tour de modèle ou une publication en attente. NOVA reçoit le mandat Italie existant. Le verrou de deux minutes reste actif sans navigateur.
+La ville affiche les reçus du serveur. Les 27 identités partagent un moteur de décision, chacune possède sa mémoire et peut déléguer. Une impulsion autorisée traite jusqu’à trois tours de modèle ou une publication en attente. NOVA reçoit le mandat Italie existant. Le verrou de deux minutes reste actif sans navigateur.
 
 ## Configuration du serveur local
 
 Node 24.14+, npm ci puis npm run dev sur 127.0.0.1:3000. Définir les variables dans le processus serveur avant le démarrage. Ne jamais publier de clé. Garder le serveur sur la boucle locale, x-city ne fournit aucune authentification.
 
-- IDLE_CHAT_URL (URL complète Chat Completions HTTPS ou HTTP sur localhost), IDLE_MODEL et si nécessaire IDLE_CHAT_KEY. Le fournisseur reçoit le mandat, les rôles, les observations et un historique limité. Chaque tour peut être facturé.
+- Par défaut le serveur Node utilise Free.ai en accès anonyme avec auto-reasoning, sans clé ni bascule payante. La disponibilité et le modèle varient. Le mode public limite les appels aux consignes statistiques génériques et aux mesures numériques publiques. Le choix de la mesure, son interprétation et sa revue sont demandés séparément. Le contexte interne reste local. Les rôles mobilisés dans ce mode sont NOVA et Contrôle.
+- Premier résultat du mode public, [Calabre, 386 communes représentées](https://github.com/Jazzyrux/sextant/blob/814efab17374cf16f5888f6c7f2a30239920ae64/data/atlas/idle-it/it-18-0-towns-20261216.json). Produit en local, publié via le connecteur GitHub. Le compteur de chaque base SQLite est propre à cette instance.
+- En option pour un fournisseur de confiance, IDLE_CHAT_URL (URL complète Chat Completions HTTPS ou HTTP sur localhost), IDLE_MODEL et si nécessaire IDLE_CHAT_KEY. Le fournisseur reçoit le mandat, les rôles, les observations et un historique limité. Chaque tour peut être facturé.
 - Autre option explicite, IDLE_BRAIN=codex utilise le client Codex local déjà authentifié en lecture seule. Prévoir un environnement isolé pour le client.
 - SEXTANT_TOKEN permet au serveur d’écrire dans Jazzyrux/sextant. Limiter les permissions à Contents en lecture et écriture sur ce seul dépôt. Le modèle ne reçoit jamais ce jeton.
 - Sans modèle, aucun choix automatique. Sans écriture vérifiée, aucun crédit. Une livraison en attente conserve son contenu pour la prochaine vérification.
