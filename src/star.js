@@ -47,13 +47,13 @@ function liveStatus(){
  if(!el)return
  el.textContent=f.message
  if(!r)return
- el.textContent+=' · '+r.agents.filter(a=>a.state==='ok').length+'/27 rôles sans erreur · '+r.total+' notices · '+r.totalHealth+' établissements rattachés · '+(r.queue?.regions.length??0)+' régions en file · '+(r.queue?.retry.length??0)+' reprises'
- groups[0]=['Italie',r.agents.map(a=>({label:a.name,description:a.note+(a.decision?' · '+a.decision.mode+' · choix '+a.decision.choice:'')+(a.after?.length?' · Après '+a.after.map(i=>r.agents[i].name).join(', '):''),more:a.runId,detail:a.office+' · '+(a.state==='ok'?'terminé':a.state==='blocked'?'en attente':'à reprendre')+' · '+new Date(a.at).toLocaleTimeString('fr-FR')}))]
+ el.textContent+=' · '+(r.completed||0)+' livrables vérifiés dans Sextant · '+(r.tools?.length||0)+' outils créés'
+ groups[0]=['Italie',r.agents.map(a=>({label:a.name,description:a.note,more:a.runId,detail:a.office+' · '+({ok:'livré',idle:'disponible',working:'en cours',blocked:'bloqué'}[a.state]||a.state)+' · '+new Date(a.at).toLocaleTimeString('fr-FR')}))]
  groups[1][1]=f.release.rows.map(x=>{const h=r.health?.[x.it_regione];return {label:x.name,detail:'ISTAT '+x.it_regione,description:h?h[0]+' pharmacies · '+h[1]+' parapharmacies · '+h[2]+' communes · IODL 2.0':'En attente'}})
  const buttons=panel.querySelectorAll('nav button')
  if(buttons[0])buttons[0].textContent='Italie · 27'
- groups[2][1]=(f.documents||[]).map(d=>({label:d.title||d.id,detail:d.publisher+' · '+d.licence,description:d.id+' · '+d.updated}))
- if(buttons[2])buttons[2].textContent='Livrables · '+groups[2][1].length
+ groups[2][1]=(r.proofs||[]).map(p=>({label:p.id,docs:"https://github.com/Jazzyrux/sextant/blob/main/"+p.path,detail:p.sha,description:p.path})).concat((f.documents||[]).map(d=>({label:d.title||d.id,detail:d.publisher+' · '+d.licence,description:d.id+' · '+d.updated})))
+ if(buttons[2])buttons[2].textContent='Sextant · '+(r.completed||0)+' / Notices · '+(f.documents||[]).length
  if(tab<=2)panel.querySelector('input').oninput()
 }
 window.addEventListener('italia',()=>{if(panel.open)liveStatus()})

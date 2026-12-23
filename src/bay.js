@@ -386,7 +386,7 @@ function panel(){
  const staff=feed.staff
  const members=[[4,17,19,23],[0,1,15,24],[2,3,5,8,16,18],[7,12,20],[13,14,21,22,26],[6,9,10,11,25]][room]
  const results=(staff?.agents||[]).filter(x=>members.includes(x.i))
- section.innerHTML='<small>'+safe(staff?'P0 · Mairie → JARVIS · Italie · '+feed.message:orderText)+'</small>'+results.map(x=>'<p style="margin:5px 0;color:'+(x.state==='ok'?'#aef4dc':'#ffbc88')+'"><b>'+safe(x.name)+'</b> · '+safe(x.note)+(x.decision?' · '+safe(x.decision.mode+' · choix '+x.decision.choice):'')+'</p>').join('')+'<button id="staffAll">Les 27 rôles ↗</button> <a target="_blank" rel="noopener" href="https://atlas-world-prototype.advent-8694.chatgpt.site/#italie">Globe · archive ↗</a>'
+ section.innerHTML='<small>'+safe(staff?(staff.completed||0)+' vérifiés dans Sextant · Italie · '+feed.message:orderText)+'</small>'+results.map(x=>'<p style="margin:5px 0;color:'+(x.state==='ok'?'#aef4dc':'#ffbc88')+'"><b>'+safe(x.name)+'</b> · '+safe(x.note)+'</p>').join('')+'<button id="staffAll">Les 27 rôles ↗</button> <a target="_blank" rel="noopener" href="https://atlas-world-prototype.advent-8694.chatgpt.site/#italie">Globe · archive ↗</a>'
  $('staffAll').onclick=()=>$('desk').click()
  }else{
  section.innerHTML='<small>SIMULATION MUNICIPALE · JOUR '+s.day+'</small>'+[stats.pop+' habitants',stats.balance+' ₳ / jour',stats.jobs+' emplois',stats.congestion+' axes saturés',stats.happy+' % de satisfaction',Math.round(stats.supply*100)+' % de couverture'][room]+' · '+s.season+'<br><button id="openData">Rejoindre les six missions Italie →</button>'

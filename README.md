@@ -1,23 +1,24 @@
 # Idle City · moteur de travail ATLAS
 
-La ville affiche les résultats du serveur dans les bureaux et STARNET. Les 27 rôles exécutent des outils métier. Deux responsables peuvent déléguer une décision à un modèle compatible Chat Completions.
+La ville affiche les reçus du serveur. Les 27 identités partagent un moteur de décision, chacune possède sa mémoire et peut déléguer. Une impulsion autorisée traite un tour de modèle ou une publication en attente. NOVA reçoit le mandat Italie existant. Le verrou de deux minutes reste actif sans navigateur.
 
-## Configuration des agents
+## Configuration du serveur local
 
-Définir côté serveur IDLE_CHAT_URL (URL complète HTTPS ou HTTP sur localhost), IDLE_MODEL et éventuellement IDLE_CHAT_KEY avant npm run dev. Sans URL, les règles locales restent actives. Aucun fournisseur inclus.
+Node 24.14+, npm ci puis npm run dev sur 127.0.0.1:3000. Définir les variables dans le processus serveur avant le démarrage. Ne jamais publier de clé. Garder le serveur sur la boucle locale, x-city ne fournit aucune authentification.
 
-JARVIS choisit la taille réelle de la requête CKAN dans les limites du bureau. ULTRON choisit une région en attente pour le calcul Santé. Chaque appel reçoit uniquement les indicateurs du rôle, le choix précédent et les options disponibles. Le serveur valide le choix, applique les règles locales en cas de réponse invalide ou après six secondes et conserve la décision dans le journal. Deux appels possibles par cycle, y compris lors des continuations. Tester avec node tests/agents.mjs après compilation.
+- IDLE_CHAT_URL (URL complète Chat Completions HTTPS ou HTTP sur localhost), IDLE_MODEL et si nécessaire IDLE_CHAT_KEY. Le fournisseur reçoit le mandat, les rôles, les observations et un historique limité. Chaque tour peut être facturé.
+- Autre option explicite, IDLE_BRAIN=codex utilise le client Codex local déjà authentifié en lecture seule. Prévoir un environnement isolé pour le client.
+- SEXTANT_TOKEN permet au serveur d’écrire dans Jazzyrux/sextant. Limiter les permissions à Contents en lecture et écriture sur ce seul dépôt. Le modèle ne reçoit jamais ce jeton.
+- Sans modèle, aucun choix automatique. Sans écriture vérifiée, aucun crédit. Une livraison en attente conserve son contenu pour la prochaine vérification.
+- Un ordonnanceur externe appelle POST /api/staff/pulse avec x-city égal à 1. GET /api/staff expose les décisions et GET /api/staff/documents les notices CKAN.
 
-## Exécution locale
+## Périmètre actuel
 
-Node 24.14 ou ultérieur. Lancer `npm ci`, puis `npm run dev` et ouvrir http://127.0.0.1:3000. SQLite conserve les résultats dans .idle.sqlite. Les migrations initialisent le mandat Italie sur une base neuve. La page lit le serveur sans déclencher de traitement.
+Le modèle peut lire CKAN, composer et réutiliser des outils déclaratifs de calcul sur la projection Santé du 16 décembre 2026, déléguer, soumettre ou réviser. Les opérations disponibles couvrent le comptage, les communes distinctes et le maximum par commune. Aucun code arbitraire généré ne tourne dans le serveur. Les notices ne comptent jamais comme livraisons.
 
-Pour exécuter le mandat localement, serveur ouvert, utiliser `curl -X POST -H 'x-city: 1' http://127.0.0.1:3000/api/staff/pulse`. Cette commande contacte le catalogue public italien via le serveur. Un ordonnanceur externe doit appeler ce point d’entrée pour un fonctionnement sans navigateur. Protéger cet accès par authentification avant exposition réseau, x-city seul ne constitue pas une authentification.
+Après revue par une autre identité, le serveur crée un fichier par mesure dans data/atlas/idle-it sur main, sans écraser un fichier différent. Il relit le contenu et conserve le SHA Git. Le cockpit de Sextant recoupe les données à la lecture. Le compteur Idle mesure les livraisons vérifiées à la date d’écriture. Les deux identités peuvent utiliser le même modèle.
 
-- worker/runtime.js ordonne les outils selon leurs dépendances et trace les résultats, erreurs et blocages.
-- worker/staff.js gère le mandat, le verrou, la reprise et les opérations CKAN. Les agrégats Santé utilisent le relevé local, pas une collecte en direct.
-- GET /api/staff expose le dernier bilan. GET /api/staff/documents fournit les 50 dernières notices dans STARNET → Livrables. Les ressources elles-mêmes ne sont pas téléchargées. Aucune écriture directe dans Sextant.
-- Vérifier avec `npm run build && node tests/runtime.mjs && node tests/server.mjs && npm test`. Le test du moteur simule CKAN et utilise SQLite en mémoire.
+Tests locaux avec réponses simulées et SQLite en mémoire, npm run build && node tests/agents.mjs && node tests/runtime.mjs && node tests/server.mjs && npm test.
 
 ## Documentation historique du jeu initial
 
