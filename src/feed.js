@@ -1,0 +1,22 @@
+(()=>{
+ const f=window.Italia={refresh,events:[],message:'Lecture du mandat…'}
+ let busy=false,last=0
+ async function refresh(){
+  if(busy||document.hidden)return
+  busy=true
+  try{
+   if(!f.release)f.release=await (await fetch('/data/it-release.json')).json()
+   last=Date.now()
+   const r=await fetch('/api/staff',{cache:'no-store'})
+   if(!r.ok)throw Error()
+   f.staff=await r.json()
+   const docs=await fetch('/api/staff/documents',{cache:'no-store'})
+   if(docs.ok)f.documents=await docs.json()
+   f.message=f.staff?'Passage '+f.staff.cycle+' · '+new Date(f.staff.at).toLocaleString('fr-FR'):'En attente de prise en charge'
+  }catch{f.message='Serveur indisponible · dernier bilan conservé'}
+  finally{busy=false;f.time=new Date().toLocaleTimeString('fr-FR');window.dispatchEvent(new Event('italia'))}
+ }
+ setInterval(()=>{if(Date.now()-last>120000||f.visible?.())refresh()},15000)
+ document.addEventListener('visibilitychange',refresh)
+ refresh()
+})()

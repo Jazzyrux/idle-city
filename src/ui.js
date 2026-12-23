@@ -58,7 +58,7 @@ export function createUI({ state, releve, connecteurs, scene, onSave }) {
   const futureOffices = releve.roster.offices.filter((o) => o.future);
   if (!activeOffices.some((o) => o.id === ui.bureau)) ui.bureau = activeOffices[0]?.id || 'acquisition';
 
-  const save = () => { if (typeof onSave === 'function') onSave(); };
+  const save = cmd => onSave(cmd);
 
   // ─────────────────────────────────────────────────────────── toasts
   function toast(text, tone = 'info', ms = 2400) {
@@ -845,7 +845,7 @@ export function createUI({ state, releve, connecteurs, scene, onSave }) {
     scene.burstAt(buildingId, { text: res.text, color: res.combo >= 4 ? '#ff9f6e' : '#ffd166', count: Math.min(34, 14 + res.combo * 3), state });
     if (res.combo >= 2) toast(`Combo ×${res.combo} · ${res.text}`, 'good', 1100);
     if (navigator.vibrate) { try { navigator.vibrate(res.combo >= 3 ? 18 : 8); } catch { /* ignoré */ } }
-    save();
+    save({action:"coup",id:buildingId});
     refresh(true);
   }
 
@@ -860,20 +860,20 @@ export function createUI({ state, releve, connecteurs, scene, onSave }) {
   function handleAction(action, el) {
     if (action === 'assign-flambeau') {
       const res = assignMission(state, releve, 'flambeau');
-      if (res.ok) { toast('Mission lancée : « Reprendre le flambeau »', 'good'); save(); if (ui.tab === 'missions') renderMissions(); refresh(true); } else toast(res.reason || 'Déjà lancée', 'warn');
+      if (res.ok) { toast('Mission lancée : « Reprendre le flambeau »', 'good'); save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost}); if (ui.tab === 'missions') renderMissions(); refresh(true); } else toast(res.reason || 'Déjà lancée', 'warn');
     } else if (action === 'assign-hopital') {
       const res = assignMission(state, releve, 'hopital');
-      if (res.ok) { toast('Contrat signé : « Hôpital de nuit »', 'good'); save(); renderMissions(); refresh(true); } else toast(res.reason || 'Déjà signé', 'warn');
+      if (res.ok) { toast('Contrat signé : « Hôpital de nuit »', 'good'); save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost}); renderMissions(); refresh(true); } else toast(res.reason || 'Déjà signé', 'warn');
     } else if (action === 'retire-flambeau' || action === 'retire-hopital') {
       const id = action === 'retire-flambeau' ? 'flambeau' : 'hopital';
       const res = retireMission(state, id);
-      if (res.ok) { toast('Mission retirée', 'warn'); save(); renderMissions(); refresh(true); }
+      if (res.ok) { toast('Mission retirée', 'warn'); save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost}); renderMissions(); refresh(true); }
     } else if (action === 'conflict') {
       const res = applyConflict(state, releve, el.dataset.id, el.dataset.option);
       if (res.ok) {
         toast(`Arbitrage : ${res.option.label}`, res.option.tone === 'good' ? 'good' : 'warn');
         if (res.conflict.buildingId) scene.pulseBuilding(res.conflict.buildingId, state);
-        save();
+        save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost});
         if (ui.tab === 'missions') renderMissions();
         refresh(true);
       } else toast(res.reason || 'Arbitrage impossible', 'bad');
@@ -884,14 +884,14 @@ export function createUI({ state, releve, connecteurs, scene, onSave }) {
         toast(res.text || 'Décret signé', 'good');
         if (res.target) scene.pulseBuilding(res.target, state);
         if (id === 'primeNuit') scene.pulseBuilding(state.buildings.find((b) => b.type === 'hopital')?.id, state);
-        save();
+        save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost});
         refresh(true);
       } else toast(res.reason || 'Décret indisponible', 'warn');
     } else if (action === 'toggle-night') {
       state.nightBoost = !state.nightBoost;
       const block = blockOfHour(state.time);
       toast(state.nightBoost ? (block.id === 'nuit' ? 'Nuit ×3 activée' : 'Nuit ×3 activée — effet au prochain bloc Nuit') : 'Nuit ×3 désactivée', 'info');
-      save();
+      save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost});
       refresh(true);
     } else if (action === 'coup') {
       doCoup(el.dataset.id);
@@ -926,14 +926,14 @@ export function createUI({ state, releve, connecteurs, scene, onSave }) {
       state.flags.onboarded = true;
       state.flags.tutorialSeen = true;
       closeModal();
-      save();
+      save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost});
       refresh(true);
     } else if (action === 'onboarding-start') {
       state.flags.onboarded = true;
       state.flags.tutorialSeen = true;
       assignMission(state, releve, 'flambeau');
       closeModal();
-      save();
+      save({action,id:el.dataset.id,option:el.dataset.option,enabled:state.nightBoost});
       switchTab('ville');
       toast('Mission lancée : « Reprendre le flambeau » — les bureaux s’y mettent', 'good');
       refresh(true);

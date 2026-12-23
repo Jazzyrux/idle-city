@@ -1,0 +1,1 @@
+CREATE TABLE radar (slot INTEGER PRIMARY KEY, result TEXT NOT NULL);

@@ -1,7 +1,7 @@
 {
-  "name": "Idle City",
-  "short_name": "Idle City",
-  "description": "Simulation de ville : agents des bureaux, habitants des services, conscience relative simulée.",
+  "name": "Belle-Rive",
+  "short_name": "Belle-Rive",
+  "description": "Urbanisme, mobilité et gestion municipale.",
   "start_url": "./",
   "display": "standalone",
   "orientation": "portrait",

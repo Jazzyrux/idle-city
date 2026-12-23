@@ -515,3 +515,14 @@ code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-si
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+#isle{position:fixed;inset:0;z-index:99999;background:radial-gradient(ellipse at 50% 40%,#25556c,#091629 72%);color:white;font:14px system-ui}
+#isle canvas{position:absolute;width:100%;height:100%;touch-action:none}
+#isle header,#isle footer,#pulse{position:absolute;left:50%;transform:translateX(-50%);width:min(94%,620px)}
+#isle header,#isle nav{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#isle header{top:max(16px,env(safe-area-inset-top));letter-spacing:2px}
+#isle button,#backCity{border:1px solid #ffffff30;background:#13283d;color:white;border-radius:16px;padding:12px;font:bold 12px system-ui;cursor:pointer}
+#pulse{top:calc(max(16px,env(safe-area-inset-top)) + 49px);color:#85fadd;font-size:12px;pointer-events:none}
+#isle footer{bottom:max(14px,env(safe-area-inset-bottom))}
+#isle article{background:#091628ec;border:1px solid #ffffff33;border-radius:22px;padding:16px;line-height:1.55;margin-bottom:8px;max-height:24dvh;overflow:auto}
+#isle article b{font-size:19px}#isle a{color:#89dfef}#isle nav button{flex:1}
+#backCity{position:fixed;right:6px;bottom:84px;z-index:1000}

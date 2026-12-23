@@ -9,7 +9,7 @@
     "node": ">=24.14.0"
   },
   "scripts": {
-    "dev": "node scripts/serve.mjs",
+    "dev": "npm run build && node scripts/serve.mjs",
     "build": "node scripts/build.mjs",
     "releve": "node scripts/build-releve.mjs",
     "connectors:snapshot": "node scripts/build-connectors-snapshot.mjs",
