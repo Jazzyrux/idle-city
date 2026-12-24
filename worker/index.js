@@ -1,10 +1,23 @@
 const schemaReady=new WeakMap()
+function splitSql(text){
+ const out=[];let cur='',trigger=false
+ for(const line of text.split('\n')){
+  const t=line.trim()
+  if(!t||t.startsWith('-->'))continue
+  cur+=line+'\n'
+  if(/^CREATE TRIGGER/i.test(t))trigger=true
+  if(trigger){if(/^END;?$/i.test(t)){out.push(cur.trim().replace(/;$/,''));cur='';trigger=false}continue}
+  if(t.endsWith(';')){out.push(cur.trim().replace(/;$/,''));cur=''}
+ }
+ if(cur.trim())out.push(cur.trim().replace(/;$/,''))
+ return out
+}
 async function ensureSchema(db){
- if(!db?.exec)return
+ if(!db?.prepare)return
  let ready=schemaReady.get(db)
  if(!ready){
   ready=(async()=>{
-   await db.exec('CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY)')
+   await db.prepare('CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY)').run()
    const done=new Set((await db.prepare('SELECT name FROM migrations').all()).results.map(r=>r.name))
    for(const [name,text] of migrations){
     if(done.has(name))continue
@@ -13,7 +26,7 @@ async function ensureSchema(db){
      await db.prepare('INSERT OR IGNORE INTO migrations(name) VALUES (?)').bind(name).run()
      continue
     }
-    await db.exec(text)
+    for(const statement of splitSql(text))await db.prepare(statement).run()
     await db.prepare('INSERT OR IGNORE INTO migrations(name) VALUES (?)').bind(name).run()
    }
   })().catch(e=>{schemaReady.delete(db);throw e})
