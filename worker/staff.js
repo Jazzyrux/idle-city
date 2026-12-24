@@ -11,17 +11,35 @@ async function inspectStaff(db,url){
  return staffJson({history:history.results.filter(x=>x.agent).map(x=>({cycle:x.cycle,...JSON.parse(x.agent)})),docs:docs.results})
 }
 // Only generic capabilities and public Italian statistics enter the external prompt.
+const freeModels=['auto-reasoning','auto','auto-fast','qwen7b','mistral']
 async function decide(a,prompt,call,fail){
  const request={model:call.gateway?'auto':'auto-reasoning',max_tokens:1000,response_format:{type:'json_object'},messages:[{role:'user',content:prompt+' Réponds uniquement en JSON valide, avec note en français (justification publique concise, 200 caractères maximum).'}]}
  return call(a,'LLM · chat/completions',{model:request.model,question:prompt},async()=>{
-  const r=call.gateway?await call.gateway(a.i??a.profileId,request.messages):await fetch('https://api.free.ai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),headers:{'Content-Type':'application/json'},body:JSON.stringify(request)})
-  if(!r.ok)fail('Modèle HTTP '+r.status)
-  const result=await r.json()
-  a.engine=String(result.model||request.model).slice(0,100)
-  a.tokens=(a.tokens||0)+(Number(result.usage?.total_tokens)||0)
-  let answer
-  try{answer=JSON.parse(result.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))}catch{fail('Décision JSON illisible')}
-  if(!answer||typeof answer.note!=='string'||!answer.note.trim())fail('Décision non motivée')
+  let result,answer,lastError='Modèle indisponible'
+  if(call.gateway){
+   const r=await call.gateway(a.i??a.profileId,request.messages)
+   if(!r.ok)fail('Modèle HTTP '+r.status)
+   result=await r.json()
+  }else{
+   for(const model of [request.model,...freeModels.filter(m=>m!==request.model)]){
+    const r=await fetch('https://api.free.ai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),headers:{'Content-Type':'application/json'},body:JSON.stringify({...request,model})})
+    if(!r.ok){lastError='Modèle HTTP '+r.status;continue}
+    let candidate,parsed
+    try{candidate=await r.json();parsed=JSON.parse(candidate.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))}
+    catch{lastError='Décision JSON illisible';continue}
+    if(!parsed||typeof parsed.note!=='string'||!parsed.note.trim()){lastError='Décision non motivée';continue}
+    result=candidate;answer=parsed;a.engine=String(candidate.model||model).slice(0,100)
+    break
+   }
+   if(!result)fail(lastError)
+   a.tokens=(a.tokens||0)+(Number(result.usage?.total_tokens)||0)
+  }
+  if(call.gateway){
+   a.engine=String(result.model||request.model).slice(0,100)
+   a.tokens=(a.tokens||0)+(Number(result.usage?.total_tokens)||0)
+   try{answer=JSON.parse(result.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))}catch{fail('Décision JSON illisible')}
+   if(!answer||typeof answer.note!=='string'||!answer.note.trim())fail('Décision non motivée')
+  }
   if(typeof answer.action==='string')answer.action=answer.action.trim().toLowerCase()
   for(const k of ['limit','to'])if(typeof answer[k]==='string'&&/^\d{1,2}$/.test(answer[k]))answer[k]=Number(answer[k])
   if(typeof answer.to==='string')answer.to=officeStaff.findIndex(x=>x.name.toLowerCase()===answer.to.trim().toLowerCase())
