@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!index.html
+!scripts/
+!scripts/*.mjs
+!src/
+!src/**
+!public/
+!public/**
+!worker/
+!worker/**
+!drizzle/
+!drizzle/*.sql
+!sextant/
+!sextant/**

@@ -44,8 +44,6 @@ Le processus Node scripts/live-bridge.mjs utilise OpenClaw 2026.12.19 (OPENCLAW_
 
 Au démarrage, fournir sur l’entrée standard privée une ligne JSON avec les champs key (secret du relais) et access (accès de service Sites). Ne jamais enregistrer cette ligne dans le dépôt, un historique ou des journaux. Le processus s’arrête après huit échecs de connexion consécutifs. Le modèle et le navigateur nécessitent un hôte actif.
 
-## Hébergement du relais
+## VPS autonome
 
-Le fichier railway.gateway.toml sélectionne Dockerfile.gateway sur Linux x86-64. Une seule réplique interroge la file, avec la mise en veille désactivée et dix redémarrages sur échec. Aucune entrée HTTP publique n’est nécessaire. Le conteneur attend les secrets IDLE_RELAY_KEY et IDLE_SITE_ACCESS. Le premier doit être identique au secret du Worker. Le second est un accès de service au site, à renouveler en cas de révocation ou d’expiration. Conserver ces valeurs dans le gestionnaire de secrets de l’hébergeur. Le modèle local est contrôlé par son empreinte SHA-256 pendant la construction. Une machine active maintient les postes disponibles, la fréquence de traitement des missions dépend toujours du réveil configuré sur le site.
-
-La page /productions lit le journal en base, les calculs et les dernières exécutions de modules. Le catalogue est paginé par 50 notices. Une lecture de cette page ne provoque aucun traitement. Les exports JSON contiennent les éléments enregistrés et les preuves disponibles.
+Le déploiement sur un seul serveur est décrit dans [VPS.md](VPS.md). Il fonctionne sans relais Sites.

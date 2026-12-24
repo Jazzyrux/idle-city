@@ -46,3 +46,6 @@ env.DESK_CHAT=async d=>d.observation?{text:JSON.parse(d.observation).excerpt}:{t
 assert.equal((await request(agent,{action:'ask',text:'page ?'})).status,200)
 assert.equal((await read(agent)).messages.at(-1).body,'page test')
 console.log('Lecture web simulée et refus des outils non attribués OK')
+const saved=await (await request(1,{action:'status',text:'/état'})).json()
+assert.ok(Number.isSafeInteger(saved.id)&&saved.id>0)
+assert.equal((await read(1)).messages.at(-1).reply,saved.id)

@@ -18,7 +18,7 @@ export function openDB(path=':memory:'){
  return {
   prepare(query){
    const statement=db.prepare(query)
-   const bind=(...args)=>({bind,first:()=>statement.get(...args),all:()=>({results:statement.all(...args)}),run:()=>({meta:statement.run(...args)})})
+   const bind=(...args)=>({bind,first:()=>statement.get(...args),all:()=>({results:statement.all(...args)}),run:()=>{const meta=statement.run(...args);return {meta:{...meta,last_row_id:meta.lastInsertRowid}}}})
    return bind()
   },
   batch:items=>transaction(()=>items.map(item=>item.run()))

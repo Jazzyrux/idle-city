@@ -1,0 +1,24 @@
+name: atlas
+services:
+  ville:
+    build: .
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - donnees:/data
+    environment:
+      ATLAS_AUTO: "${ATLAS_AUTO:-0}"
+      IDLE_GGUF: "${IDLE_GGUF:-}"
+    shm_size: 512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  donnees:

@@ -1,5 +1,7 @@
 # Idle City · ATLAS
 
+**[Déploiement autonome sur un VPS avec Docker Compose](VPS.md)**
+
 Lire le [guide d’exécution des agents](EXECUTION.md) pour la passerelle OpenClaw, la supervision et les tests d’isolation.
 Le moteur principal gère les bureaux, le registre de compétences, le recrutement, les recettes statistiques et les modules de traitement des données publiques. Les travailleurs partagent un service de modèle. Chaque profil dispose de droits, de traces et d’une mémoire bornée. Le moteur vérifie les habilitations, les contrats et les preuves avant activation.
 
