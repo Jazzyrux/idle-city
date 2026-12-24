@@ -412,7 +412,7 @@ function panel(){
  if(data){
  const staff=feed.staff
  const results=membersAt(room)
- section.innerHTML='<small>'+safe(staff?'P0 · Mairie → JARVIS · Italie · '+feed.message:orderText)+'</small>'+results.map(x=>'<p style="margin:5px 0;color:'+(x.state==='ok'?'#aef4dc':'#ffbc88')+'"><button data-post="'+x.i+'">'+safe(x.name)+' ↗</button> · '+safe(x.note)+'</p>').join('')+'<button id="staffAll">Tous les postes ↗</button> <a target="_blank" rel="noopener" href="https://atlas-world-prototype.advent-8694.chatgpt.site/#italie">Globe · archive ↗</a>'
+ section.innerHTML='<small>'+safe(staff?'P0 · Mairie → JARVIS · Italie · '+feed.message:orderText)+'</small>'+results.map(x=>'<p style="margin:5px 0;color:'+(x.state==='ok'?'#aef4dc':'#ffbc88')+'"><button data-post="'+x.i+'">'+safe(x.name)+' ↗</button> · '+safe(x.note)+'</p>').join('')+'<a href="/productions">Productions ↗</a> <button id="staffAll">Tous les postes ↗</button> <a target="_blank" rel="noopener" href="https://atlas-world-prototype.advent-8694.chatgpt.site/#italie">Globe · archive ↗</a>'
  section.querySelectorAll('[data-post]').forEach(el=>el.onclick=()=>window.dispatchEvent(new CustomEvent('open-desk',{detail:+el.dataset.post})))
  $('staffAll').onclick=()=>$('control').click()
  }else{

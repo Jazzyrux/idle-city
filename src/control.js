@@ -17,7 +17,7 @@ d.innerHTML=`<style>
 #monitor pre{white-space:pre-wrap;font-size:12px;padding:10px;background:#102f3f;border-radius:8px}
 #monitor a{color:#80dffc}#monitor output{display:block;color:#ffda99;margin:8px 0}
 @media(max-width:680px){#monitor main{display:block}#monitor section{max-height:155px;margin-bottom:14px}#monitor{padding:12px}}
-</style><button style="float:right" id="exitMonitor">Fermer ×</button><h2>Supervision</h2><output></output><button data-v="5">Poste & chat</button> <button data-v="0">Agents</button> <button data-v="1">Intégrations</button> <button data-v="2">Contrôles</button> <button data-v="6">Exécution</button> <button data-v="3">Écosystème</button> <button data-v="4">Modules</button><main><section></section><article></article></main>`
+</style><button style="float:right" id="exitMonitor">Fermer ×</button><h2>Supervision · <a href="/productions">Productions ↗</a></h2><output></output><button data-v="5">Poste & chat</button> <button data-v="0">Agents</button> <button data-v="1">Intégrations</button> <button data-v="2">Contrôles</button> <button data-v="6">Exécution</button> <button data-v="3">Écosystème</button> <button data-v="4">Modules</button><main><section></section><article></article></main>`
 const q=s=>d.querySelector(s)
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const json=x=>'<pre>'+esc(JSON.stringify(x,null,2))+'</pre>'

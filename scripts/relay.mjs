@@ -1,9 +1,15 @@
 import {createInterface} from "node:readline"
 import {setTimeout as wait} from 'node:timers/promises'
 export async function run({web,chat,gateway}){
+ let key=process.env.IDLE_RELAY_KEY,access=process.env.IDLE_SITE_ACCESS
+ if(!key&&!access){
  const input=createInterface({input:process.stdin,terminal:false})
- const {key,access}=JSON.parse(await new Promise(ok=>input.once("line",ok)))
+ ;({key,access}=JSON.parse(await new Promise(ok=>input.once("line",ok))))
  input.close()
+ }
+ if(!key||!access)throw Error('Missing relay credentials')
+ delete process.env.IDLE_RELAY_KEY
+ delete process.env.IDLE_SITE_ACCESS
  const send=async body=>{
   const res=await fetch('https://idle-city.advent-8694.chatgpt.site/api/staff/relay',{method:'POST',redirect:'error',signal:AbortSignal.timeout(13000),
    headers:{'content-type':'application/json','x-idle-key':key,'OAI-Sites-Authorization':'Bearer '+access},body:JSON.stringify(body)})

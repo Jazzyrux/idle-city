@@ -1,0 +1,12 @@
+FROM node:24-bookworm-slim
+ENV OPENCLAW_NO_AUTO_UPDATE=1 DO_NOT_TRACK=1 IDLE_CHROMIUM=/usr/bin/chromium IDLE_GGUF=/opt/atlas/qwen.gguf OPENCLAW_BIN=/opt/atlas/node_modules/.bin/openclaw
+WORKDIR /opt/atlas
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl chromium tini libgomp1 && rm -rf /var/lib/apt/lists/*
+RUN npm install --no-audit --no-fund --ignore-scripts --omit=optional openclaw@2026.12.19 playwright-core@1.62.1 node-llama-cpp@3.22.5 @node-llama-cpp/linux-x64@3.22.5 && npm cache clean --force
+RUN curl -fsSL --retry 3 https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf -o qwen.gguf && echo "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  qwen.gguf" | sha256sum -c -
+COPY scripts/live-bridge.mjs scripts/idle-inference.mjs scripts/openclaw-profile.mjs scripts/gateway.mjs scripts/desk.mjs scripts/relay.mjs ./scripts/
+RUN mkdir /opt/atlas/state && chown node:node /opt/atlas/state
+ENV IDLE_STATE=/opt/atlas/state/profiles
+USER node
+ENTRYPOINT ["/usr/bin/tini","-g","--"]
+CMD ["node","scripts/live-bridge.mjs"]

@@ -11,7 +11,7 @@ for(const name of ['constants','rng','mind','world','sim']){
 rmSync('dist',{recursive:true,force:true})
 mkdirSync('dist/server',{recursive:true})
 cpSync('drizzle','dist/drizzle',{recursive:true})
-writeFileSync('dist/server/index.js',code+read('worker/relay.js')+read('worker/runtime.js')+read('worker/desk.js')+read('worker/modules.js')+read('worker/ecosystem.js')+read('worker/staff.js')+read('worker/index.js'))
+writeFileSync('dist/server/index.js',code+read('worker/outputs.js')+read('worker/relay.js')+read('worker/runtime.js')+read('worker/desk.js')+read('worker/modules.js')+read('worker/ecosystem.js')+read('worker/staff.js')+read('worker/index.js'))
 // Keep the optional Sextant publisher isolated from the production engine.
 for(const path of ['index.html','src/bay.js','src/feed.js','src/star.js'])files[path==='index.html'?'/':'/'+path]=read('sextant/'+path)
 const alternate='const files='+JSON.stringify(files)+';\n'+code.slice(code.indexOf('\n')+1)
