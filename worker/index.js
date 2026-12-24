@@ -1,5 +1,29 @@
+const schemaReady=new WeakMap()
+async function ensureSchema(db){
+ if(!db?.exec)return
+ let ready=schemaReady.get(db)
+ if(!ready){
+  ready=(async()=>{
+   await db.exec('CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY)')
+   const done=new Set((await db.prepare('SELECT name FROM migrations').all()).results.map(r=>r.name))
+   for(const [name,text] of migrations){
+    if(done.has(name))continue
+    const table=/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/.exec(text)?.[1]
+    if(table&&await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(table).first()){
+     await db.prepare('INSERT OR IGNORE INTO migrations(name) VALUES (?)').bind(name).run()
+     continue
+    }
+    await db.exec(text)
+    await db.prepare('INSERT OR IGNORE INTO migrations(name) VALUES (?)').bind(name).run()
+   }
+  })().catch(e=>{schemaReady.delete(db);throw e})
+  schemaReady.set(db,ready)
+ }
+ await ready
+}
 export default {workTick,async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
+ await ensureSchema(env.DB)
  if(p==='/travaux')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Analyses · Idle City</title><link rel=stylesheet href=/src/work.css><body><main></main><script type=module src=/src/work.js></script>',{headers:{'content-type':'text/html; charset=utf-8'}})
  if(p==='/api/work'){
   const service={...env,DB:env.DB,WORK_RUNNER:true}
