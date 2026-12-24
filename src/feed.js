@@ -6,10 +6,7 @@
   busy=true
   try{
    if(!f.release)f.release=await (await fetch('/data/it-release.json')).json()
-   if(Date.now()-last>120000){
-    last=Date.now()
-    await fetch('/api/staff/pulse',{method:'POST',headers:{'x-city':'1'}})
-   }
+   last=Date.now()
    const r=await fetch('/api/staff',{cache:'no-store'})
    if(!r.ok)throw Error()
    f.staff=await r.json()

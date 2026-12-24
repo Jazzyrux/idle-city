@@ -133,3 +133,8 @@ const corrected=await (await worker.fetch(new Request('https://local/api/staff/p
 assert.equal(corrected.agents[3].proof.region,'19')
 assert.equal(corrected.agents[3].state,'ok')
 console.log('Choix de région corrigé par le modèle OK')
+const thread=await (await worker.fetch(new Request('https://local/api/staff/desk?agent=3'),{DB:isolated})).json()
+assert.deepEqual(thread.messages.map(x=>x.kind),['Délégation','Pour contrôle','Contrôle'])
+assert.equal(thread.active,false)
+assert.equal(thread.current.proof.region,'19')
+console.log('Fil et production du poste vérifiés')

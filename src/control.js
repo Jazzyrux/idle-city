@@ -1,3 +1,4 @@
+import {renderDesk} from './desk.js'
 const d=document.createElement('dialog')
 d.id='monitor'
 document.body.append(d)
@@ -16,12 +17,12 @@ d.innerHTML=`<style>
 #monitor pre{white-space:pre-wrap;font-size:12px;padding:10px;background:#102f3f;border-radius:8px}
 #monitor a{color:#80dffc}#monitor output{display:block;color:#ffda99;margin:8px 0}
 @media(max-width:680px){#monitor main{display:block}#monitor section{max-height:155px;margin-bottom:14px}#monitor{padding:12px}}
-</style><button style="float:right" id="exitMonitor">Fermer ×</button><h2>Supervision</h2><output></output><button data-v="0">Agents</button> <button data-v="1">Intégrations</button> <button data-v="2">Contrôles</button> <button data-v="3">Écosystème</button> <button data-v="4">Modules</button><main><section></section><article></article></main>`
+</style><button style="float:right" id="exitMonitor">Fermer ×</button><h2>Supervision</h2><output></output><button data-v="5">Poste & chat</button> <button data-v="0">Agents</button> <button data-v="1">Intégrations</button> <button data-v="2">Contrôles</button> <button data-v="6">Exécution</button> <button data-v="3">Écosystème</button> <button data-v="4">Modules</button><main><section></section><article></article></main>`
 const q=s=>d.querySelector(s)
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const json=x=>'<pre>'+esc(JSON.stringify(x,null,2))+'</pre>'
 const tag={ok:'Vérifié',blocked:'Bloqué',error:'Erreur',idle:'Disponible',working:'En cours',review:'En revue',delegated:'Délégué'}
-let selected=24,tab=0,serial=0,signature='',timer
+let selected=24,tab=5,serial=0,signature='',timer,polling=false
 const time=t=>new Date(t).toLocaleString('fr-FR')
 function modulesView(s,list){
  const reg=s?.extensions
@@ -68,7 +69,40 @@ function detail(a){
 async function refresh(){
  const seq=++serial
  try{
+  if(tab===5){
+   signature=''
+   d.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==='5'))
+   q('output').textContent='Journal des outils et messages · actualisation toutes les 3 s'
+   await renderDesk(d,selected,()=>seq===serial&&d.open)
+   return
+  }
   const get=async path=>{const r=await fetch('/api/staff'+path,{cache:'no-store'});if(!r.ok)throw Error();return r.json()}
+  if(tab===6){
+   const r=await get('/runtime')
+   if(seq!==serial||!d.open)return
+   const lock={active:'cycle actif',sleep:'veille',free:'libre'}
+   q('output').textContent=r.engine+' · '+r.slots+'/'+r.limit+' appels en cours · '+lock[r.lock]+(r.lock==='free'?'':' jusqu’au '+time(r.until))
+   const key=JSON.stringify(r)
+   if(signature===key)return
+   signature=key
+   d.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==='6'))
+   q('section').hidden=true
+   q('main').style.gridTemplateColumns='1fr'
+   const labels={office:'Bureau',desk:'Dialogue',peer:'Avis',turn:'Discussion complète'}
+   const rows=r.people.map(a=>{
+    const runs=r.metrics.filter(m=>m.agent===a.i)
+    const failures=runs.reduce((n,m)=>n+m.failed+m.expired,0)
+    const active=runs.some(m=>m.active)
+    return {rank:active?2:failures?1:0,html:'<details><summary>'+esc(a.name)+' · '+esc(a.office)+' · '+(active?'En cours':runs.length?'Disponible':'Sans appel')+(failures?' · incidents signalés':'')+'</summary><p>Droits · '+esc(a.rights?.join(', ')||'aucun')+'</p>'+
+     runs.map(m=>'<p>'+esc(labels[m.lane])+' · '+m.succeeded+' réussites · '+m.failed+' échecs · '+m.expired+' expirations'+(m.latency!=null?' · moyenne '+m.latency+' ms':'')+'</p>').join('')+
+     '<button data-v="5" data-agent="'+a.i+'">Voir le poste</button></details>'}
+   })
+   const el=q('article')
+   const opened=new Set([...el.querySelectorAll('details[open] [data-agent]')].map(b=>b.dataset.agent))
+   el.innerHTML='<h3>'+rows.length+' agents · dernières 24 h</h3><p>Dialogue '+(r.chat?'configuré':'désactivé')+' · navigateur '+(r.browser?'configuré':'désactivé')+'</p>'+rows.sort((a,b)=>b.rank-a.rank).map(x=>x.html).join('')
+   for(const b of el.querySelectorAll('[data-agent]'))if(opened.has(b.dataset.agent))b.closest('details').open=true
+   return
+  }
   const [s,log]=await Promise.all([get(''),get('/inspect?agent='+selected)])
   if(seq!==serial||!d.open)return
   const live=s?.live?.expires>Date.now()?s.live:null
@@ -96,9 +130,13 @@ async function refresh(){
 d.onclick=e=>{
  const b=e.target.closest('button');if(!b)return
  if(b.id==='exitMonitor')return d.close()
+ if(!b.dataset.v&&!b.dataset.agent)return
  if(b.dataset.v){tab=+b.dataset.v;if(tab===2)selected=24}
  if(b.dataset.agent)selected=+b.dataset.agent
  refresh()
 }
-document.querySelector('#control').onclick=()=>{d.showModal();refresh();timer=setInterval(refresh,5000)}
-d.onclose=()=>clearInterval(timer)
+d.addEventListener('desk-refresh',refresh)
+function show(){if(!d.open)d.showModal();refresh();clearInterval(timer);timer=setInterval(async()=>{if(polling||document.hidden)return;polling=true;try{await refresh()}finally{polling=false}},3000)}
+window.addEventListener('open-desk',e=>{selected=e.detail;tab=5;show()})
+document.querySelector('#control').onclick=show
+d.onclose=()=>{clearInterval(timer);serial++;signature='';q('article').replaceChildren()}

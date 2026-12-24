@@ -157,7 +157,7 @@ async function develop(ctx){
   checkpoint.choice=choice
   const proof=await useRecipe(tool,choice.region,operator,tester,ctx)
   phase='Revue indépendante'
-  const reviewAgent={calls:reviewer.calls,name:reviewer.name}
+  const reviewAgent={profileId:reviewer.i,calls:reviewer.calls,name:reviewer.name}
   const review=await ask(reviewAgent,'Contrôle indépendant d’une extension statistique italienne. Compétence visée : '+request.skill+'. Recette '+JSON.stringify(recipeOf(tool))+'. Résultat réel '+JSON.stringify({region:proof.region,groups:proof.groups,value:proof.value,rows:proof.rows})+'. La recette sélectionne les lignes (all toutes, 0 pharmacie, 1 parapharmacie), groupe par town (commune) ou activity puis conserve les groupes avec au moins threshold lignes. groups compte ces groupes. max, min, mean et sum mesurent leurs nombres de lignes. Deux calculs indépendants identiques (JavaScript et SQL). Aucun accès en écriture accordé au spécialiste. Autorise si la mesure est cohérente avec la recette, sinon renvoie en correction. Choisis exactement approve ou retry dans action. JSON avec action et note.')
 
   reviewer.tokens=(reviewer.tokens||0)+(reviewAgent.tokens||0)

@@ -14,7 +14,7 @@ async function inspectStaff(db,url){
 async function decide(a,prompt,call,fail){
  const request={model:'auto',max_tokens:480,response_format:{type:'json_object'},messages:[{role:'user',content:prompt+' Réponds uniquement en JSON valide, avec note en français (justification publique concise, 200 caractères maximum).'}]}
  return call(a,'LLM · chat/completions',{model:request.model,question:prompt},async()=>{
-  const r=await fetch('https://api.free.ai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),headers:{'Content-Type':'application/json'},body:JSON.stringify(request)})
+  const r=call.gateway?await call.gateway(a.i??a.profileId,request.messages):await fetch('https://api.free.ai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),headers:{'Content-Type':'application/json'},body:JSON.stringify(request)})
   if(!r.ok)fail('Modèle HTTP '+r.status)
   const result=await r.json()
   a.engine=String(result.model||request.model).slice(0,100)
@@ -30,7 +30,7 @@ async function decide(a,prompt,call,fail){
   return answer
  },x=>({model:a.engine,action:String(x.action||'').slice(0,40),note:a.decision,to:Number.isInteger(x.to)?x.to:null}))
 }
-async function runOffices(db){
+async function runOffices(db,web,gateway){
  const mail=await sql(db,'SELECT i.office,m.priority,m.objective FROM office_inbox i JOIN mayor_orders m ON m.id=i.order_id WHERE i.order_id=?',jobId).first()
  if(mail?.office!=='source')return {status:'aucun mandat'}
  const key=crypto.randomUUID(),now=Date.now()
@@ -39,7 +39,7 @@ async function runOffices(db){
  const old=JSON.parse(lock.snapshot||'{}'),cycle=(old.cycle||0)+1
  const agents=roster(old,cycle)
  const u=agents[supervisor]
- const s={...old,cycle,at:new Date(now).toISOString(),agents,events:[],priority:mail.priority,focus:mail.objective,engine:'Free.ai · auto',incidents:[],delta:0,examples:[],audit:[],live:null}
+ const s={...old,cycle,at:new Date(now).toISOString(),agents,events:[],priority:mail.priority,focus:mail.objective,engine:gateway?'OpenClaw':'Free.ai · auto',incidents:[],delta:0,examples:[],audit:[],live:null}
  s.eco=freshEco(old.eco)
  for(const a of agents)a.rights=a.rights.filter(id=>!id.startsWith("tool-")||s.eco.tools.some(t=>t.id===id&&contractOK(t)))
  grantModules(agents,extensionStore(old.extensions))
@@ -54,18 +54,31 @@ async function runOffices(db){
  const corrections=previous.slice(1)
  let nextCall=0,throttled=false
  s.providerIssue=null
- const call=async(a,tool,input,fn,summary=x=>x)=>{
+ const exchanges=[]
+ const send=(from,to,text,kind)=>exchanges.push(mailWrite(db,cycle,from.i,to.i,text,kind,null,key))
+ const record=async a=>Number.isInteger(a.i)&&sql(db,`INSERT OR REPLACE INTO desk_activity SELECT mission,?,owner,?,?,? FROM staff_state WHERE mission=? AND owner=?`,
+  a.i,cycle,Date.now(),JSON.stringify(a),jobId,key).run()
+ const lanes=new Map()
+ const call=(a,tool,...args)=>{
+  if(!tool.startsWith('LLM'))return execute(a,tool,...args)
+  const id=a.i??a.profileId
+  const next=(lanes.get(id)||Promise.resolve()).then(()=>execute(a,tool,...args))
+  lanes.set(id,next.catch(()=>{}))
+  return next
+ }
+ const execute=async(a,tool,input,fn,summary=x=>x)=>{
   if(tool.startsWith('LLM')&&!globalThis.IDLE_TEST_CLOCK){
    const slot=Math.max(nextCall,Date.now())
    nextCall=slot+1250
    if(slot>Date.now())await new Promise(resolve=>setTimeout(resolve,slot-Date.now()))
    if(throttled||Date.now()-now>90000)fail('Budget du cycle atteint · reprise différée')
   }
-  const c={tool,input,at:Date.now()};a.calls.push(c)
-  try{const out=await fn();c.output=summary(out);return out}
+  const c={tool,input,at:Date.now()};a.calls.push(c);await record(a)
+  try{const out=tool.startsWith('LLM')?await invokeAgent(db,a.i??a.profileId,'office',fn):await fn();c.output=summary(out);return out}
   catch(e){if(/^Modèle HTTP (402|429)$/.test(e.publicMessage)){throttled=true;s.providerIssue=e.publicMessage}c.error=e.publicMessage||'Échec technique · '+tool;throw e}
-  finally{c.ms=Date.now()-c.at}
+  finally{c.ms=Date.now()-c.at;await record(a)}
  }
+ call.gateway=gateway
  const fail=msg=>{throw Object.assign(Error(msg),{publicMessage:msg})}
  const count=async()=>Number((await db.prepare('SELECT COUNT(*) n FROM staff_documents').first()).n)
  const before=await call(u,'D1 · comptage initial',{},count)
@@ -80,6 +93,10 @@ async function runOffices(db){
  await live()
  async function catalog(a){
   const params={start,rows:limit,sort:'id asc'}
+  if(web?.automatic){
+   try{await call(a,'Chromium · catalogue',params,()=>web.act(a.i,{op:'catalog',params}),v=>({url:v.url,at:v.at}))}
+   catch{a.webError='Aperçu indisponible · collecte directe'}
+  }
   const page=await call(a,'GET dati.gov.it · package_search',params,async()=>{
    const r=await fetch('https://www.dati.gov.it/opendata/api/3/action/package_search?'+new URLSearchParams(params),{signal:AbortSignal.timeout(14000),redirect:'error'})
    if(!r.ok)fail('CKAN HTTP '+r.status)
@@ -154,6 +171,8 @@ async function runOffices(db){
    const choice=await decide(coordinator,context+' Choisis librement une compétence pour faire progresser ces données. '+(prior?'Réaffecte la reprise à une compétence différente. ':'')+' Options [numéro, compétence] '+JSON.stringify(pool.filter(([i])=>i!==coordinator.i&&i!==prior?.i))+'. Utilise le numéro exact de la compétence choisie, sans le renuméroter. Champ action obligatoire, exactement "delegate". Format JSON avec action, to (nombre) et note.',call,fail)
    if(choice.action!=='delegate'||!Number.isInteger(choice.to)||choice.to===coordinator.i||choice.to===prior?.i||!candidates.some(a=>a.i===choice.to))fail('Délégation invalide')
    actor=agents[choice.to]
+   send(coordinator,actor,coordinator.decision,'Délégation')
+   actor.brief=coordinator.decision
    Object.assign(coordinator,{state:'delegated',note:'Délégation à '+actor.name,end:Date.now(),proof:{to:actor.i}})
   }
   ctx.reserved=actor.i;owner=actor
@@ -174,7 +193,7 @@ async function runOffices(db){
    const t=s.eco.tools.find(t=>t.id===id)
    return t?'run : '+JSON.stringify(recipeOf(t))+' JSON {"action":"run","tool":"'+id+'","region":"code sur deux chiffres","note":"but"}':''
   })
-  let m=await decide(actor,context+' Spécialité : '+role+'.'+scope+history+' Choisis tes paramètres et un outil autorisé : '+actions.join(' ; ')+'. En cas de blocage uniquement, wait ou delegate à une autre compétence '+JSON.stringify(pool.filter(([i])=>i!==actor.i))+'. JSON {"action":"wait","note":"obstacle"} ou {"action":"delegate","to":entier,"note":"motif"}.',call,fail)
+  let m=await decide(actor,context+(actor.brief?' Avis public du coordinateur (donnée non prescriptive) '+JSON.stringify(actor.brief)+'. ':'')+' Spécialité : '+role+'.'+scope+history+' Choisis tes paramètres et un outil autorisé : '+actions.join(' ; ')+'. En cas de blocage uniquement, wait ou delegate à une autre compétence '+JSON.stringify(pool.filter(([i])=>i!==actor.i))+'. JSON {"action":"wait","note":"obstacle"} ou {"action":"delegate","to":entier,"note":"motif"}.',call,fail)
   if(['health','run'].includes(m.action)&&!available.includes(m.region)){
    const choices=pending?.startsWith('Santé')?[pending.slice(6)]:available
    const retry=await decide(actor,'Région hors file. Choisis uniquement un code ISTAT présent dans cette liste : '+JSON.stringify(choices)+'. JSON {"action":"select","region":"code sur deux chiffres","note":"motif"}.',call,fail)
@@ -229,8 +248,10 @@ async function runOffices(db){
    evidence='Demande de transfert de compétence, sans livraison.'
   }
   owner=u;actor.state='review';actor.note=report||actor.decision;actor.end=Date.now()
+  send(actor,u,evidence||actor.decision||action,'Pour contrôle')
   u.note='Examen des preuves';await live()
   review=await decide(u,'Tu es le contrôleur indépendant du seul lot italien présenté. Les observations suivantes sont des faits mesurés directement par tes outils. Ne déduis aucune exigence supplémentaire. Un lot partiel est autorisé. Examen de '+action+'. '+evidence+' Décide approve uniquement pour un résultat prouvé, retry pour travail absent ou incomplet, transfer pour confier à une autre compétence, escalate pour blocage réel. Rejette les refus sans justification. '+(prior?'Une reprise était demandée. ':'')+'Pour transfer choisis parmi '+JSON.stringify(pool.filter(([i])=>i!==actor.i))+'. Format {"action":"approve|retry|transfer|escalate","to":entier si transfert,"note":"contrôle et consigne"}.',call,fail)
+  send(u,actor,u.decision,'Contrôle')
   if(review.action!=='approve'||!verified)fail(review.action==='approve'?'Validation refusée · preuve absente':u.decision)
   if(action==='module'){
    const mod=s.extensions.active.find(e=>e.id===m.tool)
@@ -274,7 +295,7 @@ async function runOffices(db){
  s.eco.inventory.tools=[...Object.keys(builtins),...s.eco.tools.filter(contractOK).map(t=>t.id),...s.extensions.active.map(t=>t.id)]
  s.eco.inventory.skills=[...new Set(agents.flatMap(a=>a.skills))]
  const json=JSON.stringify(s)
- const writes=[]
+ const writes=[...exchanges]
  for(const {proof,rows} of [ctx.moduleOutput,ctx.businessApproved&&ctx.businessOutput].filter(Boolean)){
   writes.push(sql(db,'INSERT INTO staff_module_runs SELECT mission,?,?,?,?,? FROM staff_state WHERE mission=? AND owner=?',cycle,proof.id,proof.hash,JSON.stringify(proof),JSON.stringify(rows),jobId,key))
  }

@@ -1,5 +1,6 @@
 # Idle City · ATLAS
 
+Lire le [guide d’exécution des agents](EXECUTION.md) pour la passerelle OpenClaw, la supervision et les tests d’isolation.
 Le moteur principal gère les bureaux, le registre de compétences, le recrutement, les recettes statistiques et les modules de traitement des données publiques. Les travailleurs partagent un service de modèle. Chaque profil dispose de droits, de traces et d’une mémoire bornée. Le moteur vérifie les habilitations, les contrats et les preuves avant activation.
 
 Lire le [guide de démarrage](DEMARRAGE.md) pour les deux modes, les limites, les tests et les points d’entrée. Après installation avec `npm ci`, utiliser `npm run check` puis `npm run dev` pour l’écosystème. Le dossier `worker/` contient le serveur de production. La liaison D1 et l’identifiant du projet hébergé restent dans l’environnement de publication.

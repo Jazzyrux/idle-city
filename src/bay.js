@@ -294,6 +294,32 @@ const floors={
 }
 let building='',room=0,previous
 const safe=str=>String(str).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const seats=[[4,17,19,23],[0,1,15,24],[2,3,5,8,16,18],[7,12,20],[13,14,21,22,26],[6,9,10,11,25]]
+const screens=new T.Group()
+scene.add(screens)
+function membersAt(j){
+ const s=feed.staff,live=s?.live?.expires>Date.now()?s.live.agents:[]
+ return (s?.agents||[]).filter(a=>seats[j].includes(a.i)||(a.i>=27&&a.i%6===j))
+  .map(a=>live.find(b=>b.i===a.i)||a)
+  .sort((a,b)=>Number(a.state==='idle')-Number(b.state==='idle')||(b.last||0)-(a.last||0))
+}
+function addMonitor(x,z,a){
+ if(!a)return
+ const c=document.createElement('canvas')
+ c.width=512;c.height=256
+ const ctx=c.getContext('2d')
+ ctx.fillStyle='#061720';ctx.fillRect(0,0,512,256)
+ const call=a.calls?.at(-1)
+ const lines=[a.name+'  /  '+a.state,call?.tool||a.task||a.office,a.note,JSON.stringify(call?.output??a.proof??call?.input??'')]
+ for(const [n,line] of lines.entries()){
+  ctx.font=n?'24px monospace':'bold 32px system-ui'
+  ctx.fillStyle=n===0?'#74f5ce':n===3?'#ffd995':'#ecfaff'
+  ctx.fillText(String(line||'').slice(0,35),16,48+n*55,480)
+ }
+ const map=new T.CanvasTexture(c)
+ const mesh=new T.Mesh(new T.PlaneGeometry(.76,.39),new T.MeshBasicMaterial({map}))
+ mesh.position.set(x,1.17,z-.108);mesh.userData.agent=a.i;screens.add(mesh)
+}
 function interior(){
  const ink=0x203a50,oak=0xd5ad7b
  lot=-1;box(13,-.38,13,12.5,.34,8.2,ink)
@@ -350,7 +376,8 @@ function interior(){
  box(X,.7,z,1.46,.09,.82,oak)
  box(X,.79,z-.16,.08,.23,.1,ink);box(X,.93,z-.18,.84,.48,.07,ink)
  box(X,.98,z-.13,.75,.39,.02,0x244759)
- for(let r=0;r<4;r++)box(X-.09,1+r*.085,z-.11,.25+.28*rand(j+r),.025,.02,hue,glow)
+ if(building==="Centre Data")addMonitor(X,z,membersAt(j)[side<0?0:1])
+ else for(let r=0;r<4;r++)box(X-.09,1+r*.085,z-.11,.25+.28*rand(j+r),.025,.02,hue,glow)
  box(X,.79,z+.19,.55,.025,.18,ink)
  box(X,.05,z+.8,.1,.4,.1,ink);box(X,.45,z+.8,.54,.12,.52,ink)
  box(X,.51,z+1.02,.55,.48,.09,ink)
@@ -384,9 +411,9 @@ function panel(){
  let section=dest.querySelector('section')
  if(data){
  const staff=feed.staff
- const members=[[4,17,19,23],[0,1,15,24],[2,3,5,8,16,18],[7,12,20],[13,14,21,22,26],[6,9,10,11,25]][room]
- const results=(staff?.agents||[]).filter(x=>members.includes(x.i))
- section.innerHTML='<small>'+safe(staff?'P0 · Mairie → JARVIS · Italie · '+feed.message:orderText)+'</small>'+results.map(x=>'<p style="margin:5px 0;color:'+(x.state==='ok'?'#aef4dc':'#ffbc88')+'"><b>'+safe(x.name)+'</b> · '+safe(x.note)+'</p>').join('')+'<button id="staffAll">Les 27 rôles ↗</button> <a target="_blank" rel="noopener" href="https://atlas-world-prototype.advent-8694.chatgpt.site/#italie">Globe · archive ↗</a>'
+ const results=membersAt(room)
+ section.innerHTML='<small>'+safe(staff?'P0 · Mairie → JARVIS · Italie · '+feed.message:orderText)+'</small>'+results.map(x=>'<p style="margin:5px 0;color:'+(x.state==='ok'?'#aef4dc':'#ffbc88')+'"><button data-post="'+x.i+'">'+safe(x.name)+' ↗</button> · '+safe(x.note)+'</p>').join('')+'<button id="staffAll">Tous les postes ↗</button> <a target="_blank" rel="noopener" href="https://atlas-world-prototype.advent-8694.chatgpt.site/#italie">Globe · archive ↗</a>'
+ section.querySelectorAll('[data-post]').forEach(el=>el.onclick=()=>window.dispatchEvent(new CustomEvent('open-desk',{detail:+el.dataset.post})))
  $('staffAll').onclick=()=>$('control').click()
  }else{
  section.innerHTML='<small>SIMULATION MUNICIPALE · JOUR '+s.day+'</small>'+[stats.pop+' habitants',stats.balance+' ₳ / jour',stats.jobs+' emplois',stats.congestion+' axes saturés',stats.happy+' % de satisfaction',Math.round(stats.supply*100)+' % de couverture'][room]+' · '+s.season+'<br><button id="openData">Rejoindre les six missions Italie →</button>'
@@ -470,6 +497,9 @@ $('hub').onclick=()=>menu()
 $('italy').onclick=()=>enter('Centre Data')
 
 function rebuild(){
+ for(const m of [...screens.children]){
+  screens.remove(m);m.geometry.dispose();m.material.map.dispose();m.material.dispose()
+ }
  for(const child of [...city.children]){city.remove(child);child.dispose()}
  groups={};lot=-1;sea.visible=!building;traffic.visible=!building;traffic.count=0; if(building)interior();else{
  for(let j=0;j<170;j++){
@@ -600,6 +630,8 @@ C.onpointerup=e=>{
  points.delete(e.pointerId);if(moved>6||e.button===2)return
  ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam)
  let hit=ray.intersectObjects(city.children,false)[0]
+ const screen=ray.intersectObjects(screens.children,false)[0]
+ if(screen&&(!hit||screen.distance<=hit.distance+.03))return window.dispatchEvent(new CustomEvent('open-desk',{detail:screen.object.userData.agent}))
  if(hit){let idx=hit.object.userData.lots[hit.instanceId];if(idx>=1000)enter(building,idx-1000);else if(!building)inspect(idx)}
 }
 C.onwheel=e=>zoom(Math.exp(e.deltaY*.001))

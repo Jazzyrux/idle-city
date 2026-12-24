@@ -16,7 +16,9 @@
     "connectors:test": "node --test connectors/services/starnet/agents/*.test.mjs connectors/services/starnet/agents/adapters/*.test.mjs",
     "test": "node --test connectors/services/starnet/agents/*.test.mjs connectors/services/starnet/agents/adapters/*.test.mjs tests/*.test.mjs",
     "dev:sextant": "npm run build && node scripts/serve.mjs --sextant",
-    "check": "npm run build && node tests/control.mjs && node tests/modules.mjs && node tests/agents.mjs && node tests/runtime.mjs && node tests/public-model.mjs && node tests/server.mjs && node tests/bay.mjs && npm test"
+    "check": "npm run build && node tests/control.mjs && node tests/desk.mjs && node tests/modules.mjs && node tests/agents.mjs && node tests/runtime.mjs && node tests/public-model.mjs && node tests/server.mjs && node tests/bay.mjs && npm test",
+    "dev:openclaw": "npm run build && node scripts/start-openclaw.mjs",
+    "test:openclaw": "npm run build && node tests/openclaw-live.mjs"
   },
   "dependencies": {
     "mysql2": "3.24.6",

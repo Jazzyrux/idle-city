@@ -8,3 +8,4 @@ dist/
 .wrangler/
 
 .idle.sqlite*
+.idle-openclaw/

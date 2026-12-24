@@ -9,11 +9,17 @@ if(!AGENTS.url && !AGENTS.local && !process.env.IDLE_MODEL){
  AGENTS.publicDecision=publicDecision
  AGENTS.turns=3
 }
+import {openClaw} from './gateway.mjs'
+const GATEWAY=openClaw(process.env)
+if(GATEWAY&&sextant)throw Error('OpenClaw exige le mode écosystème')
+import {sessionPool,chatService} from './desk.mjs'
+const DESK_WEB=sextant?null:sessionPool(process.env),DESK_CHAT=sextant?null:chatService(process.env,GATEWAY)
 const DB=openDB(sextant?'.idle.sqlite':'.idle.sqlite.ecosystem')
 http.createServer(async(req,res)=>{
  try{
-  const request=new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:req,duplex:'half'})
-  const result=await worker.fetch(request,{DB,AGENTS})
+  if(!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host))return res.writeHead(403).end()
+  const request=new Request('http://'+req.headers.host+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:req,duplex:'half'})
+  const result=await worker.fetch(request,{DB,AGENTS,GATEWAY,DESK_CHAT,DESK_WEB})
   res.writeHead(result.status,Object.fromEntries(result.headers))
   res.end(Buffer.from(await result.arrayBuffer()))
  }catch{res.writeHead(500);res.end()}
