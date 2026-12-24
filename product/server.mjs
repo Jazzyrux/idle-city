@@ -42,7 +42,7 @@ export function start({root=resolve('.idle-private'),port=3030,allowed=[],run=tr
     return json({},saved.changes?200:409)
    }
    const file=p==='/'?'index.html':p==='/play'?'play.html':p.slice(1)
-   if(data||!['index.html','blueprint.js','app.js','app.css','play.html','bay.js','life.js','quays.js','three.js','neighborhood.css'].includes(file))return json({},404)
+   if(data||!['index.html','blueprint.js','app.js','app.css','play.html','bay.js','urban.js','life.js','quays.js','three.js','neighborhood.css'].includes(file))return json({},404)
    const type=file.endsWith('.js')?'text/javascript':file.endsWith('.html')?'text/html':'text/css'
    const bytes=readFileSync(new URL('./web/'+file,import.meta.url))
    res.writeHead(200,{'content-type':type+'; charset=utf-8'});res.end(bytes)

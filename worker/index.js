@@ -27,8 +27,23 @@ async function sync(db,cmd){
  }
  return new Response('Busy',{status:409})
 }
-export default {async fetch(req,env){
+export default {workTick,async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
+ if(p==='/travaux')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Analyses · Idle City</title><link rel=stylesheet href=/src/work.css><body><main></main><script type=module src=/src/work.js></script>',{headers:{'content-type':'text/html; charset=utf-8'}})
+ if(p==='/api/work'){
+  const service={...env,DB:env.DB,WORK_RUNNER:true}
+  if(req.method!=='POST'||env.WORK_RUNNER)return workApi(req,service,url)
+  const data=await req.clone().json().catch(()=>null)
+  const response=await workApi(req,service,url)
+  if(response.ok&&['submit','resume','restart'].includes(data?.action)){
+   const processJob=async()=>{
+    for(let j=0;j<4;j++)if(!await workTick(service,data.id))break
+   }
+   if(ctx?.waitUntil)ctx.waitUntil(processJob())
+   else await processJob()
+  }
+  return response
+ }
  if(p==='/mcp')return atlasRPC(req,env.DB)
  if(p==='/api/observatory')return observatory(req,env.DB,url)
  if(p==='/productions')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Productions · ATLAS</title><link rel=stylesheet href=/src/outputs.css><body><main>Lecture des productions…</main><script type=module src=/src/outputs.js></script>',{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})
@@ -44,7 +59,7 @@ export default {async fetch(req,env){
  if(p==='/api/staff/pulse'&&req.method==='POST'&&req.headers.get('x-city')==='1')return Response.json(await runOffices(env.DB,env.DESK_WEB,env.GATEWAY))
  if(p==='/api/mayor')return Response.json(await env.DB.prepare('SELECT m.objective,o.label,o.lead,i.acknowledged_at FROM mayor_orders m JOIN office_inbox i ON i.order_id=m.id JOIN mayor_offices o ON o.id=i.office ORDER BY m.priority,m.issued_at LIMIT 1').first(),{headers:{'cache-control':'no-store'}})
  if(p==='/api/public-check')return publicCheck(url.searchParams.get('id'))
- if(p==='/api/bay'){const slot=url.searchParams.get('slot')==='new'?2:1;const db=env.DB;if(req.method==='GET')return Response.json(await db.prepare('SELECT * FROM bay WHERE id=?').bind(slot).first(),{headers:{'cache-control':'no-store'}});if(req.headers.get('x-city')!=='1')return new Response(null,{status:403});const {rev,body}=await req.json();if(typeof body!=='string'||body.length>80000)return new Response(null,{status:400});const w=await db.prepare('INSERT INTO bay VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rev=excluded.rev WHERE bay.rev=?').bind(slot,rev+1,body,rev).run();return new Response(null,{status:w.meta.changes?200:409})}
+ if(p==='/api/bay'){const slot=url.searchParams.get('slot')==='new'?2:1;const db=env.DB;if(req.method==='GET')return Response.json(await db.prepare('SELECT * FROM bay WHERE id=?').bind(slot).first()??null,{headers:{'cache-control':'no-store'}});if(req.headers.get('x-city')!=='1')return new Response(null,{status:403});const {rev,body}=await req.json();if(typeof body!=='string'||body.length>150000)return new Response(null,{status:400});const w=await db.prepare('INSERT INTO bay VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rev=excluded.rev WHERE bay.rev=?').bind(slot,rev+1,body,rev).run();return new Response(null,{status:w.meta.changes?200:409})}
  if(p==='/api/radar')return radar(env.DB)
  if(p==='/api/city'){
  if(req.method!=='POST'||req.headers.get('x-city')!=='1')return new Response(null,{status:403})

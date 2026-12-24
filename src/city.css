@@ -1,0 +1,28 @@
+:root{--ink:#0a2231f5;--mint:#8bf3cc;--line:1px solid #b2dadd40}
+#bar,#demand,#gate,#tools,body aside,#note:not(:empty){background:var(--ink);border:var(--line);border-radius:15px;box-shadow:0 6px 26px #0520383d}
+#bar{border-left:4px solid var(--mint);font-variant-numeric:tabular-nums}
+#gate{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:252px;left:16px;gap:5px;padding:7px;max-height:calc(100dvh - 228px);overflow:auto}
+body.inside #gate,body.living #gate{display:none}
+#gate button,#gate a,#gate a[style]{display:grid;place-items:center;background:#1b3948!important;border:1px solid #a4cad21a;border-radius:9px!important;color:#e0eef1!important;font:600 12px/1.2 system-ui!important;text-decoration:none;padding:8px 3px!important;text-align:center;box-shadow:none;min-height:38px}
+#gate #living,#gate button[aria-expanded]:not(#more){background:var(--mint)!important;color:#092834!important;order:-3}
+#gate #oc{color:#ffdc99!important}
+#gate #more{display:none}
+#gate button:hover,#gate a:hover,#tools button:hover,aside button:hover{outline:1px solid #9de8ce;outline-offset:-2px}
+body aside{padding:4px;max-height:calc(100dvh - 190px);overflow:auto}
+body aside button,#tools button{border:0;border-radius:10px;background:transparent;box-shadow:none}
+body aside button.active,#tools button.active{background:#1f5b60;box-shadow:inset 0 -3px #8bf3cc}
+#bridge{width:min(96vw,650px);max-height:90dvh;border-radius:18px;border:var(--line);background:#081a27;color:white;user-select:text}
+#bridge::backdrop{background:#061522aa}
+#bridge .bridgebar{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;letter-spacing:1.5px;font-size:12px;color:#b3cbd9}
+#bridge p{color:#bad1da;line-height:1.5}#bridge a{color:var(--mint)}
+@media(max-width:850px),(max-height:640px){
+ #gate{width:min(390px,calc(100vw - 72px));grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;gap:3px;z-index:3}
+ #gate #more{display:grid;order:-2}
+ #gate:not(.expanded)>:not(#more):not(#living):not([aria-expanded]){display:none}
+ #gate button,#gate a{font-size:11px!important;min-height:34px}
+ #bar,#demand,#gate{left:8px}#bar{width:min(calc(100vw - 16px),500px)}
+ #bar small{font-size:9px}#bar b{font-size:12px}
+ #demand{gap:7px;padding:6px 10px;max-width:calc(100vw - 16px);font-size:11px;overflow:auto}
+ #gate{top:calc(max(10px,env(safe-area-inset-top)) + 110px)}
+ #tools{scrollbar-width:thin}body aside{right:5px}
+}

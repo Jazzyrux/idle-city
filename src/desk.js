@@ -39,11 +39,20 @@ export async function renderDesk(dialog,id,valid){
   <div id="runtime"></div>
   <div id="screen"></div>
   <div id="production"></div>
+  <details open><summary>Outils du poste · sans modèle</summary>
+  <div id="manualTools"></div><input id="manualFilter" maxlength="100" placeholder="Région, code commune ou nom d’entreprise" aria-label="Filtre des outils">
+  <pre style="white-space:pre-wrap;max-height:200px;overflow:auto;user-select:text" id="manualResult"></pre></details>
   <details open><summary>Discussion du bureau</summary>
   <div id="thread" role="log"></div>
   <form id="compose"><textarea aria-label="Message" maxlength="1500" rows="2" placeholder="Écrire à ${escape(name(id))}…"></textarea>
-  <small>Les notes restent dans le bureau. /état interroge le journal. ${s.chat?'Demander transmet la question, les échanges IA récents et le bilan au modèle configuré. Il peut consulter un collègue ou lire un résultat, y compris une page publique pour les agents habilités.':'Modèle de discussion déconnecté.'}</small><br>
-  <button value="note">Déposer une note</button> <button value="status">/état</button> ${s.chat?'<button value="ask">Demander à l’agent</button>':''}</form></details>
+  <small>Les notes restent dans le bureau. /état interroge le journal. ${s.chat?'Demander transmet la question, les échanges IA récents et le bilan au modèle configuré. Il peut consulter un collègue ou lire un résultat, y compris une page publique pour les agents habilités.':'Relais déconnecté. Un modèle externe peut être choisi ci-dessous.'}</small><br>
+  <button value="note">Déposer une note</button> <button value="remember">Mémoriser pour ce poste</button> <button value="status">/état</button> ${s.chat?'<button value="ask">Demander à l’agent</button>':''}
+  <details><summary>Choisir un autre modèle pour ce message</summary>
+  <select id="externalProvider" aria-label="Fournisseur"><option value="free">Free.ai</option><option value="openai">OpenAI</option><option value="mistral">Mistral</option></select>
+  <input id="modelName" aria-label="Modèle" value="auto" maxlength="100"><input type="password" autocomplete="off" id="modelKey" aria-label="Clé temporaire" placeholder="Clé pour cet envoi" disabled>
+  <small>Le fournisseur reçoit cette question, les rôles et les résultats des lectures ou consultations demandées. La clé ne sera pas enregistrée. Le fournisseur peut facturer les appels.</small>
+  <button value="external">Envoyer au fournisseur choisi</button></details></form></details>
+  <details><summary>Repères partagés avec le modèle de ce poste · 30 derniers</summary><div id="mem"></div></details>
   <details open><summary>Navigateur · ${escape(b?.mode||'non connecté')}</summary>
   ${b?'<small>Lecture seule · '+escape(b.hosts.join(', '))+'</small><form id="visit"><input aria-label="Adresse HTTPS" type="url" value="https://www.dati.gov.it/"><button>Ouvrir</button></form><div id="frame"></div>':'Connecter Chromium ou un navigateur CDP dans le serveur Node.'}</details>
   <output id="feedback" role="status"></output>`
@@ -65,9 +74,34 @@ export async function renderDesk(dialog,id,valid){
    }catch(e){feedback.textContent=e.message}
    finally{pending=false}
   }
+  const names={atlas_pharmacies:'Pharmacies',entreprises:'Entreprises',documents:'Notices',analyses:'Analyses livrées',observatoire:'Relevés StarNet'}
+  const dest=q('#manualTools'),out=q('#manualResult'),filter=q('#manualFilter')
+  for(const tool of s.available.filter(k=>Object.hasOwn(names,k))){
+   const button=document.createElement('button')
+   button.textContent=names[tool]
+   button.onclick=async()=>{
+    button.disabled=true;out.textContent='Lecture…'
+    try{
+     const result=await api({action:'readTool',tool,query:['entreprises','atlas_pharmacies'].includes(tool)?filter.value.trim():''})
+     out.textContent=JSON.stringify(result,null,2)
+    }catch(e){out.textContent=e.message}finally{button.disabled=false}
+   }
+   dest.append(button)
+  }
+  if(!dest.childElementCount)dest.textContent='Aucune lecture directe autorisée pour ce poste.'
+  filter.hidden=!s.available.some(k=>['entreprises','atlas_pharmacies'].includes(k))
+  q('#mem').onclick=e=>{if(e.target.dataset.forget)submit({action:'forget',id:Number(e.target.dataset.forget)})}
+  const vendor=q('#externalProvider'),credential=q('#modelKey'),model=q('#modelName')
+  vendor.onchange=()=>{credential.value='';credential.disabled=vendor.value==='free';model.value=credential.disabled?'auto':'';model.placeholder='Identifiant du modèle'}
   q('#compose').onsubmit=e=>{
    e.preventDefault()
    const action=e.submitter?.value||'note'
+   if(action==='external'){
+    if(!field.value.trim()||!model.value.trim()||(!credential.disabled&&!credential.value.trim())){feedback.textContent='Renseigne la question, le modèle et la clé si nécessaire.';return}
+    const external={provider:vendor.value,model:model.value.trim(),key:credential.value.trim()}
+    credential.value=''
+    return submit({action:'ask',text:field.value,external})
+   }
    if(action==='status'||field.value.trim())submit({action,text:action==='status'?'/état':field.value})
   }
   if(b){
@@ -78,10 +112,11 @@ export async function renderDesk(dialog,id,valid){
    }
   }
  }
+ q('#mem').innerHTML=(s.memory||[]).map(m=>'<p>'+escape(m.body)+' <button data-forget="'+m.id+'">Oublier</button></p>').join('')||'Aucun repère. Utilise le champ de discussion pour en mémoriser un.'
  const runtime=q('#runtime')
  const labels={running:'en cours',failed:'échec',expired:'interrompu',ok:'terminé',turn:'Discussion',desk:'Modèle',office:'Bureau',peer:'Consultation'}
  const rows=(s.runtime||[]).map(r=>'<p>'+escape(labels[r.lane])+' · '+escape(labels[r.state])+' · '+when(r.started)+(r.finished?' · '+(r.finished-r.started)+' ms':'')+'</p>').join('')
- const trace='<details><summary>'+(s.gateway?'OpenClaw':'Moteur standard')+' · '+(rows?'Journal du poste':'Aucune exécution récente')+'</summary>'+rows+'</details>'
+ const trace='<details><summary>'+(s.gateway?'Idle City · local':'Moteur standard')+' · '+(rows?'Journal du poste':'Aucune exécution récente')+'</summary>'+rows+'</details>'
  if(runtime.dataset.trace!==trace){
   const open=runtime.firstElementChild?.open
   runtime.innerHTML=trace

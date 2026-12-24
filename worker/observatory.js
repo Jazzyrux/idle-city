@@ -125,7 +125,3 @@ async function cityDirectory(db,query){
  const terms=query.toLowerCase().split(/\s+/).filter(Boolean)
  return [...entries.values()].filter(e=>terms.every(t=>[e.key,e.country,...e.evidence.map(r=>r.name)].join(' ').toLowerCase().includes(t)))
 }
-async function workHash(text){
- const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))
- return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('')
-}

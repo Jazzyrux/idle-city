@@ -38,13 +38,16 @@ function economy(){
  const load=new Map(),groups=new Map()
  for(let i of roads)if(!groups.has(i)){let g={power:0,water:0,need:0};for(let k of Object.keys(walk(i).d))groups.set(+k,g)}
  for(let i of net){let g=groups.get(access[i]);g.need+=need(i);if(t[i]===6)g.power+=340;if(t[i]===7)g.water+=320}
+ const islandLoad=s.life?.load||0
+ const tie=roads.sort((a,b)=>dist(a,180)-dist(b,180)).find(i=>groups.get(i).power&&groups.get(i).water)
+ if(tie!=null)groups.get(tie).need+=islandLoad
  const supplyAt=i=>{let g=groups.get(access[i]);return g?Math.min(1,g.power/Math.max(1,g.need),g.water/Math.max(1,g.need)):0}
  utility=ids.map(supplyAt);const industry=ids.filter(i=>t[i]===6||t[i]===4&&s.level[i]),parks=ids.filter(i=>t[i]===5)
  smog=ids.map(i=>clamp(industry.reduce((v,j)=>v+Math.max(0,5-dist(i,j))*3*(s.level[j]||1),0)))
  coverage=ids.map(i=>[8,9,10,11].filter(v=>services.some(j=>t[j]===v&&walk(access[j]).d[access[i]]<=12)).length)
  quality=ids.map(i=>clamp((52+coverage[i]*10+parks.filter(j=>dist(i,j)<4).length*4-smog[i]*.6-(s.tax-9)*3)*supplyAt(i)))
  const homes=ids.filter(i=>t[i]===2&&s.level[i]),work=ids.filter(i=>[3,4,12].includes(t[i])&&net.has(i))
- let jobs=0,pop=0,employed=0,h=0,demand=0,delivered=0
+ let jobs=0,pop=0,employed=0,h=0,demand=islandLoad,delivered=tie!=null?islandLoad*supplyAt(tie):0
  for(let i of work){let count=Math.floor((t[i]===12?60:(t[i]===3?25:32)*s.level[i])*supplyAt(i));load.set(i,count);jobs+=count}
  for(let i of ids){demand+=need(i);delivered+=need(i)*supplyAt(i)}
  flow=ids.map(()=>0);paths=[];routes=[];transit=ids.map(()=>false)
@@ -71,19 +74,20 @@ function economy(){
  pressure=[0,0,clamp(42+(jobs-pop*.55)/13+happy/6-(s.tax-9)*5),clamp(50+(pop-n[3]*75)/35-(s.tax-9)*4),clamp(45+(pop*.55-jobs)/18+(n[12]?16:0))]
  stats={pop,happy,jobs,income,expenses,balance:income-expenses,supply,n,demand,employed,congestion}
  $('demand').innerHTML=['Habitat','Commerce','Industrie'].map((v,i)=>'<span>'+v+' <b>'+pressure[i+2]+'%</b><progress max="100" value="'+pressure[i+2]+'"></progress></span>').join('')
- $('bar').innerHTML='<div><small>ATLAS / J'+s.day+'</small><b>'+(fresh?'Rive-Neuve':'Belle-Rive')+'</b></div><div><small>Habitants</small><b>'+pop+'</b></div><div><small>Bonheur</small><b>'+happy+' %</b></div><div><small>'+(err||((stats.balance>=0?'+':'')+stats.balance+' / j'))+'</small><b>'+s.cash+' ₳</b></div><button id="speed" title="Lecture, accélération, pause">'+(speed===0?'▶︎':speed===1?'×1':'×3')+'</button>'
+ $('bar').innerHTML='<div><small>ATLAS / J'+s.day+'</small><b>'+(fresh?'Rive-Neuve':'Belle-Rive')+'</b></div><div><small>Centre + îles</small><b>'+(pop+(s.life?.count||0))+'</b></div><div><small>Bonheur</small><b>'+happy+' %</b></div><div><small>'+(err||((stats.balance>=0?'+':'')+stats.balance+' / j'))+'</small><b>'+s.cash+' ₳</b></div><button id="speed" title="Lecture, accélération, pause">'+(speed===0?'▶︎':speed===1?'×1':'×3')+'</button>'
  $('speed').onclick=()=>{speed=({0:1,1:3,3:0})[speed];economy()}
 }
 async function save(){
- if(!ready||saving||!dirty)return
+ if(!ready||saving||!dirty||s.life?.count&&!citizens.length)return
+ if(s.life){s.life.savedAt=Date.now();s.life.rate=building?previous[5]:speed;s.life.time=elapsed}
  saving=true;dirty=false
- try{let r=await fetch(endpoint,{method:'POST',headers:{'x-city':'1'},body:JSON.stringify({rev,body:JSON.stringify(s)}),keepalive:true})
+ try{let r=await fetch(endpoint,{method:'POST',headers:{'x-city':'1'},body:JSON.stringify({rev,body:JSON.stringify(s)}),keepalive:JSON.stringify(s).length<45000})
  if(r.status===409){ready=false;err='Recharger';message('Partie modifiée ailleurs. Recharge la page.')}else if(!r.ok)throw Error();else{rev++;err=''}}
  catch{dirty=true;err='Hors ligne'}finally{saving=false}
 }
 function message(html){$('note').innerHTML='<em id="close">×</em>'+html;$('close').onclick=()=>{$('note').replaceChildren();pending=-1;sel=-1;anchor=-1;selection=[]}}
 $('slot').onclick=()=>{message('<strong>Deux villes · deux sauvegardes</strong><br><button id="switchCity">'+(fresh?'Retour à Belle-Rive':'Fonder ou reprendre une ville vierge')+'</button>');$('switchCity').onclick=async()=>{speed=0;while(saving)await new Promise(r=>setTimeout(r,100));await save();if(!dirty){location.hash=fresh?'':'fondation';location.reload()}}}
-function budget(){let a=stats;message('<strong>Finances et services</strong><br>Impôts '+s.tax+' % · Recettes '+a.income+' · Charges '+a.expenses+' ₳ / jour<br>'+a.jobs+' emplois · '+a.employed+' pourvus · '+a.congestion+' routes saturées · Eau '+a.n[7]*320+' · Énergie '+a.n[6]*340+' · Besoin '+a.demand+'<br>Population sur '+s.history.length+' jours · '+(a.pop-(s.history[0]??a.pop))+' hab.<br>Réseaux couverts à '+Math.round(a.supply*100)+' %<br><button id="less">Impôt −</button><button id="more">Impôt +</button>');for(let k of ['less','more'])$(k).onclick=()=>{s.tax=Math.max(1,Math.min(20,s.tax+(k==='more'?1:-1)));dirty=true;economy();budget()}}
+function budget(){let a=stats;message('<strong>Finances et services</strong><br>Archipel · '+citizens.length+' résidents · solde précédent '+(s.life?.net||0)+' ₳<br>Impôts '+s.tax+' % · Recettes '+a.income+' · Charges '+a.expenses+' ₳ / jour<br>'+a.jobs+' emplois · '+a.employed+' pourvus · '+a.congestion+' routes saturées · Eau '+a.n[7]*320+' · Énergie '+a.n[6]*340+' · Besoin '+a.demand+'<br>Population sur '+s.history.length+' jours · '+(a.pop-(s.history[0]??a.pop))+' hab.<br>Réseaux couverts à '+Math.round(a.supply*100)+' %<br><button id="less">Impôt −</button><button id="more">Impôt +</button>');for(let k of ['less','more'])$(k).onclick=()=>{s.tax=Math.max(1,Math.min(20,s.tax+(k==='more'?1:-1)));dirty=true;economy();budget()}}
 function toolbar(){
  $('tools').replaceChildren()
  for(let i of [0,1,2,3,4,14,15,5,6,7,8,9,10,11,12,13]){
@@ -118,7 +122,7 @@ function daily(){
 }
 
 function simulate(){
- const t=s.tiles;s.day++;s.cash+=stats.balance;daily()
+ const t=s.tiles;s.day++;s.cash+=stats.balance;daily();urbanDay(s,stats,logCity)
  let candidates=[]
  for(let i=0;i<t.length;i++)if(zoned(t[i])){
  let v=t[i],q=v===4?Math.min(100,quality[i]+smog[i]):quality[i]
@@ -194,7 +198,7 @@ function software(){
  let d=a[2]+(b[2]-a[2])*u+(c[2]-a[2])*w,idx=y*W+x
  if(d>depth[idx]){depth[idx]=d;buf[idx]=rgb}
  }}
- for(let mesh of [...city.children,traffic]){
+ for(let mesh of [...city.children,traffic,peopleMesh]){
  const g=mesh.geometry,p=g.attributes.position,n=g.attributes.normal,idx=g.index?.array
  const pts=Array.from({length:p.count},()=>[0,0,0])
  for(let i=0;i<mesh.count;i++){
@@ -426,7 +430,7 @@ fetch('/api/mayor').then(r=>r.json()).then(m=>{
  if(building==='Centre Data')panel()
 }).catch(()=>{orderText='Mairie indisponible'})
 const feed=window.Italia
-feed.visible=()=>building==='Centre Data'||$('star')?.open
+feed.visible=()=>liveMode||building==='Centre Data'||$('star')?.open
 const fmtIT=n=>Number(n).toLocaleString('fr-FR')
 function officeLine(i){
  const key=slugs[i],release=feed.release,rep=release?.report,v=rep?.results[key]
@@ -475,7 +479,7 @@ function menu(page='Ville'){
  let content=[
  '<b>'+s.season+' · '+s.climate+'</b><br>'+campus,
  'Occupation du territoire · '+tiles.filter(v=>v>0).length+' lots utilisés<br>'+types.slice(1,13).map((n,j)=>'<button data-lot="'+(j+1)+'">'+n+' · '+tiles.filter(v=>v===j+1).length+'</button>').join(''),
- a.pop+' habitants · '+a.employed+' emplois pourvus sur '+a.jobs+'<br>'+tiles.map((t,i)=>t===2&&s.level[i]?'<button data-focus="'+i+'">Résidence '+(i+1)+' · niveau '+s.level[i]+'</button>':'').join(''),
+ a.pop+' habitants du centre · '+(s.life?.count||0)+' résidents de l’archipel · '+a.employed+' emplois pourvus sur '+a.jobs+'<br>'+tiles.map((t,i)=>t===2&&s.level[i]?'<button data-focus="'+i+'">Résidence '+(i+1)+' · niveau '+s.level[i]+'</button>':'').join(''),
  'Trésorerie '+s.cash+' ₳ · Solde '+a.balance+' ₳ / jour<br><button id="finance">Régler les impôts</button>',
  a.congestion+' axes saturés · '+routes.length+' tronçons de bus · '+Math.round(a.supply*100)+' % des besoins couverts<br>'+['Trafic','Pollution','Services','Zonage','Vue normale'].map((v,i)=>'<button data-map="'+((i+1)%5)+'">'+v+'</button>').join(''),
  '<b>Italie · 6 missions data</b><br>'+offices.map((v,i)=>'<button data-team="'+i+'">'+v+'</button>').join('')+'<p>Chaque bureau suit le cycle Italie et son dernier lot publié.</p>',
@@ -501,9 +505,10 @@ function rebuild(){
   screens.remove(m);m.geometry.dispose();m.material.map.dispose();m.material.dispose()
  }
  for(const child of [...city.children]){city.remove(child);child.dispose()}
- groups={};lot=-1;sea.visible=!building;traffic.visible=!building;traffic.count=0; if(building)interior();else{
+ groups={};lot=-1;sea.visible=!building;traffic.visible=!building;peopleMesh.visible=!building;peopleMesh.count=0;traffic.count=0; if(building)interior();else{
  for(let j=0;j<170;j++){
  let a=rand(j+15)*Math.PI*2,r=36+rand(j)*27,H=3+rand(j+4)*10
+ if(14+Math.cos(a)*r<7)continue
  add(pine,14+Math.cos(a)*r,-2,14+Math.sin(a)*r,18,H,19,0x668f87)}
  for(let i=0;i<900;i++){
  lot=i
@@ -566,13 +571,159 @@ function rebuild(){
  if(t===8){box(x,.55,z,.36,.025,.1,0xd13932);box(x,.55,z,.1,.025,.36,0xd13932)}}
  }
  }
+ if(!building&&s.life?.land)quays({city:s.life,people:citizens,box,add,tree,tower,round,ball,roof,glow,night,rand,setLot:i=>lot=i})
  for(let {g,m,list} of Object.values(groups)){
  let mesh=new T.InstancedMesh(g,m,list.length);mesh.userData.lots=[]
  list.forEach(([transform,col,id],j)=>{mesh.setMatrixAt(j,transform);mesh.setColorAt(j,col);mesh.userData.lots.push(id)})
  mesh.castShadow=m!==glow;mesh.receiveShadow=true;city.add(mesh)}
  renderer.shadowMap.needsUpdate=true
 }
-const traffic=new T.InstancedMesh(cube,mat,1000);traffic.frustumCulled=false;scene.add(traffic)
+import * as Life from './life.js'
+import {quays} from './quays.js'
+let citizens=[],rosterCache,selected='',following=false,district=0,elapsed=0,liveMode=false,autoLight=true
+const peopleMesh=new T.InstancedMesh(cube,mat,4096)
+peopleMesh.frustumCulled=false;peopleMesh.count=0;scene.add(peopleMesh)
+const hour=()=>elapsed*24/60000
+function syncPeople(){
+ if(!s.life)return
+ const roster=Life.population(feed.staff,rosterCache)
+ if(!roster.length)return
+ const list=roster.concat(Life.companions(s.life))
+ const identity=a=>[a.key,a.name,a.office,a.creator]
+ const changed=JSON.stringify(list.map(identity))!==JSON.stringify(citizens.map(identity))
+ if(!changed)return
+ const before=s.life.land
+ Life.settle(s,list);citizens=list
+ s.life.count=list.length;s.life.load=Math.ceil(list.reduce((n,a)=>n+(a.robot?2:1),0)/6);economy()
+ if(before<s.life.land)logCity('Nouvelles terres · '+s.life.land+' îles pour '+list.length+' résidents')
+ if(!list.some(a=>a.key===selected))selected=list[0].key
+ dirty=true;stamp=''
+ $('living').textContent='Archipel · '+list.length
+ if(liveMode){district=citizens.find(a=>a.key===selected)?.zone??0;paintLife()}
+}
+window.addEventListener('italia',syncPeople)
+async function initLife(){
+ Life.settle(s,[])
+ elapsed=s.life.time??16200
+ if(!building&&[0,1,3].includes(s.life.rate)){speed=s.life.rate;economy()}
+ syncPeople()
+ try{rosterCache=await (await fetch('/api/staff/runtime')).json();syncPeople()}catch{}
+ if(ready&&citizens.length){
+  const away=Life.catchup(s,Date.now());elapsed=away.elapsed
+  for(let j=0;j<away.days;j++){advanceTown()}
+  if(away.days){logCity('Pendant votre absence · '+away.days+' jours simulés');save()}
+ }
+ if(location.hash==='#archipel')openLife(0)
+}
+function advanceTown(){
+ Life.finishDay(s,citizens,stats)
+ const maker=Life.manufacture(s,citizens,stats)
+ if(maker){logCity(maker.name+' a assemblé Rivet '+s.life.machines.length+' · robot simulé · −220 ₳');syncPeople()}
+ simulate()
+}
+function portrait(a){return Life.position(a,hour(),s.day,s.life)}
+function animatePeople(){
+ let n=0
+ const ids=[]
+ for(const a of citizens){
+  if(n+10>=4096)break
+  const p=portrait(a),chosen=liveMode&&selected===a.key
+  if(Math.hypot(p.x-target.x,p.z-target.z)>radius*1.3+8)continue
+  const yaw=p.walking?p.heading:a.unit*2,si=Math.sin(yaw),co=Math.cos(yaw)
+  const walk=p.walking||p.to===4?Math.sin(clock*.014+a.slot)*.05:0
+  const y=.062+Math.abs(walk)*.2+(p.to===5&&!p.walking?.08+.08*Math.abs(Math.sin(clock*.008+a.unit)):0)
+  function part(dx,h,dz,w,b,d,color){
+   tmp.position.set(p.x+dx*co+dz*si,y+h,p.z+dz*co-dx*si)
+   tmp.rotation.set(0,yaw,0);tmp.scale.set(w,b,d);tmp.updateMatrix()
+   peopleMesh.setMatrixAt(n,tmp.matrix);peopleMesh.setColorAt(n,new T.Color(color));ids[n++]=a
+  }
+  if(chosen)part(0,.53+Math.sin(clock*.005)*.03,0,.09,.09,.09,0xffd84e)
+  if(p.inside&&!chosen)continue
+  if(p.to===4&&!p.walking&&a.unit%3===0)part(.15,.07+.28*Math.abs(Math.sin(clock*.008)),.08,.084,.084,.084,0xff8a17)
+  const col=[0xf15842,0x16758c,0xffbd44,0x7745aa,0x2f976b,0xff737f][a.slot%6]
+  if(a.robot){
+   part(0,.12,0,.21,.19,.21,0xe1eaea);part(0,.16,.11,.16,.054,.02,0x076379)
+   part(0,.03,0,.16,.05,.18,0x314054);part(0,.24,0,.062,.05,.062,col)
+  }else{
+   part(0,.19,0,.126,.15,.09,col);part(0,.315,0,.113,.111,.103,[0xecaa72,0x955638,0xffc69b][a.unit%3])
+   part(0,.37,-.01,.125,.048,.115,0x563829)
+   for(let sign of [-1,1]){
+    part(sign*.035,.066,walk*sign,.054,.126,.063,0x253850)
+    part(sign*.083,.18,-walk*sign,.041,.137,.054,col)
+   }
+  }
+ }
+ peopleMesh.count=n;peopleMesh.userData.people=ids;peopleMesh.instanceMatrix.needsUpdate=true
+ if(peopleMesh.instanceColor)peopleMesh.instanceColor.needsUpdate=true
+ peopleMesh.boundingSphere=null
+}
+function faceDistrict(){
+ const [x,z]=Life.origin(district)
+ target.set(x,.35,z);pitch=.83;angle=.42;radius=innerWidth<700?22:17
+}
+function openLife(i=0){
+ if(!citizens.length)return message('Registre des habitants indisponible. Les bureaux ne sont pas modifiés.')
+ liveMode=true;district=i;following=false
+ document.body.classList.add('living')
+ $('note').replaceChildren()
+ if(!citizens.some(a=>a.key===selected&&a.zone===i))selected=citizens.find(a=>a.zone===i)?.key||''
+ faceDistrict();paintLife()
+}
+function closeLife(){
+ liveMode=false;following=false;night=false;document.body.classList.remove('living');reset();stamp='';economy()
+}
+function paintLife(){
+ const a=citizens.find(a=>a.key===selected),c=s.life
+ const local=citizens.filter(a=>a.zone===district),robots=citizens.filter(a=>a.robot).length
+ const board=$('neighborhood')
+ const opened=['works','festival'].filter(k=>$(k)?.open)
+ board.innerHTML=`<div class="row"><b>ARCHIPEL　/　J${s.day}</b><button id="exitLife">Centre ×</button></div>
+ <select id="island" aria-label="Quartier">${Array.from({length:c.land},(_,k)=>'<option value="'+k+'">'+Life.islandName(k)+' · '+citizens.filter(a=>a.zone===k).length+' / 24</option>').join('')}</select>
+ <div class="muted">${citizens.length-robots} agents · ${robots} robots${c.machines?.length?' dont '+c.machines.length+' simulés':''} · ${c.land} îles · ${s.cash} ₳</div>
+ <div class="row"><strong id="civilTime"></strong><button id="runTime">${speed?'×'+speed:'▶'}</button><button id="lightMode">${autoLight?'Soleil auto':night?'Nuit':'Jour'}</button></div>
+ <div class="row"><button id="region">Région</button><button id="district">Île</button><button id="street">Rue</button></div>
+ ${a?`<select id="resident" aria-label="Habitant">${local.map(x=>'<option value="'+x.slot+'">'+safe(x.name)+'</option>').join('')}</select>
+ <div id="activity"></div><div class="muted" id="mood"></div>
+ <div class="row"><button id="follow">${following?'Détacher':'Suivre'}</button>${Number.isInteger(a.i)&&!a.robot?'<button id="work">Poste ↗</button>':''}</div>`:'<p>Réserve pour les prochaines arrivées.</p>'}
+ <details id="festival"><summary>${Life.event(s.day)} · J${Math.ceil(s.day/4)*4}</summary>
+ <p>Réunir au moins la moitié des habitants et aménager sur une île habitée un espace de type <b>${['Prairie','Club nautique','Kiosque musical','Fabrique','Jardin partagé'][Math.floor((s.day-1)/4)%5]}</b>. Gain de 180 ₳.</p>
+ <p>${c.report?'J'+c.report[0]+' · '+c.report[1]+' · '+(c.report[2]?'réussi':'manqué')+' · '+c.report[3]+' participants':'Premier rendez-vous à venir'}</p></details>
+ <details id="works"><summary>Aménager · ${Life.projects[Life.venue(c,district)][0]}</summary>
+ <p>Un équipement par île. La fabrique permet aux agents de créer un compagnon simulé tous les 3 jours pour 220 ₳ si les ressources le permettent. Un seul par créateur.</p>
+ ${Object.entries(Life.projects).map(([key,[name,price,rent]])=>'<button data-plan="'+key+'" '+(s.cash<price||key===Life.venue(c,district)?'disabled':'')+'>'+name+' · '+price+' ₳ · '+rent+'/j</button>').join('')}</details>`
+ for(const k of opened)$(k).open=true
+ $('island').value=district;$('island').onchange=e=>openLife(+e.target.value)
+ $('exitLife').onclick=closeLife
+ $('runTime').onclick=()=>{$('speed').click();dirty=true;save();paintLife()}
+ $('lightMode').onclick=()=>{if(autoLight){autoLight=false;night=false}else if(!night)night=true;else autoLight=true;paintLife()}
+ $('region').onclick=()=>{following=false;target.set(-8-Math.min(c.land-1,3)*7-(innerWidth>=700?6:0),0,6+7*Math.floor((c.land-1)/4));radius=Math.min(142,Math.max(30,Math.min(4,c.land)*16,Math.ceil(c.land/4)*19)*(innerWidth<700?1.9:1));angle=.06;pitch=1.36;paintLife()}
+ $('district').onclick=()=>{following=false;faceDistrict();paintLife()}
+ $('street').onclick=()=>{following=false;faceDistrict();radius=7;pitch=.31;paintLife()}
+ if(a){
+  $('resident').value=a.slot
+  $('resident').onchange=e=>{selected=local.find(x=>x.slot===+e.target.value).key;following=true;radius=5;pitch=.5;paintLife()}
+  $('follow').onclick=()=>{following=!following;if(following){radius=5;pitch=.5}paintLife()}
+  if($('work'))$('work').onclick=()=>window.dispatchEvent(new CustomEvent('open-desk',{detail:a.i}))
+ }
+ for(const btn of board.querySelectorAll('[data-plan]'))btn.onclick=()=>{
+  if(Life.build(s,district,btn.dataset.plan)){
+   logCity(Life.islandName(district)+' · '+Life.projects[btn.dataset.plan][0]);dirty=true;stamp='';economy();paintLife();save()
+  }
+ }
+ refreshLife()
+}
+function refreshLife(){
+ if(!liveMode)return
+ const a=citizens.find(a=>a.key===selected)
+ $('civilTime').textContent=String(Math.floor(hour())).padStart(2,'0')+' h '+String(Math.floor(hour()*60)%60).padStart(2,'0')
+ if(!a)return
+ const m=s.life.records[a.key],friend=citizens.find(b=>b.key===m[3])
+ $('activity').textContent=portrait(a).activity+' · '+a.office
+ $('mood').textContent='Moral '+m[0]+' · Énergie '+m[1]+(friend?' · Dernière rencontre avec '+friend.name:'')+' · '+m[2]+' rencontres'+(m[5]>1?' · '+m[5]+' jours de suite':'')+(a.creator!=null?' · Création de '+(citizens.find(p=>p.i===a.creator)?.name??a.creator):'')
+}
+
+$('living').onclick=()=>openLife(0)
+const traffic=new T.InstancedMesh(cube,mat,4096);traffic.frustumCulled=false;scene.add(traffic)
 function move(t){
  let n=0
  for(let [j,r] of paths.concat(routes).entries()){
@@ -584,6 +735,67 @@ function move(t){
  tmp.rotation.set(0,Math.atan2(d,e),0);tmp.scale.set(.103,bus?.13:.076,bus?.39:.19);tmp.updateMatrix()
  traffic.setMatrixAt(n,tmp.matrix);traffic.setColorAt(n++,new T.Color(bus?0xfbc14b:[0xfeffff,0xb24938,0x387295,0xdbe5e5][j%4]))
  }
+ if(s.life?.land){
+  // Island transit, fountain jets and park activity share the existing
+  // instanced traffic buffer so the software renderer also sees them.
+  const counts=new Map()
+  for(const a of citizens)counts.set(a.zone,(counts.get(a.zone)||0)+1)
+  const visible=(x,z)=>Math.hypot(x-target.x,z-target.z)<radius*1.35+7
+  function piece(x,y,z,w,h,d,color,yaw=0){
+   if(n>=4050)return
+   tmp.position.set(x,y,z);tmp.rotation.set(0,yaw,0);tmp.scale.set(w,h,d);tmp.updateMatrix()
+   traffic.setMatrixAt(n,tmp.matrix);traffic.setColorAt(n++,new T.Color(color))
+  }
+  for(let row=0;row*4<s.life.land;row++){
+   const columns=Math.min(4,s.life.land-row*4)
+   let residents=0
+   for(let i=0;i<columns;i++)residents+=counts.get(row*4+i)||0
+   const fleet=Math.ceil(residents/(night?10:5))
+   for(let j=0;j<fleet;j++){
+    const [x,z,yaw]=Life.shuttle(row,columns,j,fleet,t)
+    if(!visible(x,z))continue
+    const bus=j%4===0,color=[0xffad35,0x48a2bb,0xf65d47,0xf7edd8][j%4]
+    const length=bus?.54:.36,c=Math.cos(yaw),u=Math.sin(yaw)
+    const part=(dx,y,dz,w,h,d,col)=>piece(x+dx*c+dz*u,y,z-dx*u+dz*c,w,h,d,col,yaw)
+    part(0,.128,0,length,.095,.17,color)
+    part(-.015,.202,0,length-.10,.084,.151,night?0xffdb82:0x244653)
+    part(-.015,.251,0,length-.086,.025,.17,bus?0xfff3db:color)
+    for(const side of [-1,1]){
+     part(length*side*.31,.087,0,.07,.074,.189,0x253644)
+     part(side*length/2,.14,0,.014,.039,.125,side>0?0xfff5bd:0xe23d3c)
+    }
+    if(bus)for(const d of [-.12,0,.12])part(d,.204,0,.018,.09,.161,color)
+   }
+  }
+  for(const [zone,count] of counts){
+   const [x,z]=Life.origin(zone)
+   if(!visible(x,z))continue
+   const jets=3+Math.floor(count/6)
+   for(let j=0;j<jets;j++){
+    const a=j*Math.PI*2/jets+t*.00038
+    for(let k=0;k<6;k++){
+     const f=(t*.0015+j*.03+k/6)%1
+     const y=.355-.27*f+1.78*f*(1-f)
+     piece(x-3.85+.68*f*Math.cos(a),y,z+3.4+.52*f*Math.sin(a),.052,.068,.052,night?0x82fbff:0xe1fcff)
+    }
+   }
+   for(let j=0;j<Math.ceil(count/4);j++){
+    const phase=t*.002+zone+j*1.71
+    const bx=x+2.12+j*.42+Math.sin(phase)*.25,bz=z+4.12+Math.cos(phase)*.28
+    const h=.43+.16*Math.sin(phase*1.6),flap=.043*Math.sin(t*.022+j)
+    for(const side of [-1,1])piece(bx+side*.043,h+flap,bz,.057,.029,.081,night?0xffec73:j%2?0xff7948:0x8e60cb,phase)
+   }
+  }
+  const span=Math.min(4,s.life.land)*14
+  for(let boat=0;boat<Math.min(8,s.life.land*2)&&n<4090;boat++){
+   const u=(t/1700+boat*11)%(span*2)
+   const x=2-(u<span?u:2*span-u),z=12.57+boat%2*.77
+   for(const [h,w,d,color] of [[.025,1.12,.43,0xf5f1d9],[.151,.63,.35,boat%2?0xe46d43:0x318ea9],[.236,.68,.36,0xfff5dc]]){
+    tmp.position.set(x,h,z);tmp.rotation.set(0,0,0);tmp.scale.set(w,h===.025?.19:.11,d);tmp.updateMatrix()
+    traffic.setMatrixAt(n,tmp.matrix);traffic.setColorAt(n++,new T.Color(color))
+   }
+  }
+ }
  traffic.count=n;traffic.instanceMatrix.needsUpdate=true;if(traffic.instanceColor)traffic.instanceColor.needsUpdate=true
 }
 function resize(){renderer.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
@@ -593,24 +805,34 @@ let prev=0,clock=0,lastView=''
 function draw(now){
  requestAnimationFrame(draw);if(now-prev<30)return
  clock+=Math.min(100,now-prev)*speed;prev=now
- let version=building?building+room:[building,room,s.day,s.cash,s.tax,night,tool,mode,sel,selection.join(),s.stops.join()].join('|')
- let frameKey=[version,angle,pitch,radius,target.x,target.z,innerWidth,innerHeight].join('/')
- if(!speed&&lastView===frameKey)return;lastView=frameKey
+ if(liveMode&&autoLight)night=hour()<5.7||hour()>19.6
+ if(liveMode&&following){
+  const a=citizens.find(a=>a.key===selected)
+  if(a){const p=portrait(a);target.set(p.x,.19,p.z)}
+ }
+ scene.fog.density=radius>35?.004:.018
+ let version=building?building+room:[building,room,liveMode,district,s.day,s.cash,s.tax,night,tool,mode,sel,selection.join(),s.stops.join()].join('|')
+ let frameKey=[version,liveMode,selected,angle,pitch,radius,target.x,target.z,innerWidth,innerHeight].join('/')
+ if(!speed&&stamp&&lastView===frameKey)return;lastView=frameKey
  if(version!==stamp){
  stamp=version;scene.background.set(building?0x152130:night?0x11203e:0xbce4f7);scene.fog.color.copy(scene.background)
+ light.target.position.set(liveMode?target.x:14,0,liveMode?target.z:14)
+ light.position.copy(light.target.position).add(new V(-21,29,10))
  light.intensity=night?.35:2.3;sky.intensity=night?.48:1.8;sea.material.color.set(night?0x123359:0x2a9fb4)
  rebuild()}
+ if(liveMode&&innerWidth<700)cam.setViewOffset(innerWidth,innerHeight,0,Math.floor(innerHeight*.17),innerWidth,innerHeight)
+ else if(cam.view?.enabled)cam.clearViewOffset()
  cam.position.copy(target).add(new V(Math.sin(angle)*Math.cos(pitch),Math.sin(pitch),Math.cos(angle)*Math.cos(pitch)).multiplyScalar(radius))
- cam.lookAt(target);if(!building)move(clock);renderer.render(scene,cam)
+ cam.lookAt(target);if(!building){move(clock);animatePeople()};renderer.render(scene,cam)
 }
 const points=new Map(),ray=new T.Raycaster()
 let moved=0,rotating=false
-function zoom(k){radius=T.MathUtils.clamp(radius*k,3,54)}
+function zoom(k){radius=T.MathUtils.clamp(radius*k,2,145)}
 function tilt(v){pitch=T.MathUtils.clamp(pitch+v,.23,1.52)}
 function pan(dx,dy){
  let scale=radius*.79/innerHeight
- target.x=T.MathUtils.clamp(target.x-scale*(dx*Math.cos(angle)+dy*Math.sin(angle)/Math.sin(pitch)),0,29)
- target.z=T.MathUtils.clamp(target.z-scale*(-dx*Math.sin(angle)+dy*Math.cos(angle)/Math.sin(pitch)),0,29)
+ target.x=T.MathUtils.clamp(target.x-scale*(dx*Math.cos(angle)+dy*Math.sin(angle)/Math.sin(pitch)),-57,29)
+ target.z=T.MathUtils.clamp(target.z-scale*(-dx*Math.sin(angle)+dy*Math.cos(angle)/Math.sin(pitch)),0,Math.max(29,14*Math.ceil((s.life?.land||0)/4)))
 }
 C.oncontextmenu=e=>e.preventDefault()
 C.onpointerdown=e=>{C.setPointerCapture(e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);moved=points.size>1?100:0}
@@ -630,20 +852,46 @@ C.onpointerup=e=>{
  points.delete(e.pointerId);if(moved>6||e.button===2)return
  ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam)
  let hit=ray.intersectObjects(city.children,false)[0]
+ const person=!building&&ray.intersectObject(peopleMesh,false)[0]
+ if(person&&(!hit||person.distance<hit.distance)){
+  const a=peopleMesh.userData.people[person.instanceId]
+  selected=a.key;openLife(a.zone);following=true;radius=5;pitch=.51;paintLife();return
+ }
  const screen=ray.intersectObjects(screens.children,false)[0]
  if(screen&&(!hit||screen.distance<=hit.distance+.03))return window.dispatchEvent(new CustomEvent('open-desk',{detail:screen.object.userData.agent}))
- if(hit){let idx=hit.object.userData.lots[hit.instanceId];if(idx>=1000)enter(building,idx-1000);else if(!building)inspect(idx)}
+ if(hit){let idx=hit.object.userData.lots[hit.instanceId];if(!building&&idx<=-2)return openLife(-idx-2);if(liveMode)return;if(idx>=1000)enter(building,idx-1000);else if(!building&&idx>=0)inspect(idx)}
 }
 C.onwheel=e=>zoom(Math.exp(e.deltaY*.001))
 $('orbit').onclick=()=>{rotating=!rotating;$('orbit').classList.toggle('active',rotating);message(rotating?'Glisse horizontalement pour tourner, verticalement pour incliner.':'Déplacement de la carte activé.')}
-$('plus').onclick=()=>zoom(.78);$('minus').onclick=()=>zoom(1.28);$('home').onclick=reset
+$('plus').onclick=()=>zoom(.78);$('minus').onclick=()=>zoom(1.28);$('home').onclick=()=>liveMode?closeLife():reset()
 $('plan').onclick=()=>{pitch=pitch>1.4?.6:1.51}
 $('sun').onclick=()=>{night=!night;$('sun').textContent=night?'☾':'☀'}
 $('layer').onclick=()=>{mode=(mode+1)%5;message(['Vue urbaine','Trafic · vert fluide, orange chargé, rouge saturé','Pollution industrielle · rouge intense = exposition élevée','Services accessibles en 12 tronçons · rouge aucun, vert quatre','Zonage · vert habitat, bleu commerce, or industrie'][mode])}
+import {mountUrban,urbanDay} from './urban.js'
 async function start(){
  try{let row=await (await fetch(endpoint)).json();if(row){s=JSON.parse(row.body);rev=row.rev}else if(fresh)message('Commence par une route. Place une centrale et un château d’eau à proximité, puis zone des logements et des emplois.');ready=true}catch{err='Lecture seule';message('Sauvegarde inaccessible. Recharge la page.')}
- s.auto??=!fresh;s.climate??="Ciel clair";s.season??="Printemps";toolbar();economy();requestAnimationFrame(draw);if(location.hash==="#italie")enter("Centre Data")
- setInterval(()=>{if(ready&&!document.hidden){let rate=building?previous[5]:speed;for(let j=0;j<rate;j++)simulate();if(rate)save()}},12000)
- addEventListener('pagehide',save)
+ s.auto??=!fresh;s.climate??="Ciel clair";s.season??="Printemps";toolbar();economy();
+ mountUrban({read:()=>({s,stats,pressure,flow,coverage,utility,mode,speed,sel,hidden:!!building||liveMode}),
+ change:()=>{dirty=true;stamp='';economy();save()},layer:i=>{mode=i;stamp=''},pick:i=>$('tools').children[i]?.click(),rate:i=>{speed=i;economy()},focus:i=>{target.set(i%30,.3,i/30|0);radius=9;inspect(i)},host:$('gate')})
+ if(location.hash==='#quartiers'&&$('quarters').getAttribute('aria-expanded')==='false')$('quarters').click();const loadedLife=initLife();requestAnimationFrame(draw);if(location.hash==="#italie")enter("Centre Data")
+ await loadedLife
+ let last=performance.now(),checkpoint=last
+ setInterval(()=>{
+  const now=performance.now(),delta=Math.min(1500,now-last);last=now
+  if(!ready||!citizens.length&&s.life.count)return
+  const rate=building?previous[5]:speed
+  if(rate){
+   elapsed+=delta*rate
+   if(elapsed>=60000){
+    elapsed-=60000
+    advanceTown()
+    if(liveMode)paintLife()
+   }
+   s.life.time=elapsed;dirty=true
+   if(now-checkpoint>10000){dirty=true;checkpoint=now;save()}
+  }
+  refreshLife()
+ },180)
+ addEventListener('pagehide',()=>{dirty=true;save()})
 }
 start()

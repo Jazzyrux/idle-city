@@ -77,6 +77,18 @@ export function quays({city,people,box,add,tree,tower,round,ball,roof,glow,night
   // Garden, pond, waterfront stage and benches
   R(-3.85,.015,3.4,2.13,.025,1.62,0xf6e2a2)
   R(-3.85,.04,3.4,1.92,.02,1.4,0x37b8c1)
+  // Tiered fountain and beds grow with occupied lots, not elapsed time.
+  R(-3.85,.06,3.4,.38,.1,.38,0xe6daba)
+  R(-3.85,.16,3.4,.12,.15,.12,0x86b8b7)
+  R(-3.85,.31,3.4,.25,.045,.25,0xffebc5)
+  for(let band=0;band<Math.ceil(count/6);band++){
+   const x=1.98+.73*band
+   B(x,.02,4.16,.63,.07,.39,0x66895a)
+   for(let j=0;j<6;j++){
+    const h=.11+rand(73+i*17+band*6+j)*.16
+    add(ball,X+x+(j%3-1)*.18,h,Z+4.16+(j<3?-.08:.08),.17,.15,.17,[0xff7d69,0xffda66,0xfff6cf,0xc498dd][band])
+   }
+  }
   for(let k=0;k<9;k++)T(-3.85+rand(k)*2.42,2.04+rand(k+2)*.65,k+i)
   for(let k=0;k<5;k++){B(-.84+k*.55,.04,2.28,.38,.13,.14,0x925b40);T(2.42,1.03+k*.68,k*18)}
   R(.3,.02,3.58,2.53,.11,1.61,0xc08a5e)

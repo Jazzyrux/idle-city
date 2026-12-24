@@ -53,7 +53,7 @@ async function supervision(env){
  MAX(started) latest, ROUND(AVG(CASE WHEN state='ok' THEN finished-started END)) latency
  FROM agent_runs WHERE mission=? AND started>=? GROUP BY agent,lane ORDER BY agent,lane`,now,now,jobId,now-86400000).all()).results
  const slots=metrics.reduce((n,m)=>n+(m.lane==='turn'?0:m.active),0)
- return staffJson({engine:env.GATEWAY?'OpenClaw':env.DESK_GATEWAY?'Bureaux standard · Postes OpenClaw':'Standard',chat:!!env.DESK_CHAT,browser:!!env.DESK_WEB,
+ return staffJson({relayOnline:env.DESK_GATEWAY===true&&!!env.DESK_CHAT,engine:env.GATEWAY?'OpenClaw':env.DESK_GATEWAY?'Bureaux standard · Postes OpenClaw':'Standard',chat:!!env.DESK_CHAT,browser:!!env.DESK_WEB,
   lock:current?.until_ms>now?(current.owner?'active':'sleep'):'free',until:current?.until_ms||0,
   slots,limit:4,metrics,people:people.map(({i,name,office,rights})=>({i,name,office,rights}))})
 }

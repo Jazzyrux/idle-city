@@ -102,7 +102,9 @@ export function position(a,hour,day,c){
  const lane=(u%4-1.5)*.16,row=(u%6-2.5)*.32
  const dest=[[ -3.4+Math.floor(u/6)*2.2,-3.65+lane],[3.65+lane,-1.9+row],[-2.7+row,1.3+lane],[1.8+row,-.4+lane],[-2.5+row,-1.6+lane],[.3+row,3.45+lane],[3.6+lane,2+row],[-4.5+lane,2.8+row],[.2+row,-1.3+lane]]
  const from=plan[Math.max(0,j-1)][1],to=plan[j][1],A=dest[from],B=dest[to]
- const route=[A,[A[0],lane],[B[0],lane],B]
+ // Parallel footpaths keep residents off the driving lanes except at crossings.
+ const sidewalk=(A[1]<0?-1:1)*(.397+lane*.21)
+ const route=[A,[A[0],sidewalk],[B[0],sidewalk],B]
  const lengths=route.slice(1).map(([a,b],k)=>Math.hypot(a-route[k][0],b-route[k][1]))
  const total=lengths.reduce((a,b)=>a+b,0)
  let progress=Math.min(1,(h-plan[j][0])/1.32),d=progress*total
@@ -147,4 +149,21 @@ export function manufacture(s,list,stats){
  c.machines.push({key:maker.key,author:maker.i,day:s.day})
  s.cash-=220
  return maker
+}
+
+// Each row shares a bridge-connected road. The two semicircles ensure a
+// continuous heading on both return lanes. Units are metres in scene space.
+export function shuttle(row,columns,index,total,time){
+ const z=origin(4*row)[1],left=origin(4*row+columns-1)[0]-5.18
+ const right=origin(4*row)[0]+5.18,span=right-left,r=.145,arc=Math.PI*r
+ const length=2*(span+arc)
+ const p=(time*.0014+length*index/total+row*3.8)%length
+ if(p<span)return [left+p,z-r,0]
+ if(p<span+arc){
+  const a=(p-span)/r
+  return [right+r*Math.sin(a),z-r*Math.cos(a),-a]
+ }
+ if(p<2*span+arc)return [right-(p-span-arc),z+r,-Math.PI]
+ const a=(p-2*span-arc)/r
+ return [left-r*Math.sin(a),z+r*Math.cos(a),-Math.PI-a]
 }
