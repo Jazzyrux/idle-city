@@ -1,3 +1,4 @@
+import {mount} from './observatory.js'
 const panel=document.createElement('dialog')
 panel.id='star'
 document.body.append(panel)
@@ -5,13 +6,14 @@ const escape=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').rep
 const link=(url,t)=>/^https:\/\//.test(url)?'<a target="_blank" rel="noreferrer" href="'+escape(url)+'">'+escape(t)+' ↗</a>':''
 const repo='https://github.com/Jazzyrux/sextant/'
 const root='https://github.com/Jazzyrux/idle-city/tree/main/connectors'
-let tab=0,groups
+let tab=0,groups,sources
 async function openDesk(){
  tab=0;if(!panel.open)panel.showModal()
  panel.innerHTML='<button id="back">Retour</button> Chargement des registres…'
  panel.querySelector('button').onclick=()=>panel.close()
  try{
  const [catalog,enterprise,offices,platform,map,intel,missions,regions]=await Promise.all(['starnet-catalog','connecteurs','star-offices','star-platform-summary','star-map','star-intel-summary','italie','it-regions'].map(async n=>(await fetch('/data/'+n+'.json')).json()))
+ sources=catalog.keyless
  groups=[
  ['Italie',missions.map((x,i)=>({label:['Territoires','Adresses','Entreprises','Mobilité','Environnement','Catalogues'][i],description:x.note,docs:repo+'commit/'+x.sha,detail:x.sha.slice(0,10)}))],
  ['Régions',regions.map(r=>({label:r.name,detail:'ISTAT '+r.it_regione+' · '+r.catalogue_entries+' jeux des éditeurs identifiés',description:Object.entries(r.observed_layers).map(([k,n])=>k.replace('.geojson','')+' · '+n).join(' / ')||'Aucun objet rattaché dans cet extrait',docs:repo+'blob/691175bd49b0e9d45ee3920b0f69bcbc8655bbed/public/data/it/regional-summary.json'}))],
@@ -22,13 +24,14 @@ async function openDesk(){
  ['Registres',catalog.registers.map(x=>({...x,label:x.name+' · '+x.register,description:x.note,docs:x.url,detail:x.access+' · '+x.licence}))],
  ['Plateforme',platform.connectors.map(x=>({label:x.id,detail:x.status+' · état archivé',description:x.health?JSON.stringify(x.health):'Aucune mesure de santé'}))],
  ['Géographie',map.points.map(x=>({label:x.name,description:x.description,detail:[x.category,x.lat,x.lon,x.positionEstimated?'estimé':'déclaré',x.positionBasis].join(' · ')}))],
- ['Exploitation',[{label:'Serveur Node',detail:'Non relié à ce site',docs:repo+'blob/main/services/starnet/server.mjs',description:'Aucun signal de vie reçu. Les agents de mission sont distincts de ce service.'},{label:'Registre Intel',detail:intel.book.realRows+' lignes réelles dans le relevé fourni',docs:repo+'tree/main/public/data/starnet'},{label:'Implémentations',detail:'76 fichiers · 91 tests locaux réussis',docs:root},{label:'Intégration Italie',detail:'12 couches · 993 879 objets rattachés · 151 hors limites · hors production',docs:repo+'commit/691175bd49b0e9d45ee3920b0f69bcbc8655bbed'}]]
+ ['Archives',[{label:'Registre Intel',detail:intel.book.realRows+' lignes dans le relevé historique',docs:repo+'tree/main/public/data/starnet'}]]
  ]
  render()
  }catch(e){panel.append(' Chargement incomplet. Réouvre la console.')}
 }
 function render(){
- panel.innerHTML='<button id="back">Fermer ×</button><small>ATLAS　/　EXPLOITATION</small><h2>STARNET</h2><div id="italy-live">Lecture GitHub…</div><p>Bureaux STARNET · Mairie · mandat Italie. Les régions historiques sont distinguées des mesures du serveur. Sondes publiques à la demande.</p><nav>'+groups.map(([k,v],i)=>'<button class="'+(tab===i?'active':'')+'">'+k+' '+v.length+'</button>').join('')+'</nav><input type="search" placeholder="Chercher une source, un pays, un module…" aria-label="Recherche"><section></section>'
+ panel.innerHTML='<button id="back">Fermer ×</button><small>ATLAS　/　EXPLOITATION</small><h2>Observatoire</h2><div id="observations"></div><div id="italy-live">Lecture de la ville…</div><p>Bureaux de la ville · Mairie · mandat Italie. Les régions historiques sont distinguées des mesures du serveur. Sondes publiques à la demande.</p><nav>'+groups.map(([k,v],i)=>'<button class="'+(tab===i?'active':'')+'">'+k+' '+v.length+'</button>').join('')+'</nav><input type="search" placeholder="Chercher une source, un pays, un module…" aria-label="Recherche"><section></section>'
+ mount(panel.querySelector('#observations'),sources)
  panel.querySelector('#back').onclick=()=>panel.close()
  panel.querySelectorAll('nav button').forEach((b,i)=>b.onclick=()=>{tab=i;render()})
  const input=panel.querySelector('input'),list=panel.querySelector('section')

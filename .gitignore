@@ -11,3 +11,5 @@ dist/
 .idle-openclaw/
 .idle-openclaw-bridge/
 .idle-openclaw-local/
+
+.idle-private/

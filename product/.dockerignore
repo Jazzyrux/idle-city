@@ -1,0 +1,5 @@
+node_modules
+.idle-private
+.env*
+*.sqlite*
+*.log

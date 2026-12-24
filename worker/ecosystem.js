@@ -25,10 +25,12 @@ function roster(old,cycle){
  })
 }
 function contractOK(t){
+ if((zeroPharmacyIntent(t?.name)||t?.measure==='zero')&&!zeroPharmacySpec(t))return false
  return !!t?.contract&&['activity','group','measure','threshold'].every(k=>t[k]===t.contract[k])
 }
 function staffView(s){
  if(!s?.eco)return s
+ normalizePharmacies(s.eco)
  for(const t of s.eco.tools)if(!contractOK(t)){
   t.suspended=true
   for(const a of s.agents)a.rights=a.rights?.filter(k=>k!==t.id)
@@ -37,6 +39,7 @@ function staffView(s){
  return s
 }
 function freshEco(old){
+ normalizePharmacies(old)
  return {grants:old?.grants||{},people:old?.people||[],tools:old?.tools||[],log:old?.log||[],outputs:old?.outputs||[],pending:old?.pending||null,library:builtins}
 }
 function label(v){
@@ -49,10 +52,12 @@ function recipeOf(x){
  const group=String(x.group)
  const measure=String(x.measure)
  const threshold=Number(x.threshold??1)
- if(!name||!['0','1','all'].includes(activity)||!['town','activity'].includes(group)||!['groups','max','min','mean','sum'].includes(measure)||!Number.isInteger(threshold)||threshold<1||threshold>50)throw Error('Recette invalide')
+ if((zeroPharmacyIntent(name)||measure==='zero')&&!zeroPharmacySpec({measure,group,activity,threshold}))throw Error('Mesure sans pharmacie incompatible')
+ if(!name||!['0','1','all'].includes(activity)||!['town','activity'].includes(group)||!['groups','max','min','mean','sum','zero'].includes(measure)||!Number.isInteger(threshold)||threshold<1||threshold>50)throw Error('Recette invalide')
  return {name,activity,group,measure,threshold}
 }
 function compute(t,rows){
+ if(zeroPharmacySpec(t))return countUnserved(rows)
  const counts=new Map()
  for(const [k,,c] of rows){
   if(t.activity!=='all'&&String(k)!==t.activity)continue
@@ -71,8 +76,9 @@ async function useRecipe(t,region,a,tester,ctx){
  const rows=raw.filter(([k,r,c])=>r===region&&[0,1].includes(k)&&/^\d{6}$/.test(c))
  const out=await call(a,t.id,{region,recipe:t},()=>compute(t,rows))
  const op={groups:'COUNT',max:'MAX',min:'MIN',mean:'AVG',sum:'SUM'}[t.measure]
- if(!op)fail('Opérateur interdit')
- const ref=await call(tester,'Contre-calcul SQL',{id:t.id,region},async()=>sql(db,
+ if(!op&&!zeroPharmacySpec(t))fail('Opérateur interdit')
+ const ref=await call(tester,'Contre-calcul SQL',{id:t.id,region},async()=>zeroPharmacySpec(t)?sql(db,
+  "SELECT COUNT(*) AS groups,COUNT(*) FILTER(WHERE n=0) AS value FROM (SELECT SUM(json_extract(value,'$[0]')=0) n FROM json_each(?) GROUP BY json_extract(value,'$[2]'))",JSON.stringify(rows)).first():sql(db,
   "SELECT COUNT(*) AS groups,"+op+"(n) AS value FROM (SELECT COUNT(*) n FROM json_each(?) WHERE ?='all' OR CAST(json_extract(value,'$[0]') AS TEXT)=? GROUP BY json_extract(value,?) HAVING COUNT(*)>=?)",
   JSON.stringify(rows),t.activity,t.activity,t.group==='town'?'$[2]':'$[0]',t.threshold).first())
  if(!ref||ref.groups!==out.groups||ref.value!==out.value)fail('Écart au contre-calcul')
@@ -102,7 +108,7 @@ async function develop(ctx){
   eco.inventory=await call(hr,'Registre · compétences et disponibilité',{},()=>({cycle,agents:catalog,tools:[...Object.keys(builtins),...eco.tools.map(t=>t.id)],skills:[...new Set(catalog.flatMap(x=>x.skills))]}),x=>({agents:x.agents.length,skills:x.skills.length,tools:x.tools.length}))
   await live()
   const prompt='Responsable des effectifs. Mandat statistique italien existant : exploiter des lignes publiques de pharmacies et parapharmacies par commune et région. Compétences présentes '+JSON.stringify(catalog.map(a=>a.skills[0]))+'. Les outils standards ne font que les totaux et les communes distinctes. Recettes disponibles '+JSON.stringify(library)+'. Nomme une compétence manquante en indiquant dans skill UNE mesure exacte et le regroupement, par exemple maximum de pharmacies par commune ou moyenne de lignes par commune. Données strictement disponibles : type d’activité, code région, code commune. Aucune population, surface, distance ou coordonnée. Ne demande ni densités, ni ratios, ni données absentes. Seules mesures réalisables : nombre de groupes, maximum, minimum, somme, moyenne des nombres de lignes par commune ou activité, avec seuil facultatif. Évalue séparément l’existence d’un spécialiste qualifié pour porter la mesure et l’existence de sa recette. Si les deux manquent, choisis both. Décide de réutiliser les moyens existants (reuse), créer un outil (build), recruter pour une recette existante (recruit), ou combler les deux lacunes (both). Ne duplique rien. Si le besoin est couvert, choisis reuse. Réponds {"action":"both|build|recruit|reuse","skill":"spécialité courte","tool":"identifiant existant si nécessaire","note":"diagnostic"}.'
-  const specification=' Si action est différente de reuse, spécifie aussi dans le JSON quatre champs à la racine : activity (chaîne "0" pharmacies seules, "1" parapharmacies seules, "all" ensemble), group (town ou activity), measure (groups, max, min, mean, sum), threshold (1 par défaut, ne relève le seuil que si le besoin le précise).'
+  const specification=' Si action est différente de reuse, spécifie aussi dans le JSON quatre champs à la racine : activity (chaîne "0" pharmacies seules, "1" parapharmacies seules, "all" ensemble), group (town ou activity), measure (groups, max, min, mean, sum, zero pour les communes observées sans pharmacie avec activity 0, group town et threshold 1), threshold (1 par défaut, ne relève le seuil que si le besoin le précise).'
   const correction=repair?'Responsable des effectifs. Rétablis le contrat de la mission suivante : '+(specialist?.mission||repair.name)+'. Donne exactement action build, skill reprenant la mission, note et les paramètres. Ne change pas la population demandée.':''
   const original=specialist?.mission||''
   const target=/\bpharmacies?\b/i.test(original)&&!/parapharmacie/i.test(original)?'0':/parapharmacie/i.test(original)&&!/\bpharmacies?\b/i.test(original)?'1':null
@@ -116,6 +122,7 @@ async function develop(ctx){
    if(repair&&target&&(activity!==target||threshold!==1||/moyenne/i.test(original)&&measure!=='mean'||/commune/i.test(original)&&group!=='town')){
     request=null;fail('Population ou mesure incompatible avec la mission originale')
    }
+   if(zeroPharmacyIntent(request.skill)&&measure!=='zero'){request=null;fail('Mesure sans pharmacie incorrecte')}
    request.contract={activity,group,threshold,measure}
   }
   finish(hr,request.note,{action:x.action,skill:request.skill,effectif:agents.length,outils:eco.inventory.tools.length})
@@ -158,7 +165,7 @@ async function develop(ctx){
   const proof=await useRecipe(tool,choice.region,operator,tester,ctx)
   phase='Revue indépendante'
   const reviewAgent={profileId:reviewer.i,calls:reviewer.calls,name:reviewer.name}
-  const review=await ask(reviewAgent,'Contrôle indépendant d’une extension statistique italienne. Compétence visée : '+request.skill+'. Recette '+JSON.stringify(recipeOf(tool))+'. Résultat réel '+JSON.stringify({region:proof.region,groups:proof.groups,value:proof.value,rows:proof.rows})+'. La recette sélectionne les lignes (all toutes, 0 pharmacie, 1 parapharmacie), groupe par town (commune) ou activity puis conserve les groupes avec au moins threshold lignes. groups compte ces groupes. max, min, mean et sum mesurent leurs nombres de lignes. Deux calculs indépendants identiques (JavaScript et SQL). Aucun accès en écriture accordé au spécialiste. Autorise si la mesure est cohérente avec la recette, sinon renvoie en correction. Choisis exactement approve ou retry dans action. JSON avec action et note.')
+  const review=await ask(reviewAgent,'Contrôle indépendant d’une extension statistique italienne. Compétence visée : '+request.skill+'. Recette '+JSON.stringify(recipeOf(tool))+'. Résultat réel '+JSON.stringify({region:proof.region,groups:proof.groups,value:proof.value,rows:proof.rows})+'. La recette sélectionne les lignes (all toutes, 0 pharmacie, 1 parapharmacie), groupe par town (commune) ou activity puis conserve les groupes avec au moins threshold lignes. Exception zero : compter les communes observées sans ligne de type 0 en incluant au départ les deux activités. groups compte ces groupes. max, min, mean et sum mesurent leurs nombres de lignes. Deux calculs indépendants identiques (JavaScript et SQL). Aucun accès en écriture accordé au spécialiste. Autorise si la mesure est cohérente avec la recette, sinon renvoie en correction. Choisis exactement approve ou retry dans action. JSON avec action et note.')
 
   reviewer.tokens=(reviewer.tokens||0)+(reviewAgent.tokens||0)
   eco.review={cycle,model:reviewAgent.engine,decision:review.action,note:reviewAgent.decision}

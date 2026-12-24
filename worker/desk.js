@@ -19,7 +19,8 @@ async function desk(req,env,url){
  const docs=async()=> (await sql(db,"SELECT id,title,publisher,licence FROM staff_documents WHERE id IN (SELECT value FROM json_each(?)) LIMIT 40",JSON.stringify(current.proof?.ids||[])).all()).results
  const tools=modules.map(m=>({id:m.id,name:m.program.name,version:m.version}))
  const canBrowse=web&&current.rights?.some(r=>['catalog','notices'].includes(r))
- const available=[...tools.map(m=>m.id),...(current.proof?.ids?['documents']:[]),...(canBrowse?['browser']:[])]
+ const canRead=current.rights?.some(r=>['catalog','notices'].includes(r))
+ const available=[...(canRead?['observatoire','entreprises']:[]),...(current.rights?.includes('health')?['atlas_pharmacies']:[]),...tools.map(m=>m.id),...(current.proof?.ids?['documents']:[]),...(canBrowse?['browser']:[])]
  if(req.method==='GET')return staffJson({
   tools,documents:await docs(),available,people:people.map(({name,i})=>({name,i})),messages:await thread(),current,
   active:!!row,cycle:row?.cycle??state.cycle,updated:row?.updated??state.at,
@@ -71,6 +72,9 @@ async function desk(req,env,url){
     if(!available.includes(first.tool))throw Error()
     let result
     if(first.tool==='documents')result=await docs()
+    else if(first.tool==='observatoire')result=await starDesk(db)
+    else if(first.tool==='entreprises')result=(await cityDirectory(db,String(first.search||'').slice(0,100))).slice(0,8)
+    else if(first.tool==='atlas_pharmacies')result=atlasPharmacies({region:first.region,commune:first.commune})
     else if(first.tool==='browser'){
      const frame=await web.act(i,{op:'open',url:first.url})
      result={url:frame.url,title:frame.title,excerpt:frame.excerpt}

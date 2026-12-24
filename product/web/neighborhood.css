@@ -1,0 +1,16 @@
+#living{color:#062e32;background:#94f5d6;font-weight:750}
+#neighborhood{display:none}
+body.living #neighborhood{display:block;position:fixed;z-index:4;left:18px;top:18px;width:272px;background:#102b36f5;border:1px solid #547080;border-radius:19px;color:#f4f4e9;padding:16px;max-height:calc(100dvh - 36px);overflow:auto;box-shadow:0 9px 30px #10313a44;font:14px/1.45 system-ui}
+#neighborhood .row{display:flex;gap:6px;align-items:center;justify-content:space-between;margin:6px 0}
+#neighborhood b,#neighborhood strong{color:#92f4ce;letter-spacing:.06em}
+#neighborhood strong{font-size:18px}
+#neighborhood button,#neighborhood select{background:#224755;border:1px solid #426370;color:white;border-radius:8px;cursor:pointer;padding:7px 10px;min-height:32px;font-size:13px}
+#neighborhood select{width:100%;font-weight:650;font-size:15px;margin:6px 0}
+#neighborhood button:hover{background:#367565}
+#neighborhood button:disabled{opacity:.48;cursor:default}
+#neighborhood .muted,#neighborhood p{color:#b8ced6;font-size:12px;margin:4px 0}
+#neighborhood details{border-top:1px solid #3f626d;margin-top:10px;padding-top:10px}
+#neighborhood summary{cursor:pointer;color:#ffda99}
+#neighborhood [data-plan]{width:100%;margin-top:4px}
+body.living :is(#gate,#bar,#demand,footer,#note,#slot,#layer,#sun){display:none}
+@media(max-width:700px){body.living #neighborhood{top:auto;left:8px;bottom:8px;width:calc(100% - 16px);max-height:38dvh;padding:10px 14px}body.living aside{top:27%}}

@@ -23,6 +23,12 @@ async function productionFeed(db,url){
  const state=JSON.parse((await sql(db,'SELECT snapshot FROM staff_state WHERE mission=?',jobId).first())?.snapshot||'{}')
  const history=(await sql(db,`SELECT cycle,json_extract(receipt,'$.at') at,json_extract(receipt,'$.audit') audit FROM staff_journal WHERE mission=? ORDER BY cycle DESC LIMIT 60`,jobId).all()).results.map(r=>({...r,audit:JSON.parse(r.audit||'[]')}))
  const runs=(await sql(db,'SELECT cycle,module_id,version_hash,json_array_length(payload) n,proof FROM staff_module_runs WHERE mission=? ORDER BY cycle DESC LIMIT 60',jobId).all()).results.map(r=>({...r,proof:JSON.parse(r.proof)}))
- const {cycle,at,total,totalHealth,health,errors}=state
- return staffJson({cycle,at,total,totalHealth,health,errors,history,runs,outputs:state.eco?.outputs||[],modules:(state.extensions?.active||[]).map(m=>({id:m.id,name:m.program.name,hash:m.hash,author:state.agents?.[m.by]?.name}))})
+ const {cycle=0,at,total,totalHealth,health,errors}=state
+ const coverage=pharmacyCoverage(JSON.parse(files['/data/it-health.json']))
+ const outputs=(state.eco?.outputs||[]).map(x=>{
+  const region=coverage.regions[x.region]
+  if(x.id!=='tool-389'||!region||x.measure==='zero')return x
+  return {...x,...region,previousValue:x.value,correction:'Recalcul sur les communes présentes dans le registre. La preuve historique reste inchangée.'}
+ })
+ return staffJson({cycle,at,total,totalHealth,health,errors,history,runs,outputs,coverage,modules:(state.extensions?.active||[]).map(m=>({id:m.id,name:m.program.name,hash:m.hash,author:state.agents?.[m.by]?.name}))})
 }
