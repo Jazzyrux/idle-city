@@ -1,16 +1,25 @@
 // A public statistics exercise. Never send the worker prompt or any application state.
 const endpoint='https://api.free.ai/v1/chat/completions'
 const freeModels=['auto-reasoning','auto','auto-fast','qwen7b','mistral']
+// Second fournisseur de repli, utilisé seulement si sa clé est dans l'environnement.
+const fallbackProviders=[
+ {key:'VAAYA_API_KEY',url:'https://vaaya.ai/api/llm/v1/chat/completions',models:['vaaya/free','deepseek/deepseek-v4.1-flash:free','openai/gpt-oss-120b:free','openai/gpt-oss-20b:free']},
+ {key:'OPENROUTER_API_KEY',url:'https://openrouter.ai/api/v1/chat/completions',models:['openrouter/free']}
+]
 const publicTask='Statistiques publiques italiennes du 16 décembre 2026 (Ministero della Salute). Activité 0 pharmacies, 1 parapharmacies, "all" ensemble. Une ligne ne garantit pas un établissement unique. Mesures possibles: rows (lignes), towns (communes distinctes présentes dans les lignes, jamais les communes absentes), max (maximum de lignes dans une commune).'
 async function askPublic(query){
  let lastError='Modèle indisponible'
- for(const model of freeModels){
-  const r=await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
-  headers:{'Content-Type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content:publicTask+' '+query+' Réponds seulement en JSON valide en français.'}]})})
+ const env=typeof process==='undefined'?{}:process.env
+ const providers=[{url:endpoint,models:freeModels},...fallbackProviders.filter(p=>typeof env[p.key]==='string'&&env[p.key].trim()).map(p=>({url:p.url,key:env[p.key].trim(),models:p.models}))]
+ for(const provider of providers)for(const model of provider.models){
+  const headers={'Content-Type':'application/json'}
+  if(provider.key)headers.Authorization='Bearer '+provider.key
+  const r=await fetch(provider.url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
+  headers,body:JSON.stringify({model,messages:[{role:'user',content:publicTask+' '+query+' Réponds seulement en JSON valide en français.'}]})})
   if(!r.ok){lastError='HTTP '+r.status;continue}
   const response=await r.json()
   try{
-   const answer=JSON.parse(response.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))
+   const answer=JSON.parse(response.choices[0].message.content.trim().replace(/^```(?:json)?\\s*|\\s*```$/gi,''))
    return {answer,model:response.model}
   }catch{lastError='Réponse JSON illisible'}
  }

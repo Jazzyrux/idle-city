@@ -12,6 +12,16 @@ async function inspectStaff(db,url){
 }
 // Only generic capabilities and public Italian statistics enter the external prompt.
 const freeModels=['auto-reasoning','auto','auto-fast','qwen7b','mistral']
+// Second fournisseur de repli, utilisé seulement si sa clé est présente dans les secrets du site.
+const fallbackProviders=[
+ {key:'VAAYA_API_KEY',url:'https://vaaya.ai/api/llm/v1/chat/completions',models:['vaaya/free','deepseek/deepseek-v4.1-flash:free','openai/gpt-oss-120b:free','openai/gpt-oss-20b:free']},
+ {key:'OPENROUTER_API_KEY',url:'https://openrouter.ai/api/v1/chat/completions',models:['openrouter/free']}
+]
+function modelAttempts(env,first){
+ const providers=[{url:'https://api.free.ai/v1/chat/completions',models:[first,...freeModels.filter(m=>m!==first)],json:true}]
+ for(const p of fallbackProviders){const key=typeof env?.[p.key]==='string'?env[p.key].trim():'';if(key)providers.push({url:p.url,key,models:p.models})}
+ return providers.flatMap(provider=>provider.models.map(model=>({provider,model})))
+}
 async function decide(a,prompt,call,fail){
  const request={model:call.gateway?'auto':'auto-reasoning',max_tokens:1000,response_format:{type:'json_object'},messages:[{role:'user',content:prompt+' Réponds uniquement en JSON valide, avec note en français (justification publique concise, 200 caractères maximum).'}]}
  return call(a,'LLM · chat/completions',{model:request.model,question:prompt},async()=>{
@@ -21,11 +31,15 @@ async function decide(a,prompt,call,fail){
    if(!r.ok)fail('Modèle HTTP '+r.status)
    result=await r.json()
   }else{
-   for(const model of [request.model,...freeModels.filter(m=>m!==request.model)]){
-    const r=await fetch('https://api.free.ai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),headers:{'Content-Type':'application/json'},body:JSON.stringify({...request,model})})
+   for(const {provider,model} of modelAttempts(call.env,request.model)){
+    const headers={'Content-Type':'application/json'}
+    if(provider.key)headers.Authorization='Bearer '+provider.key
+    const body={model,max_tokens:1000,messages:request.messages}
+    if(provider.json)body.response_format={type:'json_object'}
+    const r=await fetch(provider.url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),headers,body:JSON.stringify(body)})
     if(!r.ok){lastError='Modèle HTTP '+r.status;continue}
     let candidate,parsed
-    try{candidate=await r.json();parsed=JSON.parse(candidate.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))}
+    try{candidate=await r.json();parsed=JSON.parse(candidate.choices[0].message.content.trim().replace(/^```(?:json)?\\s*|\\s*```$/gi,''))}
     catch{lastError='Décision JSON illisible';continue}
     if(!parsed||typeof parsed.note!=='string'||!parsed.note.trim()){lastError='Décision non motivée';continue}
     result=candidate;answer=parsed;a.engine=String(candidate.model||model).slice(0,100)
@@ -37,18 +51,18 @@ async function decide(a,prompt,call,fail){
   if(call.gateway){
    a.engine=String(result.model||request.model).slice(0,100)
    a.tokens=(a.tokens||0)+(Number(result.usage?.total_tokens)||0)
-   try{answer=JSON.parse(result.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))}catch{fail('Décision JSON illisible')}
+   try{answer=JSON.parse(result.choices[0].message.content.trim().replace(/^```(?:json)?\\s*|\\s*```$/gi,''))}catch{fail('Décision JSON illisible')}
    if(!answer||typeof answer.note!=='string'||!answer.note.trim())fail('Décision non motivée')
   }
   if(typeof answer.action==='string')answer.action=answer.action.trim().toLowerCase()
-  for(const k of ['limit','to'])if(typeof answer[k]==='string'&&/^\d{1,2}$/.test(answer[k]))answer[k]=Number(answer[k])
+  for(const k of ['limit','to'])if(typeof answer[k]==='string'&&/^\\d{1,2}$/.test(answer[k]))answer[k]=Number(answer[k])
   if(typeof answer.to==='string')answer.to=officeStaff.findIndex(x=>x.name.toLowerCase()===answer.to.trim().toLowerCase())
-  if(/^\d{1,2}$/.test(String(answer.region)))answer.region=String(answer.region).padStart(2,'0')
+  if(/^\\d{1,2}$/.test(String(answer.region)))answer.region=String(answer.region).padStart(2,'0')
   a.decision=answer.note.slice(0,360)
   return answer
  },x=>({model:a.engine,action:String(x.action||'').slice(0,40),note:a.decision,to:Number.isInteger(x.to)?x.to:null}))
 }
-async function runOffices(db,web,gateway){
+async function runOffices(db,web,gateway,env){
  const mail=await sql(db,'SELECT i.office,m.priority,m.objective FROM office_inbox i JOIN mayor_orders m ON m.id=i.order_id WHERE i.order_id=?',jobId).first()
  if(mail?.office!=='source')return {status:'aucun mandat'}
  const key=crypto.randomUUID(),now=Date.now()
@@ -97,6 +111,7 @@ async function runOffices(db,web,gateway){
   finally{c.ms=Date.now()-c.at;await record(a)}
  }
  call.gateway=gateway
+ call.env=env
  const fail=msg=>{throw Object.assign(Error(msg),{publicMessage:msg})}
  const count=async()=>Number((await db.prepare('SELECT COUNT(*) n FROM staff_documents').first()).n)
  const before=await call(u,'D1 · comptage initial',{},count)
@@ -125,7 +140,7 @@ async function runOffices(db,web,gateway){
   const docs=page.results.filter(d=>!d.private)
   const batch=docs.map(d=>{
    const license=String(d.license_id||'').slice(0,170)
-   const links=/^(cc-by-4\.0|cc-zero|iodl-2\.0|cc0-1\.0)$|\(CC BY 4\.0\)$/i.test(license)?(d.resources||[]).filter(r=>/^https:\/\/[^@?#]+$/i.test(r.url)).slice(0,8).map(r=>[r.url.slice(0,500),String(r.format||'').slice(0,32)]):[]
+   const links=/^(cc-by-4\\.0|cc-zero|iodl-2\\.0|cc0-1\\.0)$|\\(CC BY 4\\.0\\)$/i.test(license)?(d.resources||[]).filter(r=>/^https:\\/\\/[^@?#]+$/i.test(r.url)).slice(0,8).map(r=>[r.url.slice(0,500),String(r.format||'').slice(0,32)]):[]
    return [String(d.id||'').slice(0,150),String(d.organization?.name||'').slice(0,150),String(d.title||d.name||'').slice(0,300),license,JSON.stringify(links),s.at]
   })
   if(batch.some(x=>!x[0]||!x[2])||new Set(batch.map(x=>x[0])).size!==batch.length||(!batch.length&&page.results.length))fail('Notices absentes, incomplètes ou dupliquées')
@@ -148,11 +163,11 @@ async function runOffices(db,web,gateway){
   return batch.length+' notices relues · '+s.delta+' nouvelles · métadonnées uniquement'
  }
  async function geography(a,r){
-  const rows=await call(a,'Lecture it-health.json',{region:r},()=>raw.filter(x=>x[1]===r&&[0,1].includes(x[0])&&/^\d{6}$/.test(x[2])),x=>x.length)
+  const rows=await call(a,'Lecture it-health.json',{region:r},()=>raw.filter(x=>x[1]===r&&[0,1].includes(x[0])&&/^\\d{6}$/.test(x[2])),x=>x.length)
   const values=await call(a,'Agrégation ISTAT',{region:r},()=>[rows.filter(x=>!x[0]).length,rows.filter(x=>x[0]).length,new Set(rows.map(x=>x[2])).size])
   const check=await call(u,'Recalcul indépendant · Santé',{region:r},()=>{
    const tally=[0,0],towns=new Set()
-   for(const [k,code,c] of raw)if(code===r&&(k===0||k===1)&&/^\d{6}$/.test(c)){tally[k]++;towns.add(c)}
+   for(const [k,code,c] of raw)if(code===r&&(k===0||k===1)&&/^\\d{6}$/.test(c)){tally[k]++;towns.add(c)}
    return [...tally,towns.size]
   })
   if(!rows.length||JSON.stringify(check)!==JSON.stringify(values))fail('Écart géographique · recalcul requis')

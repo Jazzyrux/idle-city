@@ -139,3 +139,27 @@ assert.deepEqual(thread.messages.map(x=>x.kind),['Délégation','Pour contrôle'
 assert.equal(thread.active,false)
 assert.equal(thread.current.proof.region,'19')
 console.log('Fil et production du poste vérifiés')
+// Repli sur le second fournisseur quand Free.ai répond 429.
+const fallbackDB=openDB()
+const normal=global.fetch
+global.fetch=async(url,options)=>{
+ assert.equal(options.redirect,'error')
+ if(String(url).startsWith('https://www.dati.gov.it/'))return normal(url,options)
+ if(url==='https://api.free.ai/v1/chat/completions')return new Response(null,{status:429})
+ assert.equal(url,'https://vaaya.ai/api/llm/v1/chat/completions')
+ assert.equal(options.headers.Authorization,'Bearer test-key')
+ const p=JSON.parse(options.body).messages[0].content
+ const a=p.startsWith('Tu es développeur')?{action:'wait'}
+  :p.startsWith('Responsable des effectifs')?{action:'reuse'}
+  :p.startsWith('Contrôle indépendant d’une extension')?{action:'approve'}
+  :p.includes('Choisis librement une compétence')?{action:'delegate',to:3}
+  :p.includes('Spécialité :')?{action:'health',region:'06'}
+  :{action:'approve'}
+ return Response.json({model:'vaaya/free',choices:[{message:{content:JSON.stringify({...a,note:'motif'})}}]})
+}
+actions=[]
+const fallback=await (await worker.fetch(new Request('https://local/api/staff/pulse',{method:'POST',headers:{'x-city':'1'}}),{DB:fallbackDB,VAAYA_API_KEY:'test-key'})).json()
+global.fetch=normal
+assert.equal(fallback.agents[3].state,'ok')
+assert.equal(fallback.agents[3].engine,'vaaya/free')
+console.log('Repli fournisseur externe OK')
