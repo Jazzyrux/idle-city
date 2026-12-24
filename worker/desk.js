@@ -23,7 +23,7 @@ async function desk(req,env,url){
  if(req.method==='GET')return staffJson({
   tools,documents:await docs(),available,people:people.map(({name,i})=>({name,i})),messages:await thread(),current,
   active:!!row,cycle:row?.cycle??state.cycle,updated:row?.updated??state.at,
-  runtime:await runtimeView(db,i),gateway:!!env.GATEWAY,browser:canBrowse?web.view(i):null,chat:!!env.DESK_CHAT
+  runtime:await runtimeView(db,i),gateway:!!(env.GATEWAY||env.DESK_GATEWAY),browser:canBrowse?web.view(i):null,chat:!!env.DESK_CHAT
  })
  if(req.method!=='POST'||req.headers.get('x-city')!=='1'||(req.headers.has('origin')&&req.headers.get('origin')!==url.origin))return error(403,'Origine refusée')
  const input=await req.json().catch(()=>null)

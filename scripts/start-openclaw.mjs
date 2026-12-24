@@ -8,7 +8,7 @@ const root=resolve('.idle-openclaw')
 const bin=process.env.OPENCLAW_BIN||'openclaw'
 const port=18789
 const url='http://127.0.0.1:'+port
-const env={PATH:process.env.PATH,HOME:root,OPENCLAW_STATE_DIR:root,
+const env={OPENCLAW_NO_AUTO_UPDATE:'1',DO_NOT_TRACK:'1',PATH:process.env.PATH,HOME:root,OPENCLAW_STATE_DIR:root,
  OPENCLAW_GATEWAY_TOKEN:randomBytes(32).toString('hex'),
  ATLAS_INFERENCE_KEY:process.env.ATLAS_INFERENCE_KEY||'local',
  ATLAS_MODEL:process.env.ATLAS_MODEL,ATLAS_INFERENCE_URL:process.env.ATLAS_INFERENCE_URL}

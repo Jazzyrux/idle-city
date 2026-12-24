@@ -29,6 +29,8 @@ async function sync(db,cmd){
 }
 export default {async fetch(req,env){
  const url=new URL(req.url),p=url.pathname
+ if(p==='/api/staff/relay')return relay(req,env)
+ if(['/api/staff/runtime','/api/staff/desk'].includes(p))env=await withRelay(env,url)
  if(p==='/api/staff/runtime'&&req.method==='GET')return supervision(env)
  if(p==='/api/staff/desk')return desk(req,env,url)
  if(p==='/api/staff/modules'&&req.method==='GET')return readExtension(env.DB,url)

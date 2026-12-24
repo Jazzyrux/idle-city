@@ -35,3 +35,11 @@ La limite globale est de quatre appels par mission. Un appel possède un bail de
 - [Ordonnancement des appels](https://docs.openclaw.ai/queue)
 - [Limites de confiance](https://docs.openclaw.ai/gateway/security)
 - [Signaux d’observabilité](https://opentelemetry.io/docs/what-is-opentelemetry/)
+
+## Postes hébergés et modèle local
+
+La version 20 ajoute un relais HTTPS sortant pour le dialogue et Chromium. Les cycles autonomes conservent leur moteur configuré. Le Worker applique la migration 0008 et utilise le secret IDLE_RELAY_KEY. Le relais ne reçoit aucune connexion entrante publique. Les demandes expirent en 26 secondes et les postes signalent la déconnexion après 18 secondes sans contact. Les captures du poste sont partagées avec les utilisateurs autorisés de la ville.
+
+Le processus Node scripts/live-bridge.mjs utilise OpenClaw 2026.12.19 (OPENCLAW_BIN), Chromium (IDLE_CHROMIUM), playwright-core 1.62.1, node-llama-cpp 3.22.5 (IDLE_LLAMA_MODULE pour une installation externe) et un modèle local Qwen2.5-1.5B-Instruct Q4_K_M (IDLE_GGUF). La télémétrie de mise à jour est désactivée. Les téléchargements du navigateur passent par Node, en lecture seule sur les domaines autorisés. Seul le document principal est rendu, sans scripts, feuilles de style externes ni images distantes.
+
+Au démarrage, fournir sur l’entrée standard privée une ligne JSON avec les champs key (secret du relais) et access (accès de service Sites). Ne jamais enregistrer cette ligne dans le dépôt, un historique ou des journaux. Le processus s’arrête après huit échecs de connexion consécutifs. Le modèle et le navigateur nécessitent un hôte actif.

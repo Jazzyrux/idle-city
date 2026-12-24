@@ -44,9 +44,19 @@ export function sessionPool(env){
   if(!b.isConnected()){browser=null;throw Error()}
   const ctx=await b.newContext({viewport:{width:1080,height:660},acceptDownloads:false,serviceWorkers:'block',javaScriptEnabled:false})
   sessions.set(i,{ctx,at:Date.now()})
-  await ctx.route('**/*',r=>{
+  await ctx.route('**/*',async r=>{
    const q=r.request()
-   return q.method()==='GET'&&allowed(q.url())&&['document','stylesheet','image','font'].includes(q.resourceType())?r.continue():r.abort()
+   if(q.method()!=='GET'||!allowed(q.url())||!['document','stylesheet','image','font'].includes(q.resourceType()))return r.abort()
+   if(env.IDLE_FETCH!=='1')return r.continue()
+   if(q.resourceType()!=='document')return r.abort()
+   try{
+    const res=await fetch(q.url(),{redirect:'manual',signal:AbortSignal.timeout(7500)})
+    const location=res.headers.get('location')
+    if(location&&!allowed(new URL(location,q.url()).href))return r.abort()
+    const body=Buffer.from(await res.arrayBuffer())
+    if(body.length>5000000)return r.abort()
+    return r.fulfill({status:res.status,headers:location?{location}:{},contentType:res.headers.get('content-type')||'text/plain',body})
+   }catch{return r.abort()}
   })
   const page=await ctx.newPage()
   page.setDefaultTimeout(9000)

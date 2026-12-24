@@ -18,7 +18,9 @@ export async function renderDesk(dialog,id,valid){
  const side=q('section')
  side.hidden=false
  q('main').style.gridTemplateColumns=''
- if(article.dataset.desk!==String(id)||!q('#compose')){
+ const serviceKey=JSON.stringify([s.chat,s.gateway,b?.mode])
+ if(article.dataset.desk!==String(id)||article.dataset.services!==serviceKey||!q('#compose')){
+  article.dataset.services=serviceKey
   article.dataset.desk=id
   const top=side.scrollTop
   side.innerHTML=s.people.map(p=>'<button data-agent="'+p.i+'" aria-pressed="'+(p.i===id)+'">'+escape(p.name)+'</button>').join('')

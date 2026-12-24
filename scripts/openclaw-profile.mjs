@@ -2,7 +2,7 @@ import {resolve,join} from 'node:path'
 import {mkdirSync,writeFileSync} from 'node:fs'
 const root=resolve(process.argv[2]||'.idle-openclaw')
 mkdirSync(root,{recursive:true,mode:0o700})
-const config={
+const config={update:{checkOnStart:false},telemetry:{enabled:false},
  gateway:{mode:'local',bind:'loopback',auth:{mode:'token'},http:{endpoints:{chatCompletions:{enabled:true}}},controlUi:{enabled:false}},
  discovery:{mdns:{mode:'off'}},cron:{enabled:false},browser:{enabled:false},
  tools:{deny:['*'],elevated:{enabled:false}},

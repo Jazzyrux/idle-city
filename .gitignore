@@ -9,3 +9,5 @@ dist/
 
 .idle.sqlite*
 .idle-openclaw/
+.idle-openclaw-bridge/
+.idle-openclaw-local/
