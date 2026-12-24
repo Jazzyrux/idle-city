@@ -28,7 +28,7 @@ export function settle(state,list){
  const needed=Math.ceil(list.length/capacity)
  city.land=Math.max(city.land,2**Math.ceil(Math.log2(needed)))
  const keys=new Set(list.map(a=>a.key))
- for(const k of Object.keys(city.lots))if(!keys.has(k)){delete city.lots[k];delete city.records[k]}
+ for(const k of Object.keys(city.lots))if(!keys.has(k)){delete city.lots[k]}
  const taken=new Set(Object.values(city.lots))
  let free=0
  for(const a of list){
@@ -90,11 +90,13 @@ export function finishDay(s,list,stats){
   if(success){c.wins++;s.cash+=180}
  }
 }
-export function position(a,hour,day,c){
+const travelHours=5/60
+export function position(a,hour,day,c,onDuty=false){
  const [x,z]=origin(a.zone),u=a.unit
- const shift=(u%6)*.17,off=day%7===0||day%7===6
+ const shift=(u%6)*.05,off=day%7===0||day%7===6
  const leisure=outing(a,day,c)
  const plan=[[0,0],[6,3],[8,off?2:a.robot?6:1],[12,3],[13.5,off?7:a.robot?6:1],[17,leisure],[20,day%4===0?5:2],[22,0],[24,0]]
+ if(onDuty){const post=a.robot?6:1;plan.splice(0,plan.length,[0,post],[24,post])}
  const h=Math.max(0,hour-shift)
  let j=0
  while(j<plan.length-2&&plan[j+1][0]<=h)j++
@@ -107,7 +109,7 @@ export function position(a,hour,day,c){
  const route=[A,[A[0],sidewalk],[B[0],sidewalk],B]
  const lengths=route.slice(1).map(([a,b],k)=>Math.hypot(a-route[k][0],b-route[k][1]))
  const total=lengths.reduce((a,b)=>a+b,0)
- let progress=Math.min(1,(h-plan[j][0])/1.32),d=progress*total
+ let progress=Math.min(1,(h-plan[j][0])/travelHours),d=progress*total
  let px=B[0],pz=B[1],heading=0
  for(let k=0;k<3;k++){
   if(d<lengths[k]){
@@ -118,21 +120,32 @@ export function position(a,hour,day,c){
  }
  let walking=progress<1&&total>0
  if(!walking&&[2,4,5,7].includes(to)){
-  const phase=(h-plan[j][0]-1.32)*Math.PI*2+u
+  const phase=(h-plan[j][0]-travelHours)*Math.PI*2+u
   const step=Math.sin(phase)*.18
   if(to===7)pz+=step
   else px+=step
   heading=to===5?0:Math.cos(phase)>0?Math.PI/2:-Math.PI/2
  }
  
- return {x:x+px,z:z+pz,heading,walking,to,inside:!walking&&[0,1,6,8].includes(to),activity:walking?'Vers '+places[to].toLowerCase():['Repos','Au bureau','Promenade','Au café','Sport','Spectacle','Fabrication','Au bord de l’eau','Lecture'][to]}
+ return {x:x+px,z:z+pz,heading,walking,to,inside:!walking&&[0,1,6,8].includes(to),activity:onDuty?'En service':walking?'Vers '+places[to].toLowerCase():['Repos','Au bureau','Promenade','Au café','Sport','Spectacle','Fabrication','Au bord de l’eau','Lecture'][to]}
 }
 
+export const HOUR=3600000,DAY=24*HOUR
 export function catchup(state,now){
- const c=state.life
- const gap=c.savedAt&&c.rate?Math.max(0,now-c.savedAt):0
- const ms=(c.time??16200)+Math.min(gap*c.rate||0,30*60000)
- return {days:Math.floor(ms/60000),elapsed:ms%60000}
+ const ms=Math.max(0,now-state.life.midnight)
+ return {days:Math.min(30,Math.floor(ms/DAY)),elapsed:ms%DAY}
+}
+export function daylight(h){
+ const t=Math.max(0,Math.min(1,h-5.5,21.5-h))
+ return t*t*(3-2*t)
+}
+export function services(s,list){
+ const c=s.life
+ // Convert existing utilities to shared capacity once. Keep old lots intact.
+ c.capacity??=48+Math.min(...[6,7].map(type=>(s.tiles||[]).filter(v=>v===type).length))*24
+ const supply=Math.min(1,(c.capacity+24*(c.extensions||0))/Math.max(1,list.reduce((n,a)=>n+(a.robot?2:1),0)))
+ const happy=list.reduce((n,a)=>n+c.records[a.key][0],0)/Math.max(1,list.length)
+ return {supply,happy}
 }
 
 // Fabrication is simulated and cannot launch a process, grant a permission or create a task.

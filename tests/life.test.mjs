@@ -25,7 +25,8 @@ test('Weekly schedules, routes, shared activity and successive days',()=>{
  const s=state(),p=sample(32),c=l.settle(s,p)
  assert.equal(l.position(p[0],10,1,c).to,1)
  assert.equal(l.position(p[0],10,7,c).to,2)
- assert.equal(l.position(p[0],8.5,1,c).walking,true)
+ assert.equal(l.position(p[0],8.04,1,c).walking,true)
+ assert.equal(l.position(p[0],8.5,1,c).walking,false)
  for(let day=1;day<=30;day++){
   s.day=day
   for(const a of p)for(let h=0;h<24;h+=.25){
@@ -52,9 +53,26 @@ test('Scenario financing, robot parent and survival across save',()=>{
  assert.equal(full.at(-1).creator,0)
  assert.equal(copy.cash,18000-650-220)
 })
-test('Offline simulation capped at thirty days, pause preserved',()=>{
- const s=state();l.settle(s,sample(4))
- Object.assign(s.life,{rate:1,time:15000,savedAt:100})
- assert.deepEqual(l.catchup(s,7200100),{days:30,elapsed:15000})
- s.life.rate=0;assert.equal(l.catchup(s,7200100).days,0)
+test('24 real hours, 15 daylight hours, no speed inherited from old saves',()=>{
+ const s=state(),people=sample(4),c=l.settle(s,people)
+ Object.assign(c,{midnight:100,rate:3,time:59000})
+ const at=h=>l.catchup(s,100+h*l.HOUR)
+ assert.deepEqual(at(10),{days:0,elapsed:10*l.HOUR})
+ assert.equal(at(23).days,0)
+ assert.deepEqual(at(24),{days:1,elapsed:0})
+ assert.deepEqual(at(80),{days:3,elapsed:8*l.HOUR})
+ assert.equal(at(24*45).days,30)
+ assert.equal(Array.from({length:24},(_,h)=>l.daylight(h+.5)).filter(x=>x===1).length,15)
+ assert.equal(l.position(people[0],23,7,c,true).activity,'En service')
+ assert.equal(l.position(people[0],23,7,c).activity,'Repos')
+})
+test('Utilities and saved progression survive migration without running the old grid',()=>{
+ const s={...state(),tiles:[6,7,2,3],history:[42],day:78}
+ const people=sample(31),c=l.settle(s,people)
+ c.records.a1[2]=42
+ l.services(s,people)
+ assert.equal(c.capacity,72)
+ l.settle(s,people.slice(2));l.settle(s,people)
+ assert.equal(c.records.a1[2],42)
+ assert.equal(s.day,78);assert.deepEqual(s.history,[42]);assert.deepEqual(s.tiles,[6,7,2,3])
 })

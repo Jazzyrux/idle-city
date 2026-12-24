@@ -15,8 +15,8 @@ export function quays({city,people,box,add,tree,tower,round,ball,roof,glow,night
   B(0,.012,0,11.55, .022,1.24,0xdbcdb3)
   B(0,.011,0,11.55,.03,.48,0x6b8086)
   for(let k=-5;k<=5;k++)B(k,.042,0,.36,.008,.035,0xffebbc)
-  if(i%4!==0||i===0){
-   const len=i===0?2.7:2.78
+  if(i%4!==0){
+   const len=2.78
    B(5.65+len/2,-.05,0,len,.09,.75,0x677c81)
    for(const side of [-1,1])B(5.65+len/2,.04,side*.38,len,.085,.035,0xffedc8)
   }

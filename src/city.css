@@ -26,3 +26,63 @@ body aside button.active,#tools button.active{background:#1f5b60;box-shadow:inse
  #gate{top:calc(max(10px,env(safe-area-inset-top)) + 110px)}
  #tools{scrollbar-width:thin}body aside{right:5px}
 }
+body.living:not(.inside) #gate{display:grid;left:auto;right:14px;top:14px;bottom:auto;width:245px;z-index:6}
+body.living #gate #more{display:grid;grid-column:1/-1}
+body.living #gate:not(.expanded)>:not(#more){display:none}
+body.inside #neighborhood{display:none}
+body.living.compact #neighborhood>:nth-child(n+3){display:none}
+body.living #note:not(:empty){display:block;z-index:7;pointer-events:none}
+body.living aside{top:50%}
+#addresses button{margin-top:6px}
+#server{font-variant-numeric:tabular-nums}
+@media(max-width:850px){body.living:not(.inside) #gate{grid-template-columns:1fr 1fr;width:192px;right:8px;top:8px}}
+#cycleReport{position:fixed;right:16px;top:16px;width:266px;z-index:5;background:#092330f5;border:1px solid #b3e7f047;border-radius:18px;box-shadow:0 8px 28px #06304e40;padding:6px}
+#cycleReport button{box-shadow:none;border:0;min-height:30px;border-radius:10px}
+#receipt{display:grid;text-align:left;width:100%;gap:5px;padding:10px 12px;background:transparent;position:relative}
+#receipt:after{content:'⌄';position:absolute;top:4px;right:10px;font-size:18px}
+#receipt[aria-expanded=true]:after{content:'⌃'}
+#receipt span{letter-spacing:1px;color:#93dbdc;font:600 11px system-ui;text-transform:uppercase}
+#receipt strong{font:650 16px system-ui;font-variant-numeric:tabular-nums}
+#receipt em{color:#8cf4cc;font:600 12px system-ui}
+#receipt.warning em{color:#ffbe83}
+#breakdown{max-height:30dvh;overflow:auto;font-size:12px;padding:0 8px}
+#breakdown button{width:100%;text-align:left;margin:2px 0;font-size:12px;background:#1d434e}
+.links{display:flex;gap:4px}
+#cycleReport .links>*{flex:auto;text-align:center;border-radius:9px;font:bold 11px system-ui;text-decoration:none;padding:9px 3px;color:#e7fafa;background:#225063}
+#cycleReport .links a:first-child{color:#092838;background:#93f4d3}
+body.living:not(.inside) #gate{top:auto;bottom:16px;right:16px;width:266px}
+body.living #gate #outlink,body.living #gate a[href="/travaux"],body.living #gate #control,body.inside #cycleReport,body.inside .pin{display:none!important}
+body.living #server:empty{display:none}
+.pin{position:fixed;left:0;top:0;z-index:2;min-height:26px;background:#082a39ee;color:white;box-shadow:0 3px 9px #06244138;font:600 12px system-ui;padding:6px 10px;border:1px solid #daffff66;white-space:nowrap;will-change:transform}
+.pin:before{content:'';display:inline-block;width:7px;height:7px;background:#8cf4cc;border-radius:50%;margin-right:6px}
+.pin:after{position:absolute;bottom:-6px;left:calc(50% - 5px);content:'';border:5px solid transparent;border-top:6px solid #082a39;border-bottom:0}
+.pin:hover,#cycleReport button:hover{background:#2c596c}
+#neighborhood .quick{display:flex;gap:5px;margin:9px 0}
+#neighborhood .quick button{flex:1;color:#102736;background:#a2efd1;font-weight:650}
+#neighborhood .quick button+button{background:#ffda99}
+#neighborhood #census{font-size:12px;color:#adecde;margin-top:6px}
+@media(max-width:700px){
+ #cycleReport{left:8px;top:8px;width:calc(100vw - 16px);padding:4px}
+ #receipt{padding:6px 10px;gap:2px}
+ #receipt strong{font-size:14px}
+ body.living:not(.inside) #gate{right:8px;bottom:calc(38dvh + 14px);width:134px;max-height:38dvh}
+ body.living:not(.inside) #gate.expanded{width:230px}
+ body.living aside{top:25%;max-height:29dvh}
+ .pin{font-size:10px;padding:4px 7px}
+}
+@media(max-width:700px){
+ body.living:not(.inside) aside{top:26%!important;max-height:28dvh}
+ body.living aside button{width:34px;height:34px;min-height:32px;padding:3px}
+ body.living #neighborhood{scrollbar-width:thin}
+}
+#trend:not(:empty){padding:0 12px 4px;color:#d0e2ea;font-size:11px}
+#trend div{display:flex;gap:3px}
+#trend a{flex:1;padding:6px 0}
+#trend a:before{display:block;content:'';background:#507183;height:5px;border-radius:3px}
+#trend a.gain:before{background:#83e9be}
+#trend a.incident:before{background:#f1ac6b}
+#trend a:hover:before{background:white}
+@media(max-width:700px){#trend:not(:empty){display:flex;gap:8px;align-items:center}#trend div{flex:1}}
+@media(max-width:700px){
+ body.living:not(.inside) aside{transform:none!important;top:max(146px,25dvh)!important;max-height:calc(62dvh - max(146px,25dvh) - 75px)}
+}

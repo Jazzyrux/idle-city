@@ -12,7 +12,7 @@ async function inspectStaff(db,url){
 }
 // Only generic capabilities and public Italian statistics enter the external prompt.
 async function decide(a,prompt,call,fail){
- const request={model:'auto',max_tokens:480,response_format:{type:'json_object'},messages:[{role:'user',content:prompt+' Réponds uniquement en JSON valide, avec note en français (justification publique concise, 200 caractères maximum).'}]}
+ const request={model:call.gateway?'auto':'auto-reasoning',max_tokens:1000,response_format:{type:'json_object'},messages:[{role:'user',content:prompt+' Réponds uniquement en JSON valide, avec note en français (justification publique concise, 200 caractères maximum).'}]}
  return call(a,'LLM · chat/completions',{model:request.model,question:prompt},async()=>{
   const r=call.gateway?await call.gateway(a.i??a.profileId,request.messages):await fetch('https://api.free.ai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),headers:{'Content-Type':'application/json'},body:JSON.stringify(request)})
   if(!r.ok)fail('Modèle HTTP '+r.status)

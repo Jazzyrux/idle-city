@@ -10,6 +10,7 @@ global.fetch=async(url,options)=>{
  assert.equal(options.redirect,'error')
  if(url.startsWith('https://www.dati.gov.it/'))return Response.json({success:true,result:{count:1,results:[{id:'dataset',title:'Example'}]}})
  assert.equal(url,'https://api.free.ai/v1/chat/completions')
+ assert.equal(JSON.parse(options.body).model,"auto-reasoning")
  assert.doesNotMatch(options.body,/atlas-it|ULTRON|NOVA|JARVIS|secret/)
  if(bad)return new Response(null,{status:503})
  const p=JSON.parse(options.body).messages[0].content

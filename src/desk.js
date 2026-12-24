@@ -49,7 +49,7 @@ export async function renderDesk(dialog,id,valid){
   <button value="note">Déposer une note</button> <button value="remember">Mémoriser pour ce poste</button> <button value="status">/état</button> ${s.chat?'<button value="ask">Demander à l’agent</button>':''}
   <details><summary>Choisir un autre modèle pour ce message</summary>
   <select id="externalProvider" aria-label="Fournisseur"><option value="free">Free.ai</option><option value="openai">OpenAI</option><option value="mistral">Mistral</option></select>
-  <input id="modelName" aria-label="Modèle" value="auto" maxlength="100"><input type="password" autocomplete="off" id="modelKey" aria-label="Clé temporaire" placeholder="Clé pour cet envoi" disabled>
+  <input id="modelName" aria-label="Modèle" value="auto-reasoning" maxlength="100"><input type="password" autocomplete="off" id="modelKey" aria-label="Clé temporaire" placeholder="Clé pour cet envoi" disabled>
   <small>Le fournisseur reçoit cette question, les rôles et les résultats des lectures ou consultations demandées. La clé ne sera pas enregistrée. Le fournisseur peut facturer les appels.</small>
   <button value="external">Envoyer au fournisseur choisi</button></details></form></details>
   <details><summary>Repères partagés avec le modèle de ce poste · 30 derniers</summary><div id="mem"></div></details>
@@ -92,7 +92,7 @@ export async function renderDesk(dialog,id,valid){
   filter.hidden=!s.available.some(k=>['entreprises','atlas_pharmacies'].includes(k))
   q('#mem').onclick=e=>{if(e.target.dataset.forget)submit({action:'forget',id:Number(e.target.dataset.forget)})}
   const vendor=q('#externalProvider'),credential=q('#modelKey'),model=q('#modelName')
-  vendor.onchange=()=>{credential.value='';credential.disabled=vendor.value==='free';model.value=credential.disabled?'auto':'';model.placeholder='Identifiant du modèle'}
+  vendor.onchange=()=>{credential.value='';credential.disabled=vendor.value==='free';model.value=credential.disabled?'auto-reasoning':'';model.placeholder='Identifiant du modèle'}
   q('#compose').onsubmit=e=>{
    e.preventDefault()
    const action=e.submitter?.value||'note'

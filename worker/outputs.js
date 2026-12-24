@@ -1,6 +1,10 @@
 async function productionFeed(db,url){
  const params=url.searchParams,query=params.get('q')||'',page=Number(params.get('page')||0)
  if(!Number.isSafeInteger(page)||page<0||page>100000||query.length>120)return new Response(null,{status:400})
+ if(params.has('trend')){
+  const history=await sql(db,`SELECT cycle,json_extract(receipt,'$.at') at,json_extract(receipt,'$.delta') delta,json_extract(receipt,'$.errors') errors FROM staff_journal WHERE mission=? ORDER BY cycle DESC LIMIT 12`,jobId).all()
+  return staffJson(history.results)
+ }
  const jsonFile=(name,body)=>Response.json(body,{headers:{'content-disposition':'attachment; filename="'+name+'.json"','cache-control':'no-store'}})
  if(params.has('run')){
   const run=await sql(db,'SELECT cycle,module_id,version_hash,proof,payload FROM staff_module_runs WHERE mission=? AND cycle=? AND module_id=?',jobId,Number(params.get('run')),params.get('module')).first()

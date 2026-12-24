@@ -1,32 +1,3 @@
-const data=JSON.parse(files['/data/releve.json'])
-function apply(s,{action:a,id,option,enabled}){
- if(!a)return
- if(a==='onboarding-start'||a==='onboarding-skip'){
-  s.flags.onboarded=s.flags.tutorialSeen=true
-  if(a==='onboarding-start')return sim.assignMission(s,data,'flambeau')
- }
- if(a==='toggle-night')s.nightBoost=!!enabled
- if(a==='conflict')return sim.applyConflict(s,data,id,option)
- if(a==='coup')return sim.coupDeMain(s,data,id)
- if(/^assign-(hopital|flambeau)$/.test(a))return sim.assignMission(s,data,a.split('-')[1])
- if(/^retire-(hopital|flambeau)$/.test(a))return sim.retireMission(s,a.split('-')[1])
- if(/^decree-(logement|primeNuit)$/.test(a))return sim.useDecree(s,data,a.split('-')[1])
-}
-async function sync(db,cmd){
- for(let i=0;i<4;i++){
-  const row=await db.prepare('SELECT * FROM city WHERE id=1').first()
-  const s=row?JSON.parse(row.body):world.createWorld(data,'idle-city-2026')
-  if(!row)sim.computeServices(s,s.time)
-  const now=Date.now()
-  let report
-  if(now-s.lastTick>=1000)report=sim.advance(s,data,now).report
-  const result=cmd.key&&cmd.key!==row?.command?apply(s,cmd):null
-  const body=JSON.stringify(s)
-  const write=row?db.prepare('UPDATE city SET rev=rev+1,body=?,command=? WHERE id=1 AND rev=?').bind(body,cmd.key||row.command,row.rev):db.prepare('INSERT OR IGNORE INTO city VALUES (1,1,?,?)').bind(body,cmd.key||null)
-  if((await write.run()).meta.changes)return Response.json({state:s,report:!!report,error:result?.ok===false?result.reason:null},{headers:{'cache-control':'no-store'}})
- }
- return new Response('Busy',{status:409})
-}
 export default {workTick,async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
  if(p==='/travaux')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Analyses · Idle City</title><link rel=stylesheet href=/src/work.css><body><main></main><script type=module src=/src/work.js></script>',{headers:{'content-type':'text/html; charset=utf-8'}})
@@ -61,10 +32,7 @@ export default {workTick,async fetch(req,env,ctx){
  if(p==='/api/public-check')return publicCheck(url.searchParams.get('id'))
  if(p==='/api/bay'){const slot=url.searchParams.get('slot')==='new'?2:1;const db=env.DB;if(req.method==='GET')return Response.json(await db.prepare('SELECT * FROM bay WHERE id=?').bind(slot).first()??null,{headers:{'cache-control':'no-store'}});if(req.headers.get('x-city')!=='1')return new Response(null,{status:403});const {rev,body}=await req.json();if(typeof body!=='string'||body.length>150000)return new Response(null,{status:400});const w=await db.prepare('INSERT INTO bay VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rev=excluded.rev WHERE bay.rev=?').bind(slot,rev+1,body,rev).run();return new Response(null,{status:w.meta.changes?200:409})}
  if(p==='/api/radar')return radar(env.DB)
- if(p==='/api/city'){
- if(req.method!=='POST'||req.headers.get('x-city')!=='1')return new Response(null,{status:403})
- return sync(env.DB,await req.json())
- }
+ if(p==='/api/city')return new Response(null,{status:410})
  if(!Object.hasOwn(files,p))return new Response(null,{status:404})
  const type=p==='/'?'text/html':p.endsWith('.js')?'application/javascript':p.endsWith('.css')?'text/css':'application/json'
  return new Response(files[p],{headers:{'content-type':type+'; charset=utf-8','cache-control':'no-cache'}})
