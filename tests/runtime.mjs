@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import worker from '../dist/server/index.js'
+import worker from '../dist/server/sextant.js'
 import {openDB} from '../scripts/db.mjs'
 const DB=openDB()
 const AGENTS={}

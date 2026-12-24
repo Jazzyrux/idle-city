@@ -1,10 +1,18 @@
-# Idle City · moteur de travail ATLAS
+# Idle City · ATLAS
+
+Le moteur principal gère les bureaux, le registre de compétences, le recrutement, les recettes statistiques et les modules de traitement des données publiques. Les travailleurs partagent un service de modèle. Chaque profil dispose de droits, de traces et d’une mémoire bornée. Le moteur vérifie les habilitations, les contrats et les preuves avant activation.
+
+Lire le [guide de démarrage](DEMARRAGE.md) pour les deux modes, les limites, les tests et les points d’entrée. Après installation avec `npm ci`, utiliser `npm run check` puis `npm run dev` pour l’écosystème. Le dossier `worker/` contient le serveur de production. La liaison D1 et l’identifiant du projet hébergé restent dans l’environnement de publication.
+
+## Mode local de livraison Sextant
+
+Les paragraphes suivants s’appliquent à `npm run dev:sextant`.
 
 La ville affiche les reçus du serveur. Les 27 identités partagent un moteur de décision, chacune possède sa mémoire et peut déléguer. Une impulsion autorisée traite jusqu’à trois tours de modèle ou une publication en attente. NOVA reçoit le mandat Italie existant. Le verrou de deux minutes reste actif sans navigateur.
 
 ## Configuration du serveur local
 
-Node 24.14+, npm ci puis npm run dev sur 127.0.0.1:3000. Définir les variables dans le processus serveur avant le démarrage. Ne jamais publier de clé. Garder le serveur sur la boucle locale, x-city ne fournit aucune authentification.
+Node 24.14+, npm ci puis npm run dev:sextant sur 127.0.0.1:3000. Définir les variables dans le processus serveur avant le démarrage. Ne jamais publier de clé. Garder le serveur sur la boucle locale, x-city ne fournit aucune authentification.
 
 - Par défaut le serveur Node utilise Free.ai en accès anonyme avec auto-reasoning, sans clé ni bascule payante. La disponibilité et le modèle varient. Le mode public limite les appels aux consignes statistiques génériques et aux mesures numériques publiques. Le choix de la mesure, son interprétation et sa revue sont demandés séparément. Le contexte interne reste local. Les rôles mobilisés dans ce mode sont NOVA et Contrôle.
 - Premier résultat du mode public, [Calabre, 386 communes représentées](https://github.com/Jazzyrux/sextant/blob/814efab17374cf16f5888f6c7f2a30239920ae64/data/atlas/idle-it/it-18-0-towns-20261216.json). Produit en local, publié via le connecteur GitHub. Le compteur de chaque base SQLite est propre à cette instance.
@@ -14,7 +22,7 @@ Node 24.14+, npm ci puis npm run dev sur 127.0.0.1:3000. Définir les variables 
 - Sans modèle, aucun choix automatique. Sans écriture vérifiée, aucun crédit. Une livraison en attente conserve son contenu pour la prochaine vérification.
 - Un ordonnanceur externe appelle POST /api/staff/pulse avec x-city égal à 1. GET /api/staff expose les décisions et GET /api/staff/documents les notices CKAN.
 
-## Périmètre actuel
+## Périmètre du mode Sextant
 
 Le modèle peut lire CKAN, composer et réutiliser des outils déclaratifs de calcul sur la projection Santé du 16 décembre 2026, déléguer, soumettre ou réviser. Les opérations disponibles couvrent le comptage, les communes distinctes et le maximum par commune. Aucun code arbitraire généré ne tourne dans le serveur. Les notices ne comptent jamais comme livraisons.
 

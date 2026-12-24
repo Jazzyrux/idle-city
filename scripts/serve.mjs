@@ -1,14 +1,15 @@
 import {publicDecision} from './public-model.mjs'
 import {localModel} from './brain.mjs'
 import http from 'node:http'
-import worker from '../dist/server/index.js'
+const sextant=process.argv.includes('--sextant')||Boolean(process.env.SEXTANT_TOKEN||process.env.IDLE_BRAIN||process.env.IDLE_CHAT_URL||process.env.IDLE_MODEL)
+const {default:worker}=await import(sextant?'../dist/server/sextant.js':'../dist/server/index.js')
 import {openDB} from './db.mjs'
 const AGENTS={local:process.env.IDLE_BRAIN==="codex"?localModel:null,writer:process.env.SEXTANT_TOKEN,url:process.env.IDLE_CHAT_URL,model:process.env.IDLE_MODEL,key:process.env.IDLE_CHAT_KEY}
 if(!AGENTS.url && !AGENTS.local && !process.env.IDLE_MODEL){
  AGENTS.publicDecision=publicDecision
  AGENTS.turns=3
 }
-const DB=openDB('.idle.sqlite')
+const DB=openDB(sextant?'.idle.sqlite':'.idle.sqlite.ecosystem')
 http.createServer(async(req,res)=>{
  try{
   const request=new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:req,duplex:'half'})

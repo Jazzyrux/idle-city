@@ -11,15 +11,18 @@ async function openDesk(){
  panel.innerHTML='<button id="back">Retour</button> Chargement des registres…'
  panel.querySelector('button').onclick=()=>panel.close()
  try{
- const [catalog,enterprise,missions,regions]=await Promise.all(['starnet-catalog','connecteurs','italie','it-regions'].map(async n=>(await fetch('/data/'+n+'.json')).json()))
+ const [catalog,enterprise,offices,platform,map,intel,missions,regions]=await Promise.all(['starnet-catalog','connecteurs','star-offices','star-platform-summary','star-map','star-intel-summary','italie','it-regions'].map(async n=>(await fetch('/data/'+n+'.json')).json()))
  groups=[
  ['Italie',missions.map((x,i)=>({label:['Territoires','Adresses','Entreprises','Mobilité','Environnement','Catalogues'][i],description:x.note,docs:repo+'commit/'+x.sha,detail:x.sha.slice(0,10)}))],
  ['Régions',regions.map(r=>({label:r.name,detail:'ISTAT '+r.it_regione+' · '+r.catalogue_entries+' jeux des éditeurs identifiés',description:Object.entries(r.observed_layers).map(([k,n])=>k.replace('.geojson','')+' · '+n).join(' / ')||'Aucun objet rattaché dans cet extrait',docs:repo+'blob/691175bd49b0e9d45ee3920b0f69bcbc8655bbed/public/data/it/regional-summary.json'}))],
- ['Livrables',[]],
+ ['Bureaux',offices.items.map(x=>({...x,description:x.mission,detail:x.modules.join(' · ')+' — '+(x.staffed?'affecté':'sans effectif dans le relevé')}))],
  ['Entreprise',enterprise.inventory.entries.map(x=>({...x,detail:[x.category,x.auth,x.probeAvailable?'sonde prévue':'sans sonde',x.stateLabel].join(' · '),more:x.requires.join(' · ')}))],
  ['Sans clé',catalog.keyless.map(x=>({...x,description:x.licence,detail:[x.scope,x.kind,x.http?('Test du '+x.checked.slice(0,10)+' · HTTP '+x.http+(x.json?' · JSON lu':' · sans JSON')):'non testé'].join(' · ')}))],
  ['Compte requis',catalog.account.map(x=>({...x,detail:x.requires,description:x.alternative?'Alternative · '+x.alternative:''}))],
  ['Registres',catalog.registers.map(x=>({...x,label:x.name+' · '+x.register,description:x.note,docs:x.url,detail:x.access+' · '+x.licence}))],
+ ['Plateforme',platform.connectors.map(x=>({label:x.id,detail:x.status+' · état archivé',description:x.health?JSON.stringify(x.health):'Aucune mesure de santé'}))],
+ ['Géographie',map.points.map(x=>({label:x.name,description:x.description,detail:[x.category,x.lat,x.lon,x.positionEstimated?'estimé':'déclaré',x.positionBasis].join(' · ')}))],
+ ['Exploitation',[{label:'Serveur Node',detail:'Non relié à ce site',docs:repo+'blob/main/services/starnet/server.mjs',description:'Aucun signal de vie reçu. Les agents de mission sont distincts de ce service.'},{label:'Registre Intel',detail:intel.book.realRows+' lignes réelles dans le relevé fourni',docs:repo+'tree/main/public/data/starnet'},{label:'Implémentations',detail:'76 fichiers · 91 tests locaux réussis',docs:root},{label:'Intégration Italie',detail:'12 couches · 993 879 objets rattachés · 151 hors limites · hors production',docs:repo+'commit/691175bd49b0e9d45ee3920b0f69bcbc8655bbed'}]]
  ]
  render()
  }catch(e){panel.append(' Chargement incomplet. Réouvre la console.')}
@@ -46,15 +49,13 @@ function liveStatus(){
  const el=panel.querySelector('#italy-live'),f=window.Italia,r=f.staff
  if(!el)return
  el.textContent=f.message
- if(!r)return
- el.textContent+=' · '+(r.completed||0)+' livrables vérifiés dans Sextant · '+(r.tools?.length||0)+' outils créés'
- groups[0]=['Italie',r.agents.map(a=>({label:a.name,description:a.note,more:a.runId,detail:a.office+' · '+({ok:'livré',idle:'disponible',working:'en cours',blocked:'bloqué'}[a.state]||a.state)+' · '+new Date(a.at).toLocaleTimeString('fr-FR')}))]
+ if(!r?.agents)return
+ el.textContent+=' · '+r.agents.filter(a=>a.state==='ok').length+'/'+r.agents.length+' rôles au statut OK · '+r.total+' notices · '+r.totalHealth+' établissements rattachés · '+(r.queue?.regions.length??0)+' régions en file · '+(r.queue?.retry.length??0)+' reprises'
+ groups[0]=['Italie',r.agents.map(a=>({label:a.name,description:a.note+(a.after?.length?' · Après '+a.after.map(i=>r.agents[i].name).join(', '):''),detail:a.office+' · '+(a.state==='ok'?'terminé':a.state==='idle'?'disponible':a.state==='delegated'?'délégué':'à reprendre')+' · '+new Date(a.at).toLocaleTimeString('fr-FR')}))]
  groups[1][1]=f.release.rows.map(x=>{const h=r.health?.[x.it_regione];return {label:x.name,detail:'ISTAT '+x.it_regione,description:h?h[0]+' pharmacies · '+h[1]+' parapharmacies · '+h[2]+' communes · IODL 2.0':'En attente'}})
  const buttons=panel.querySelectorAll('nav button')
- if(buttons[0])buttons[0].textContent='Italie · 27'
- groups[2][1]=(r.proofs||[]).map(p=>({label:p.id,docs:"https://github.com/Jazzyrux/sextant/blob/main/"+p.path,detail:p.sha,description:p.path})).concat((f.documents||[]).map(d=>({label:d.title||d.id,detail:d.publisher+' · '+d.licence,description:d.id+' · '+d.updated})))
- if(buttons[2])buttons[2].textContent='Sextant · '+(r.completed||0)+' / Notices · '+(f.documents||[]).length
- if(tab<=2)panel.querySelector('input').oninput()
+ if(buttons[0])buttons[0].textContent='Italie · '+r.agents.length
+ if(tab<2)panel.querySelector('input').oninput()
 }
 window.addEventListener('italia',()=>{if(panel.open)liveStatus()})
 document.querySelector('#desk').onclick=openDesk

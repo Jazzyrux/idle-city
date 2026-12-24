@@ -43,7 +43,7 @@
         "patron": {
           "id": "ultron",
           "name": "ULTRON",
-          "role": "Chef de cellule — orchestrateur des factions",
+          "role": "Supervision indépendante et contrôle des preuves",
           "glyph": "⚡",
           "source": "services/starnet/agents/factions.js"
         },

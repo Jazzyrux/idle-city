@@ -1,6 +1,6 @@
 import {publicDecision} from '../scripts/public-model.mjs'
 import assert from 'node:assert/strict'
-import worker from '../dist/server/index.js'
+import worker from '../dist/server/sextant.js'
 import {openDB} from '../scripts/db.mjs'
 let n=0
 const responses=[{region:'18',activity:0,measure:'towns',note:'private-note'},{action:'submit',note:'private-note'},{action:'approve',note:'private-note'}]
