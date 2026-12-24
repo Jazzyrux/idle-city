@@ -13,6 +13,7 @@ global.fetch=async(url,o)=>{
   return Response.json({success:true,result:{results:[input],count:1}})
  }
  assert.equal(url,'https://api.free.ai/v1/chat/completions')
+ assert.ok(['auto-reasoning','auto','auto-fast','qwen7b','mistral'].includes(JSON.parse(o.body).model))
  const p=JSON.parse(o.body).messages[0].content
  const answer=p.startsWith('Tu es développeur')?command:p.startsWith('Tu es responsable indépendant')?{action:review}:p.startsWith('Responsable des effectifs')?{action:'reuse'}:p.includes('Choisis librement une compétence')?{action:'delegate',to:use?2:3}:p.includes('Spécialité :')?(use?{action:'module',tool:'ext-1'}:{action:'health',region:'01'}):{action:'approve'}
  return Response.json({model:'mock',choices:[{message:{content:JSON.stringify({...answer,note:'essai'})}}]})

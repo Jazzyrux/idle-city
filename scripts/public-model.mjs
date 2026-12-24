@@ -1,13 +1,20 @@
 // A public statistics exercise. Never send the worker prompt or any application state.
 const endpoint='https://api.free.ai/v1/chat/completions'
+const freeModels=['auto-reasoning','auto','auto-fast','qwen7b','mistral']
 const publicTask='Statistiques publiques italiennes du 16 décembre 2026 (Ministero della Salute). Activité 0 pharmacies, 1 parapharmacies, "all" ensemble. Une ligne ne garantit pas un établissement unique. Mesures possibles: rows (lignes), towns (communes distinctes présentes dans les lignes, jamais les communes absentes), max (maximum de lignes dans une commune).'
 async function askPublic(query){
- const r=await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
- headers:{'Content-Type':'application/json'},body:JSON.stringify({model:'auto-reasoning',messages:[{role:'user',content:publicTask+' '+query+' Réponds seulement en JSON valide en français.'}]})})
- if(!r.ok)throw Error('HTTP '+r.status)
- const response=await r.json()
- const answer=JSON.parse(response.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))
- return {answer,model:response.model}
+ let lastError='Modèle indisponible'
+ for(const model of freeModels){
+  const r=await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
+  headers:{'Content-Type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content:publicTask+' '+query+' Réponds seulement en JSON valide en français.'}]})})
+  if(!r.ok){lastError='HTTP '+r.status;continue}
+  const response=await r.json()
+  try{
+   const answer=JSON.parse(response.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))
+   return {answer,model:response.model}
+  }catch{lastError='Réponse JSON illisible'}
+ }
+ throw Error(lastError)
 }
 export function selectMetric(){
  return askPublic('Choisis un indicateur de couverture géographique intéressant et une région ISTAT de 01 à 20 sans nommer la région. Format {"region":"code à deux chiffres","activity":0,"measure":"towns","note":"intérêt méthodologique sans supposer de résultat ou comparer les régions"}.')
