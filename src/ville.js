@@ -1,0 +1,309 @@
+// Idle City · OpenClaw — personnages, conversations, canaux, tâches, journal, modèles.
+// Tout vit dans la ville : aucun écran séparé /starnet ou /openclaw.
+import { mountStarNet } from './starnet.js'
+
+const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+const when = t => t ? new Date(t).toLocaleString('fr-FR') : '—'
+const short = t => t ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''
+const stateLabels = { ready: 'disponible', working: 'en cours', done: 'a livré', blocked: 'bloqué' }
+
+async function api(path, body) {
+  const options = body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' }
+  const r = await fetch('/api/ville' + path, options)
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok) throw Object.assign(Error(data.error || ('HTTP ' + r.status)), { status: r.status })
+  return data
+}
+
+let dialog, mounted = false
+let state = { tab: 'personnages', char: null, channel: null, org: null, chars: [], canaux: [], taches: [], approbations: [], executions: [], livrables: [], modeles: null, messages: [], memory: [], busy: false, error: '', notice: '' }
+let refreshTimer = null
+
+function ensureDialog() {
+  if (mounted) return
+  mounted = true
+  dialog = document.createElement('dialog')
+  dialog.id = 'parler'
+  dialog.setAttribute('aria-label', 'Personnages et conversations')
+  document.body.append(dialog)
+  dialog.addEventListener('close', () => { clearInterval(refreshTimer); refreshTimer = null; state.char = null; state.channel = null })
+  dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close() })
+}
+
+export function openVille({ personnage = null, channel = null } = {}) {
+  ensureDialog()
+  state.char = personnage
+  state.channel = channel
+  state.tab = personnage || channel ? 'thread' : (state.tab === 'thread' ? 'personnages' : state.tab)
+  if (!dialog.open) dialog.showModal()
+  render()
+  load()
+  if (!refreshTimer) refreshTimer = setInterval(() => { if (dialog.open && !state.busy && (state.tab === 'thread' || state.tab === 'taches')) refreshThread() }, 8000)
+}
+window.addEventListener('open-ville', e => openVille(e.detail || {}))
+
+async function load() {
+  try {
+    if (!state.org) state.org = await api('/organisation')
+    if (state.tab === 'thread' && (state.char || state.channel)) return await refreshThread()
+    const [list, canaux] = await Promise.all([api('/personnages'), api('/canaux')])
+    state.chars = list.personnages
+    state.canaux = canaux.canaux
+    if (state.tab === 'taches') {
+      const t = await api('/taches')
+      state.taches = t.taches; state.approbations = t.approbations
+    }
+    if (state.tab === 'journal') {
+      const j = await api('/executions')
+      state.executions = j.executions; state.livrables = j.livrables
+    }
+    if (state.tab === 'modeles') state.modeles = await api('/modeles')
+    state.error = ''
+  } catch (e) { state.error = e.message }
+  render()
+}
+
+async function refreshThread() {
+  try {
+    if (state.char) {
+      const d = await api('/personnages?id=' + encodeURIComponent(state.char))
+      state.current = d.personnage; state.bureau = d.bureau
+      state.messages = d.messages; state.memory = d.memoire; state.execs = d.executions; state.livrables = d.livrables
+    } else if (state.channel) {
+      const d = await api('/messages?channel=' + encodeURIComponent(state.channel))
+      state.messages = d.messages
+    }
+    state.error = ''
+  } catch (e) { state.error = e.message }
+  render()
+}
+
+function messagesHtml(list, group = false) {
+  if (!list.length) return '<p class="muted">Aucun échange pour le moment. Écrivez votre premier message.</p>'
+  return list.map(m => {
+    if (m.sender === 'systeme') return `<div class="msg err"><small>Système · ${esc(when(m.at))}</small>${esc(m.body)}</div>`
+    const who = m.role === 'user' ? 'Vous' : (m.role === 'assistant' ? (group ? esc((state.chars.find(c => c.id === m.sender)?.name) || m.sender) : esc(state.current?.name || m.sender)) : m.sender)
+    const cls = m.role === 'user' ? 'msg mine' : 'msg'
+    const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : ''
+    return `<div class="${cls}"><small>${who} · ${esc(when(m.at))}${m.model ? ' · ' + esc(m.model) : ''} ${badge}</small>${esc(m.body)}</div>`
+  }).join('')
+}
+
+function threadView() {
+  const group = !state.char
+  const ch = state.current
+  if (!group && !ch) return '<p>Chargement du personnage…</p>'
+  const label = group ? (state.canaux.find(c => c.id === state.channel)?.label || state.channel) : `${ch.glyph || '●'} ${ch.name} · ${ch.role}`
+  const canal = state.canaux.find(c => c.id === state.channel)
+  const members = group && canal ? state.chars.filter(c => canal.members.includes(c.id)) : []
+  const connectors = (!group && ch) ? (ch.connectors || []) : []
+  const delegateTargets = (!group && ch && (ch.permissions || []).includes('delegate')) ? state.chars.filter(c => c.id !== ch.id && (c.connectors || []).length) : []
+  return `
+  <header class="threadTop">
+    <button type="button" data-act="back" class="ghost">← Retour</button>
+    <div><b>${esc(label)}</b><small>${group ? 'Canal de groupe · mentionnez @Nom' : esc(ch.bureau || '') + ' · ' + esc(stateLabels[ch.status] || ch.status) + ' · ' + (ch.shift === 'night' ? 'quart de nuit' : 'jour')}</small></div>
+  </header>
+  <div id="thread" class="thread" role="log" aria-live="polite">${messagesHtml(state.messages, group)}</div>
+  ${state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}
+  ${state.notice ? `<p class="okline" role="status">${esc(state.notice)}</p>` : ''}
+  ${group ? `<div class="mentions">${members.map(m => `<button type="button" class="chip" data-mention="${esc(m.name)}">@${esc(m.name)}</button>`).join('')}</div>`
+    : `<details class="tools"><summary>Mémoire longue · ${state.memory.length} repère(s)</summary>
+        <ul class="mem">${state.memory.map(m => `<li><small>${esc(when(m.at))} · ${esc(m.kind)}</small> ${esc(m.body)} <button type="button" class="mini" data-forget="${m.id}">Oublier</button></li>`).join('') || '<li>Aucun repère.</li>'}</ul>
+        <form data-form="remember"><input name="text" maxlength="400" placeholder="Ajouter un souvenir durable" aria-label="Souvenir"><button type="submit" class="mini">Mémoriser</button></form>
+      </details>
+      ${connectors.length ? `<details class="tools"><summary>Confier une mission · connecteurs</summary>
+        <form data-form="mission" class="rowform">
+          <select name="connector" aria-label="Connecteur">${connectors.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select>
+          <input name="query" maxlength="120" placeholder="Filtre (ex. 18, santé, nom d'entreprise)" aria-label="Filtre">
+          <button type="submit">Lancer la mission</button>
+        </form>
+        <small>L'agent lit la source réelle, écrit un livrable dans le volume et met à jour le journal.</small></details>` : ''}
+      ${delegateTargets.length ? `<details class="tools"><summary>Déléguer à un sous-agent</summary>
+        <form data-form="delegate" class="rowform">
+          <select name="to" aria-label="Sous-agent">${delegateTargets.map(c => `<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.bureau)}</option>`).join('')}</select>
+          <input name="mission" maxlength="200" placeholder="Mission confiée" aria-label="Mission déléguée">
+          <button type="submit">Déléguer</button>
+        </form></details>` : ''}
+      ${(ch.permissions || []).includes('schedule') ? `<details class="tools"><summary>Planifier une tâche (approbation requise)</summary>
+        <form data-form="schedule" class="rowform">
+          <input name="title" maxlength="200" placeholder="Ex. Relire les notices" aria-label="Titre de la tâche">
+          <input name="every" type="number" min="5" max="1440" value="60" aria-label="Toutes les minutes">
+          <button type="submit">Planifier</button>
+        </form></details>` : ''}
+      <details class="tools"><summary>Dernières exécutions · ${(state.execs || []).length}</summary>
+        <ul class="mem">${(state.execs || []).slice(0, 8).map(e => `<li><small>${esc(when(e.at))} · ${esc(e.kind)} · ${esc(e.tool || '')} · ${e.ok ? 'ok' : 'échec'} · ${esc(e.ms ?? '—')} ms</small> ${esc(String(e.output || '').slice(0, 160))}</li>`).join('') || '<li>Aucune exécution.</li>'}</ul>
+        <p><small>Droits : ${esc((ch.permissions || []).join(', '))} · Outils : ${esc((ch.tools || []).join(', '))} · Modèle : ${esc(ch.model || 'auto')}</small></p>
+      </details>`}
+  <form id="compose" class="compose">
+    <textarea name="text" rows="2" maxlength="1500" placeholder="${group ? 'Message au canal (mentionnez @Nom)…' : 'Écrire à ' + esc(ch?.name || '') + '…'}" aria-label="Message" ${state.busy ? 'disabled' : ''}></textarea>
+    <button type="submit" class="primary" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Envoi…' : 'Envoyer'}</button>
+  </form>`
+}
+
+function listView() {
+  const org = state.org
+  if (!org) return '<p>Chargement de l’organisation…</p>'
+  if (state.tab === 'personnages') {
+    return `<p class="muted">${org.bureaux.length} bureaux · ${org.personnages.length} personnages réels. Ouvrez un personnage pour lui parler.</p>` + org.bureaux.map(b => {
+      const members = state.chars.filter(c => c.office === b.id)
+      return `<section class="bureau"><h3>${esc(b.label)} <small>${esc(b.building)} · ${esc(b.room)}</small></h3>
+        <p class="muted">${esc(b.mission)}</p>
+        <div class="cards">${members.map(c => `<button type="button" class="perso" data-char="${esc(c.id)}">
+          <span class="glyph">${esc(c.glyph || '●')}</span><span><b>${esc(c.name)}</b><small>${esc(c.role)}</small><small class="st ${esc(c.status)}">${esc(stateLabels[c.status] || c.status)} · ${c.shift === 'night' ? 'nuit' : 'jour'}</small></span></button>`).join('')}</div>
+        <button type="button" class="ghost" data-channel="bureau:${esc(b.id)}">Ouvrir le canal ${esc(b.channel || b.label)}</button></section>`
+    }).join('') + `<section class="bureau"><h3>Canal collectif</h3><button type="button" class="ghost" data-channel="place:conseil">Conseil de ville · tous les personnages</button></section>`
+  }
+  if (state.tab === 'canaux') {
+    return `<p class="muted">Canaux de la passerelle : un fil par personnage et un canal par bureau. Mentionnez un personnage avec @Nom.</p>` + state.canaux.map(c => `<button type="button" class="perso wide" data-channel="${esc(c.id)}"><span class="glyph">#</span><span><b>${esc(c.label)}</b><small>${JSON.parse(c.members || '[]').length} membre(s)</small></span></button>`).join('')
+  }
+  if (state.tab === 'taches') {
+    const appr = state.approbations.map(a => `<article class="appr"><b>Approbation requise</b><p>${esc(state.chars.find(c => c.id === a.personnage)?.name || a.personnage)} · ${esc(a.action)} : ${esc(a.payload.title || '')} toutes les ${esc(a.payload.everyMinutes || '—')} min</p>
+      <button type="button" class="mini" data-approve="${a.payload.taskId}">Approuver</button> <button type="button" class="mini" data-reject="${a.payload.taskId}">Refuser</button></article>`).join('')
+    const tasks = state.taches.map(t => `<article><b>${esc(t.title)}</b> · ${esc(state.chars.find(c => c.id === t.personnage)?.name || t.personnage)}<small>${esc(t.status)} · toutes les ${esc(t.every_minutes)} min · prochain réveil ${esc(when(t.due))}</small>${t.last_result ? `<p>${esc(t.last_result)}</p>` : ''}${['active', 'pending'].includes(t.status) ? `<button type="button" class="mini" data-cancel="${t.id}">Annuler</button>` : ''}</article>`).join('')
+    return `<div class="bar"><button type="button" class="primary" data-act="wake">Réveiller les tâches dues maintenant</button></div>${appr}${tasks || '<p class="muted">Aucune tâche planifiée. Ouvrez un chef de bureau pour en planifier une.</p>'}`
+  }
+  if (state.tab === 'journal') {
+    return `<h3>Livrables réels · ${state.livrables.length}</h3>` + (state.livrables.map(o => `<article><b>${esc(state.chars.find(c => c.id === o.personnage)?.name || o.personnage)}</b> · ${esc(o.connector)} · ${o.rows} ligne(s)<small>${esc(when(o.at))} · ${esc(o.run_id || '')}</small><p>${esc(o.summary)}</p></article>`).join('') || '<p class="muted">Aucun livrable.</p>') +
+      `<h3>Journal des exécutions · ${state.executions.length}</h3>` + state.executions.slice(0, 40).map(e => `<article><b>${esc(state.chars.find(c => c.id === e.personnage)?.name || e.personnage)}</b> · ${esc(e.kind)} · ${esc(e.tool || '')} · ${e.ok ? 'réussi' : 'échec'} · ${esc(e.ms ?? '—')} ms<small>${esc(when(e.at))}</small><p>${esc(String(e.output || '').slice(0, 220))}</p></article>`).join('')
+  }
+  if (state.tab === 'modeles') {
+    const m = state.modeles
+    if (!m) return '<p>Chargement des modèles…</p>'
+    return `<article><b>Moteur : ${esc(m.runtime.engine)}</b><small>discussion ${m.runtime.chat ? 'configurée' : 'désactivée'} · navigateur ${m.runtime.browser ? 'configuré' : 'désactivé'} · verrou ${esc(m.runtime.lock)}</small></article>` +
+      `<p class="muted">Choisissez le modèle de chaque personnage parmi les modèles disponibles.</p>` +
+      m.personnages.map(p => `<form class="rowform" data-model="${esc(p.id)}"><b>${esc(p.name)}</b><select name="model">${m.disponibles.map(d => `<option value="${esc(d)}" ${d === p.model ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select><button type="submit" class="mini">Enregistrer</button></form>`).join('')
+  }
+  if (state.tab === 'starnet') return '<div id="starnetMount"></div>'
+  return ''
+}
+
+function render() {
+  if (!dialog) return
+  const tabs = [['personnages', 'Personnages'], ['canaux', 'Canaux'], ['taches', 'Tâches'], ['journal', 'Journal'], ['modeles', 'Modèles'], ['starnet', 'StarNet']]
+  const inThread = state.tab === 'thread'
+  dialog.innerHTML = `<div class="villeWrap ${inThread ? 'inThread' : ''}">
+    <div class="villeHead"><strong>Idle City · OpenClaw</strong><button type="button" class="mini" data-act="close" aria-label="Fermer">Fermer ×</button></div>
+    ${inThread ? '' : `<nav class="vtabs" aria-label="Sections">${tabs.map(([id, label]) => `<button type="button" data-tab="${id}" aria-pressed="${state.tab === id}">${label}</button>`).join('')}</nav>`}
+    <main class="vbody">${inThread ? threadView() : listView()}</main>
+    ${!inThread && state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}
+  </div>`
+  bind()
+  if (state.tab === 'starnet') mountStarNet(dialog.querySelector('#starnetMount'))
+  const thread = dialog.querySelector('#thread')
+  if (thread) thread.scrollTop = thread.scrollHeight
+}
+
+function bind() {
+  dialog.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+    if (b.dataset.act === 'close') dialog.close()
+    if (b.dataset.act === 'back') { state.tab = 'personnages'; state.char = null; state.channel = null; state.notice = ''; load() }
+    if (b.dataset.act === 'wake') wake()
+  })
+  dialog.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; state.char = null; state.channel = null; state.error = ''; render(); load() })
+  dialog.querySelectorAll('[data-char]').forEach(b => b.onclick = () => openVille({ personnage: b.dataset.char }))
+  dialog.querySelectorAll('[data-channel]').forEach(b => b.onclick = () => openVille({ channel: b.dataset.channel }))
+  dialog.querySelectorAll('[data-mention]').forEach(b => b.onclick = () => {
+    const ta = dialog.querySelector('#compose textarea')
+    ta.value = (ta.value ? ta.value + ' ' : '') + '@' + b.dataset.mention + ' '
+    ta.focus()
+  })
+  dialog.querySelectorAll('[data-forget]').forEach(b => b.onclick = async () => {
+    try { state.memory = (await api('/memoire', { action: 'forget', personnage: state.char, id: +b.dataset.forget })).memoire; render() } catch (e) { state.error = e.message; render() }
+  })
+  dialog.querySelectorAll('[data-approve]').forEach(b => b.onclick = () => decideTask(+b.dataset.approve, 'approve'))
+  dialog.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => decideTask(+b.dataset.reject, 'reject'))
+  dialog.querySelectorAll('[data-cancel]').forEach(b => b.onclick = () => cancelTask(+b.dataset.cancel))
+  const compose = dialog.querySelector('#compose')
+  if (compose) compose.onsubmit = async e => {
+    e.preventDefault()
+    const text = compose.elements.text.value.trim()
+    if (!text || state.busy) return
+    state.busy = true; state.error = ''; state.notice = ''
+    render()
+    const ta = dialog.querySelector('#compose textarea')
+    if (ta) ta.value = ''
+    try {
+      if (state.char) {
+        const r = await api('/chat', { channel: 'person:' + state.char, text })
+        state.messages = r.messages || state.messages
+      } else {
+        const r = await api('/chat', { channel: state.channel, text })
+        state.messages = r.messages || state.messages
+      }
+    } catch (err) {
+      state.error = err.message
+      try { const d = state.char ? await api('/personnages?id=' + encodeURIComponent(state.char)) : await api('/messages?channel=' + encodeURIComponent(state.channel)); state.messages = d.messages || state.messages } catch {}
+    } finally { state.busy = false; render(); refreshThread().then(() => { const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight }) }
+  }
+  const remember = dialog.querySelector('[data-form="remember"]')
+  if (remember) remember.onsubmit = async e => {
+    e.preventDefault()
+    const text = remember.elements.text.value.trim()
+    if (!text) return
+    try { state.memory = (await api('/memoire', { action: 'remember', personnage: state.char, text })).memoire; state.notice = 'Souvenir enregistré.'; render() } catch (err) { state.error = err.message; render() }
+  }
+  const mission = dialog.querySelector('[data-form="mission"]')
+  if (mission) mission.onsubmit = async e => {
+    e.preventDefault()
+    if (state.busy) return
+    state.busy = true; state.error = ''; state.notice = 'Mission en cours…'
+    render()
+    try {
+      const r = await api('/mission', { personnage: state.char, connector: mission.elements.connector.value, query: mission.elements.query.value.trim() })
+      state.notice = 'Mission accomplie : ' + r.output.summary
+      state.messages = r.messages || state.messages
+      await loadCurrentChar()
+    } catch (err) { state.error = err.message } finally { state.busy = false; render(); const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight }
+  }
+  const delegate = dialog.querySelector('[data-form="delegate"]')
+  if (delegate) delegate.onsubmit = async e => {
+    e.preventDefault()
+    if (state.busy) return
+    state.busy = true; state.error = ''; state.notice = 'Sous-agent au travail…'
+    render()
+    try {
+      const r = await api('/deleguer', { from: state.char, to: delegate.elements.to.value, mission: delegate.elements.mission.value.trim(), query: delegate.elements.mission.value.trim() })
+      state.notice = 'Sous-agent terminé : ' + r.output.summary
+      await loadCurrentChar()
+    } catch (err) { state.error = err.message } finally { state.busy = false; render(); refreshThread() }
+  }
+  const schedule = dialog.querySelector('[data-form="schedule"]')
+  if (schedule) schedule.onsubmit = async e => {
+    e.preventDefault()
+    try {
+      await api('/taches', { action: 'create', personnage: state.char, title: schedule.elements.title.value.trim(), everyMinutes: +schedule.elements.every.value })
+      state.notice = 'Tâche proposée : elle attend votre approbation dans l’onglet Tâches.'
+      render()
+    } catch (err) { state.error = err.message; render() }
+  }
+  dialog.querySelectorAll('[data-model]').forEach(f => f.onsubmit = async e => {
+    e.preventDefault()
+    try { await api('/modeles', { personnage: f.dataset.model, model: f.elements.model.value }); state.notice = 'Modèle enregistré.'; load() } catch (err) { state.error = err.message; render() }
+  })
+}
+
+async function loadCurrentChar() {
+  if (!state.char) return
+  const d = await api('/personnages?id=' + encodeURIComponent(state.char))
+  state.current = d.personnage; state.bureau = d.bureau
+  state.messages = d.messages; state.memory = d.memoire; state.execs = d.executions; state.livrables = d.livrables
+}
+async function decideTask(id, action) {
+  try { await api('/taches', { action, id }); state.notice = action === 'approve' ? 'Tâche approuvée et activée.' : 'Tâche refusée.'; load() } catch (e) { state.error = e.message; render() }
+}
+async function cancelTask(id) {
+  try { await api('/taches', { action: 'cancel', id }); load() } catch (e) { state.error = e.message; render() }
+}
+async function wake() {
+  try {
+    const r = await api('/wake', {})
+    state.notice = r.executed.length ? r.executed.map(x => `${x.title} : ${x.summary}`).join(' | ') : 'Aucune tâche due pour le moment.'
+    load()
+  } catch (e) { state.error = e.message; render() }
+}
+
+// Ouverture depuis la ville (bâtiment, fiche d'un habitant).
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-parler]')
+  if (b) { e.preventDefault(); openVille({ personnage: b.dataset.parler }) }
+})
