@@ -149,7 +149,10 @@ function smoothVilleText(input) {
 // ou demande de donnée reconnue. Chaque appel vérifie les droits du personnage.
 function villeToolQuery(connector, text) {
   const clean = String(text || '').replace(/^\/(?:outil|tool)\s+\S+\s*/i, '').trim()
-  if (connector === 'istat') { const m = clean.match(/\b(0[1-9]|1\d|20)\b/); return m ? m[1] : clean.slice(0, 80) }
+  if (connector === 'istat') {
+    const m = clean.match(/\b(?:r[ée]gion|istat)\s*(?:n[°o]\s*)?(0[1-9]|1\d|20)\b/i) || clean.match(/(?<![A-Za-z0-9-])(0[1-9]|1\d|20)\b/)
+    return m ? m[1] : clean.slice(0, 80)
+  }
   if (connector === 'ckan' || connector === 'annuaire') {
     const stop = /^(recherche|cherche|trouve|donne|moi|les|le|la|des|un|une|dans|sur|au|aux|pour|avec|annuaire|ckan|dati|gov|entreprises?|jeux?|données|donnees|quelle|que|combien|est|ce|qui|et|de|du|en)$/i
     const words = clean.replace(/[?!.,;:()«»"]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !stop.test(w))
