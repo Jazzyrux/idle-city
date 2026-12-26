@@ -3,6 +3,24 @@
 const VILLE_JSON = body => Response.json(body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
 const villeError = (message, status = 400) => Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } })
 
+// État réel d'un personnage : statut, dernière action, heure, dernière exécution.
+async function villeMarkActivity(db, personnage, { status = 'done', action = null, detail = '', ok = true, kind = 'action', extra = null } = {}) {
+  const ch = await getPersonnage(db, personnage)
+  if (!ch) return null
+  const now = Date.now()
+  const data = {
+    ...ch, status,
+    lastAt: now, lastExecutionAt: now,
+    lastAction: action || ch.lastAction || null,
+    lastOk: ok ? 1 : 0,
+    lastResult: String(detail || '').slice(0, 300),
+    history: [{ at: now, kind, action: action || '', detail: String(detail || '').slice(0, 200), ok: Boolean(ok), ...(extra || {}) }, ...(ch.history || [])].slice(0, 30),
+  }
+  await sql(db, 'UPDATE ville_personnages SET data=?,status=?,updated=? WHERE id=?',
+    JSON.stringify(data), status, now, personnage).run()
+  return data
+}
+
 async function villeHistory(db, channel, limit = 40) {
   const rows = (await sql(db, 'SELECT * FROM ville_messages WHERE channel=? ORDER BY id DESC LIMIT ?', channel, limit).all()).results.reverse()
   return rows.map(r => ({ id: r.id, channel: r.channel, personnage: r.personnage, sender: r.sender, role: r.role, body: r.body, kind: r.kind, model: r.model, at: r.at, meta: r.meta ? JSON.parse(r.meta) : null }))
@@ -262,7 +280,7 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
     await villeRemember(db, ch.id, `Échange : ${text.slice(0, 160)} → ${answer.slice(0, 240)}`, 'courte', 'chat:' + channel)
     const at = Date.now()
     await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?',
-      JSON.stringify({ ...ch, status: 'done', lastAt: at, history: [{ at, kind: 'chat', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
+      JSON.stringify({ ...ch, status: 'done', lastAt: at, lastExecutionAt: at, lastAction: 'Chat · ' + String(text).slice(0, 80), lastOk: 1, lastResult: answer.slice(0, 200), history: [{ at, kind: 'chat', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
     return { ok: true, message: msg }
   } catch (error) {
     const message = String(error?.message || error).slice(0, 240)
@@ -389,6 +407,8 @@ async function villeApi(req, env, url) {
           temperament: c.temperament, speech: c.speech, instruction: c.instruction, tools: c.tools, connectors: c.connectors,
           permissions: c.permissions, shift: c.shift, building: c.building, room: c.room, glyph: c.glyph,
           bureau: org.bureaux.find(b => b.id === c.office)?.label || c.office, lastAt: c.lastAt || null,
+          lastAction: c.lastAction || null, lastExecutionAt: c.lastExecutionAt || c.lastAt || null,
+          lastOk: c.lastOk ?? null, lastResult: c.lastResult || null, updated: c.updated || null,
         })),
         bureaux: org.bureaux,
       })

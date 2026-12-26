@@ -25,6 +25,16 @@ function makeModel(plan) {
   return { model, calls }
 }
 
+async function waitTask(getJson, id, done = ['terminee', 'rejetee', 'bloquee']) {
+  for (let i = 0; i < 200; i++) {
+    const edict = await getJson('/edict')
+    const t = edict.taches.find(x => x.id === id)
+    if (t && done.includes(t.etat)) return t
+    await new Promise(r => setTimeout(r, 20))
+  }
+  throw Error('tâche non terminée : ' + id)
+}
+
 function fixture({ plan, extra = {}, withModel = true } = {}) {
   const DB = openDB()
   const { model, calls } = makeModel(plan)
@@ -82,8 +92,7 @@ test('Edict · un ordre réel à Taizi traverse tout le flux et laisse une trace
   const r = await (await request('/edict/ordre', { text: 'Fais un rapport sur les pharmacies ISTAT de la région 18.' })).json()
   assert.equal(r.ok, true)
   assert.ok(r.tache, 'une tâche réelle est créée')
-  const edict = await getJson('/edict')
-  const t = edict.taches.find(x => x.id === r.tache)
+  const t = await waitTask(getJson, r.tache)
   assert.equal(t.etat, 'terminee')
   assert.equal(t.plan.length, 2)
   assert.equal(t.revue, 'approuve')
@@ -93,7 +102,9 @@ test('Edict · un ordre réel à Taizi traverse tout le flux et laisse une trace
   assert.ok(t.trace.some(x => x.role === 'menxia' && x.action === 'approbation' && x.detail.includes('Plan complet')))
   // Les rôles ont réellement été appelés au modèle.
   const called = calls.map(c => c.personnage.id)
-  for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu']) assert.ok(called.includes(role), 'modèle appelé pour ' + role)
+  // Taizi répond tout de suite sans bloquer sur le modèle ; les autres rôles passent par lui.
+  for (const role of ['zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu']) assert.ok(called.includes(role), 'modèle appelé pour ' + role)
+  assert.ok(r.message?.body?.includes('Tâche réelle n°' + r.tache))
   // Un outil réel a été appelé par un ministère et tracé dans le journal des exécutions.
   const journal = await getJson('/executions')
   assert.ok(journal.executions.some(e => e.kind === 'outil' && e.tool === 'istat' && e.personnage === 'hubu' && e.ok === 1))
@@ -108,8 +119,7 @@ test('Edict · menxia refuse vraiment un plan vide et le renvoie à zhongshu', a
   const { request, getJson } = fixture({ plan: JSON.stringify({ taches: [] }) })
   const r = await (await request('/edict/ordre', { text: 'Prépare un rapport sur les pharmacies de la région 18.' })).json()
   assert.ok(r.tache)
-  const edict = await getJson('/edict')
-  const t = edict.taches.find(x => x.id === r.tache)
+  const t = await waitTask(getJson, r.tache)
   assert.equal(t.etat, 'rejetee')
   assert.equal(t.plan.length, 0)
   assert.equal(t.revue, 'rejete')
@@ -123,7 +133,7 @@ test('Edict · menxia refuse vraiment un plan vide et le renvoie à zhongshu', a
 test('Edict · la matrice de permissions bloque shangshu vers un rôle hors ministères', async () => {
   const { request, getJson } = fixture({ plan: JSON.stringify({ taches: [{ role: 'inconnu', titre: 'Sous-tâche hors matrice', consigne: 'Faire quelque chose.' }] }) })
   const r = await (await request('/edict/ordre', { text: 'Organise une mission de contrôle.' })).json()
-  const t = (await getJson('/edict')).taches.find(x => x.id === r.tache)
+  const t = await waitTask(getJson, r.tache)
   assert.equal(t.etat, 'bloquee')
   assert.equal(t.rapport.startsWith('Bilan shangshu : 0/1'), true)
   assert.ok(t.trace.some(x => x.role === 'shangshu' && x.action === 'refus' && /matrice de permissions/.test(x.detail)))
@@ -182,8 +192,8 @@ test('Edict · un ordre de création fait fabriquer un robot par gongbu pendant 
   const { request, getJson } = fixture({ plan: JSON.stringify({ taches: [{ role: 'libu', titre: 'Documenter le robot', consigne: 'Rédige la fiche du robot Boussole.' }] }) })
   const r = await (await request('/edict/ordre', { text: 'Crée un robot nommé Boussole pour surveiller les sources.' })).json()
   assert.ok(r.tache)
+  const t = await waitTask(getJson, r.tache)
   const edict = await getJson('/edict')
-  const t = edict.taches.find(x => x.id === r.tache)
   assert.equal(t.etat, 'terminee')
   assert.match(t.rapport, /Bilan shangshu : 2\/2/)
   assert.ok(t.trace.some(x => x.role === 'gongbu' && x.action === 'creer_robot' && x.ok === 1 && /Boussole/.test(x.detail)))
@@ -200,6 +210,105 @@ test('Edict · données du pack dans un seul fichier et migration dédiée', asy
   const sql = await (await worker.fetch(new Request('https://local/src/ville.js'), { DB: openDB() })).text()
   assert.match(sql, /data-ordonner/)
   assert.match(sql, /composeOrdonner/)
+})
+
+test('Edict · un ordre rend son identifiant tout de suite et GET /edict/taches expose statut, étape et mise à jour', async () => {
+  const DB = openDB()
+  const slow = async input => {
+    await new Promise(r => setTimeout(r, 250))
+    const id = input.personnage.id
+    if (id === 'zhongshu') return { text: JSON.stringify({ taches: [{ role: 'hubu', titre: 'Lire ISTAT', consigne: 'Pharmacies ISTAT de la région 18' }] }), model: 'slow' }
+    if (id === 'menxia') return { text: JSON.stringify({ approuve: true, motif: 'Plan réel.' }), model: 'slow' }
+    return { text: `${input.personnage.name} a travaillé.`, model: 'slow' }
+  }
+  const env = { DB, VILLE_MODEL: slow }
+  const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+  const started = Date.now()
+  const r = await (await request('/edict/ordre', { text: 'Fais un rapport sur les pharmacies ISTAT de la région 18.' })).json()
+  const elapsed = Date.now() - started
+  assert.equal(r.ok, true)
+  assert.ok(r.tache, 'identifiant rendu')
+  assert.ok(elapsed < 2000, 'réponse immédiate : ' + elapsed + ' ms')
+  const list = await request('/edict/taches')
+  assert.equal(list.status, 200)
+  const body = await list.json()
+  const t = body.taches.find(x => x.id === r.tache)
+  assert.ok(t)
+  assert.ok(t.etat && t.statut === t.etat)
+  assert.equal(typeof t.etape, 'string')
+  assert.ok(t.etape.length > 0)
+  assert.ok(Number.isFinite(t.maj))
+  const done = await waitTask(async path => (await request(path)).json(), r.tache)
+  assert.equal(done.etat, 'terminee')
+})
+
+test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée quand le budget le permet et remplit le fil', async () => {
+  const { mkdtempSync, readdirSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'idle-cycle-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  try {
+    const { DB, getJson } = fixture()
+    const post = path => worker.fetch(new Request('https://local/api/ville' + path, { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: '{}' }), { DB, VILLE_MODEL: async () => ({ text: 'ok', model: 'mock' }) })
+    const c1 = await (await post('/edict/cycle')).json()
+    assert.equal(c1.ok, true)
+    assert.equal(c1.nothing, false)
+    assert.equal(c1.region.code, '01', 'première région réelle hors Calabre')
+    assert.ok(c1.livraisons.length >= 5, 'livraisons santé et territoire : ' + c1.livraisons.length)
+    assert.ok(c1.livraisons.some(l => l.theme === 'sante' && l.zone.region === '01'))
+    assert.ok(c1.livraisons.some(l => l.theme === 'territoire' && l.zone.region === '01'), 'nouveau thème territoire')
+    assert.ok(c1.livraisons.every(l => l.agent && l.source?.name && l.measuredAt && l.fichier))
+    assert.ok(c1.creations.length === 1 && c1.creations[0].type === 'robot')
+    const c2 = await (await post('/edict/cycle')).json()
+    assert.equal(c2.ok, true)
+    assert.equal(c2.region.code, '02')
+    assert.ok(c2.creations.some(c => c.type === 'agent'), 'agent créé quand budget et besoin le justifient')
+    const edict = await getJson('/edict')
+    assert.ok(edict.robots.some(r => r.nom === 'Atlas'))
+    assert.ok(edict.agents.some(a => a.nom === 'Veilleur ATLAS'))
+    const files = readdirSync(dir).filter(n => n.endsWith('.json'))
+    assert.ok(files.length >= 10)
+    for (const name of files) {
+      const d = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+      assert.equal(d.schema, 'atlas-delivery/1')
+      assert.ok(d.agent?.id && d.agent?.name && d.source?.name && d.measuredAt)
+      assert.ok(Number.isFinite(Number(d.task?.id)), 'tâche d’origine pour le pipeline ATLAS')
+    }
+    const journal = await getJson('/executions')
+    assert.ok(journal.executions.some(e => e.kind === 'autonome' && e.personnage === 'taizi'))
+    assert.ok(journal.executions.some(e => e.kind === 'autonome' && e.personnage === 'hubu' && /ISTAT/.test(e.output || '')))
+    const taches = await getJson('/edict/taches')
+    const auto = taches.taches.find(t => t.auteur === 'autonome' && t.id === c1.tache)
+    assert.ok(auto)
+    assert.equal(auto.etat, 'terminee')
+    assert.ok(auto.etape && Number.isFinite(auto.maj))
+    assert.ok(auto.trace.some(x => x.role === 'hubu' && x.action === 'livraison'))
+    const pers = await getJson('/personnages')
+    const taizi = pers.personnages.find(p => p.id === 'taizi')
+    const hubu = pers.personnages.find(p => p.id === 'hubu')
+    assert.ok(taizi.lastAt && taizi.lastAction)
+    assert.ok(hubu.lastAt && hubu.lastAction)
+    const feed = await getJson('/messages?channel=place:conseil')
+    assert.ok(feed.messages.some(m => m.kind === 'cycle' && /cycle autonome/i.test(m.body)))
+    // Après les 20 régions, le cycle suivant dit honnêtement qu'il n'y a rien de neuf, avec source et date.
+    let nothing = null
+    for (let i = 0; i < 25 && !nothing; i++) {
+      const c = await (await post('/edict/cycle')).json()
+      if (c.nothing) nothing = c
+    }
+    assert.ok(nothing, 'cycle sans rien de neuf')
+    assert.match(nothing.message, /Rien de neuf/i)
+    assert.match(nothing.message, /relevé du 2026-12-16/i)
+    assert.ok(nothing.source?.file?.includes('it-health.json'))
+    const feed2 = await getJson('/messages?channel=place:conseil')
+    assert.ok(feed2.messages.some(m => m.kind === 'cycle' && /Rien de neuf/i.test(m.body)))
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('Edict · le proxy local qui garde l’origine publique est accepté, une origine étrangère refusée', async () => {

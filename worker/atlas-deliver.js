@@ -20,6 +20,11 @@ function villeAtlasDay(iso) {
   return (Number.isFinite(date.getTime()) ? date : new Date()).toISOString().slice(0, 10).replaceAll('-', '')
 }
 
+function villeAtlasDeliveryId(office, unit, zone, measuredAt) {
+  const date = villeAtlasDay(measuredAt)
+  return `idle-${office}-${villeAtlasSlug(unit)}-${villeAtlasSlug(zone?.country || 'zz')}${zone?.region ? '-' + villeAtlasSlug(zone.region) : ''}-${date}`
+}
+
 async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredAt, source, bureau, agentId, tache = null, tacheTitre = '', extra = {} }) {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw Error('valeur non numérique : aucune livraison inventée')
   if (!theme || !unit || !measuredAt || !source?.name || !agentId) throw Error('livraison incomplète')
@@ -29,8 +34,7 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
   if (!agent) throw Error('agent inconnu : ' + agentId)
   const b = org.bureaux.find(x => x.id === (bureau || agent.office)) || org.bureaux.find(x => x.id === agent.office)
   const now = new Date().toISOString()
-  const date = villeAtlasDay(measuredAt)
-  const id = `idle-${agent.office}-${villeAtlasSlug(unit)}-${villeAtlasSlug(zone.country || 'zz')}${zone.region ? '-' + villeAtlasSlug(zone.region) : ''}-${date}`
+  const id = villeAtlasDeliveryId(agent.office, unit, zone, measuredAt)
   const record = {
     schema: ATLAS_DELIVERY_SCHEMA, id, theme, zone, value, unit, measuredAt, writtenAt: now,
     source: { name: source.name, ...(source.dataset ? { dataset: source.dataset } : {}), ...(source.url ? { url: source.url } : {}), ...(source.file ? { file: source.file } : {}), ...(source.licence ? { licence: source.licence } : {}), ...(source.releve ? { releve: source.releve } : {}) },
@@ -52,21 +56,45 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
   return { id, file: file.startsWith(root) ? file.slice(root.length).replace(/^\/+/, '') : file, record }
 }
 
-async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', role, texte = '' }) {
+const ATLAS_TERRITOIRE_UNITS = [['addresses', 'adresses'], ['fuel', 'stations-service'], ['parcels', 'parcelles'], ['stops', 'arrêts'], ['lombardia', 'équipements-lombardie']]
+
+// Région suivante non encore livrée pour le thème santé. La Calabre d'abord pour
+// les ordres ATLAS historiques, puis les autres régions réelles du relevé ISTAT.
+async function villeAtlasNextRegion(db, { preferCalabria = false } = {}) {
+  const release = JSON.parse(files['/data/it-release.json'])
+  const at = new Date(release.report.at).toISOString()
+  const ids = new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
+  const codes = release.rows.map(r => r.it_regione)
+  const done = code => ['pharmacies', 'parapharmacies', 'communes'].every(unit => ids.has(villeAtlasDeliveryId('analyses', unit, { country: 'IT', region: code }, at)))
+  if (preferCalabria && codes.includes('18') && !done('18')) return '18'
+  return codes.find(code => !done(code)) || (preferCalabria && codes.includes('18') ? '18' : codes[0] || '18')
+}
+
+async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', role, texte = '', region = null, onlyMissing = false }) {
   const out = []
-  const write = async opts => {
-    const r = await villeAtlasWriteDelivery(db, { ...opts, agentId: role, tache: tacheId, tacheTitre })
-    out.push(r)
-  }
   const release = () => JSON.parse(files['/data/it-release.json'])
   const releaseAt = () => {
     const at = release()?.report?.at
     if (!at || !Number.isFinite(Date.parse(at))) throw Error('date de relevé ISTAT absente')
     return new Date(at).toISOString()
   }
+  const delivered = new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
+  const write = async opts => {
+    const zone = opts.zone || {}
+    const office = opts.bureau === 'analyses' ? 'analyses' : opts.bureau === 'mairie' ? 'mairie' : opts.bureau === 'source' ? 'source' : (await getPersonnage(db, role))?.office || 'bases'
+    const id = villeAtlasDeliveryId(office, opts.unit, zone, opts.measuredAt)
+    if (onlyMissing && delivered.has(id)) return null
+    const r = await villeAtlasWriteDelivery(db, { ...opts, agentId: role, tache: tacheId, tacheTitre })
+    delivered.add(r.id)
+    out.push(r)
+    return r
+  }
+  const code = region || await villeAtlasNextRegion(db)
+  const row = release().rows.find(r => r.it_regione === code)
+  if (!row) throw Error('Région ISTAT inconnue : ' + code)
   if (role === 'hubu') {
-    const istat = await villeIstat('18')
-    const zone = { country: 'IT', region: '18', label: istat.proof.name }
+    const istat = await villeIstat(code)
+    const zone = { country: 'IT', region: code, label: istat.proof.name }
     const source = { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve: '2026-12-16' }
     const measuredAt = releaseAt()
     for (const [unit, value] of [['pharmacies', istat.proof.pharmacies], ['parapharmacies', istat.proof.parapharmacies], ['communes', istat.proof.communes]]) {
@@ -75,15 +103,25 @@ async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', rol
   }
   if (role === 'bingbu') {
     const raw = JSON.parse(files['/data/it-health.json'])
-    const coverage = pharmacyCoverage(raw).regions['18']
-    if (!coverage || !Number.isFinite(coverage.value)) throw Error('recalcul indépendant indisponible pour la région 18')
-    const rows = raw.filter(([k, r, c]) => r === '18' && (k === 0 || k === 1) && /^\d{6}$/.test(c))
+    const coverage = pharmacyCoverage(raw).regions[code]
+    if (!coverage || !Number.isFinite(coverage.value)) throw Error('recalcul indépendant indisponible pour la région ' + code)
+    const rows = raw.filter(([k, r, c]) => r === code && (k === 0 || k === 1) && /^\d{6}$/.test(c))
     const withPharmacy = new Set(rows.filter(x => x[0] === 0).map(x => x[2])).size
     if (withPharmacy + coverage.value !== coverage.groups) throw Error('recalcul indépendant incohérent')
     const measuredAt = releaseAt()
-    const zone = { country: 'IT', region: '18', label: release().rows.find(r => r.it_regione === '18')?.name || '18' }
+    const zone = { country: 'IT', region: code, label: row.name || code }
     const source = { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT (recalcul indépendant)', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve: '2026-12-16' }
     await write({ theme: 'sante', zone, value: coverage.value, unit: 'communes sans pharmacie', measuredAt, source, bureau: 'bases' })
+  }
+  if (role === 'libu') {
+    const measuredAt = releaseAt()
+    const zone = { country: 'IT', region: code, label: row.name || code }
+    const source = { name: 'Idle City', dataset: 'Relevé ATLAS · it-release.json', file: 'public/data/it-release.json', releve: '2026-12-16' }
+    for (const [key, unit] of ATLAS_TERRITOIRE_UNITS) {
+      const value = Number(row.observed_layers?.[key])
+      if (!Number.isFinite(value) || value <= 0) continue
+      await write({ theme: 'territoire', zone, value, unit, measuredAt, source, bureau: 'source' })
+    }
   }
   if (role === 'libu_hr') {
     const n = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)

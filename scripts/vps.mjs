@@ -81,6 +81,16 @@ setInterval(async()=>{
  waking=true
  try{await request('/api/ville/wake',{method:'POST',headers:{'x-city':'1'}})}catch{}finally{waking=false}
 },60000)
+// Cycle autonome Édict dans le processus de la ville : les agents travaillent seuls, en continu.
+let cycling=false
+async function edictCycle(){
+ if(cycling)return
+ cycling=true
+ try{await request('/api/ville/edict/cycle',{method:'POST',headers:{'x-city':'1','content-type':'application/json'},body:'{}'})}catch{}finally{cycling=false}
+}
+const cycleMs=Math.max(15000,Number(process.env.EDICT_CYCLE_MS)||60000)
+setTimeout(edictCycle,Math.min(8000,cycleMs))
+setInterval(edictCycle,cycleMs)
 let running=false
 if(process.env.ATLAS_AUTO==='1')setInterval(async()=>{
  if(running)return

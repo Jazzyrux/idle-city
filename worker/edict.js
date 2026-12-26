@@ -35,6 +35,35 @@ async function villeEdictTrace(db, tache, role, action, detail, ok = 1) {
     tache ?? null, role, action, String(detail ?? '').slice(0, 1800), ok ? 1 : 0, Date.now()).run()
 }
 
+const villeEdictActionLabels = { reception: 'réception', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
+
+function villeEdictEtape(t, trace = []) {
+  const last = trace.length ? trace[trace.length - 1] : null
+  const label = { recue: 'reçue', planifiee: 'planifiée', en_revue: 'en revue', rejetee: 'rejetée', distribuee: 'distribuée', en_cours: 'en cours', bloquee: 'bloquée', terminee: 'terminée' }[t.etat] || t.etat
+  if (last) {
+    const action = villeEdictActionLabels[last.action] || last.action
+    return { etape: `${last.role} · ${action}`, etape_detail: String(last.detail || '').slice(0, 300), etape_role: last.role, etape_action: last.action, etape_at: last.at, etat_label: label }
+  }
+  return { etape: label, etape_detail: '', etape_role: null, etape_action: null, etape_at: t.maj || t.cree || null, etat_label: label }
+}
+
+async function villeEdictTachesList(db, id = null) {
+  const rows = id ? (await sql(db, 'SELECT * FROM ville_edict_taches WHERE id=?', id).all()).results : (await sql(db, 'SELECT * FROM ville_edict_taches ORDER BY id DESC LIMIT 50').all()).results
+  const parse = (v, d) => { try { return v ? JSON.parse(v) : d } catch { return d } }
+  const out = []
+  for (const t of rows) {
+    const traceRows = (await sql(db, 'SELECT * FROM ville_edict_trace WHERE tache=? ORDER BY id', t.id).all()).results
+    const trace = traceRows.map(x => ({ id: x.id, role: x.role, action: x.action, detail: x.detail, ok: x.ok, at: x.at }))
+    const etape = villeEdictEtape(t, trace)
+    out.push({
+      id: t.id, titre: t.titre, ordre: t.ordre, etat: t.etat, statut: t.etat, ...etape,
+      plan: parse(t.plan, []), revue: t.revue, revue_motif: t.revue_motif, resultats: parse(t.resultats, []),
+      rapport: t.rapport, auteur: t.auteur, cree: t.cree, maj: t.maj, trace,
+    })
+  }
+  return out
+}
+
 async function villeEdictSetState(db, id, etat, patch = {}) {
   const sets = ['etat=?', 'maj=?']; const vals = [etat, Date.now()]
   for (const k of ['plan', 'revue', 'revue_motif', 'resultats', 'rapport', 'titre', 'distribution']) {
@@ -143,6 +172,15 @@ async function villeEdictCreateTask(db, ordre, auteur = 'proprietaire') {
 }
 
 // Plan et revue attendent du JSON brut : pas de lissage en prose.
+const villeEdictRunning = globalThis.__villeEdictEnCours ||= new Set()
+
+async function villeEdictRunSafe(db, env, tacheId, texte) {
+  if (villeEdictRunning.has(tacheId)) return null
+  villeEdictRunning.add(tacheId)
+  try { return await villeEdictRun(db, env, tacheId, texte) }
+  finally { villeEdictRunning.delete(tacheId) }
+}
+
 async function villeEdictJsonModel(env, ch, question, context) {
   const sys = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
   if (env?.VILLE_MODEL) {
@@ -170,17 +208,21 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
   const ch = await getPersonnage(db, role)
   if (!ch) return { ok: false, error: 'Rôle inconnu : ' + roleId, text: '' }
   const started = Date.now()
+  const actionLabel = `${villeEdictActionLabels[kind] || kind}${tache ? ' · tâche n°' + tache : ''}`
+  await villeMarkActivity(db, ch.id, { status: 'working', action: actionLabel, detail: String(question).slice(0, 200), kind: 'edict', extra: { tache: tache ?? null } }).catch(() => {})
   try {
     const res = ['zhongshu', 'menxia'].includes(role)
       ? await villeEdictJsonModel(env, ch, question, context)
       : await villeModel(env, ch, [], question, context)
     await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
       ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), String(res.text).slice(0, 900), 1, started, Date.now() - started).run()
+    await villeMarkActivity(db, ch.id, { status: 'done', action: actionLabel, detail: res.text, kind: 'edict', extra: { tache: tache ?? null, ok: true } }).catch(() => {})
     return { ok: true, text: res.text, model: res.model, ch }
   } catch (error) {
     const message = String(error?.message || error).slice(0, 240)
     await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
       ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), message, 0, started, Date.now() - started).run()
+    await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: message, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false } }).catch(() => {})
     return { ok: false, text: message, error: message, ch }
   }
 }
@@ -330,6 +372,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
       await villeEdictTrace(db, tacheId, 'shangshu', 'distribution', `Distribution à ${plan.length} sous-tâche(s) : ${distribution.join(', ')}.`, 1)
       resultats = []
       const atlasOrder = villeEdictDeliveryItems(texte).length > 0
+      const atlasRegion = atlasOrder ? await villeAtlasNextRegion(db, { preferCalabria: true }) : null
       for (const item of plan) {
         await villeEdictSetState(db, tacheId, 'en_cours')
         const role = EDICT_ALIAS(item.role)
@@ -359,7 +402,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         const livraisons = []
         if (atlasOrder && ATLAS_DELIVERY_ROLES.includes(role)) {
           try {
-            const filesOut = await villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre: item.titre, role, texte })
+            const filesOut = await villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre: item.titre, role, texte, region: atlasRegion })
             for (const d of filesOut) {
               const z = d.record.zone || {}
               await villeEdictTrace(db, tacheId, role, 'livraison', `${d.id} · ${d.record.value} ${d.record.unit} · ${z.label || z.region || z.country} → ${d.file}`, 1)
@@ -415,10 +458,14 @@ async function villeEdictOverview(db) {
   const byTask = {}
   for (const t of traceRows) (byTask[t.tache] ||= []).push({ id: t.id, role: t.role, action: t.action, detail: t.detail, ok: t.ok, at: t.at })
   const parse = (v, d) => { try { return v ? JSON.parse(v) : d } catch { return d } }
-  const taches = tachesRows.map(t => ({
-    id: t.id, titre: t.titre, ordre: t.ordre, etat: t.etat, plan: parse(t.plan, []), revue: t.revue, revue_motif: t.revue_motif,
-    resultats: parse(t.resultats, []), rapport: t.rapport, auteur: t.auteur, cree: t.cree, maj: t.maj, trace: byTask[t.id] || [],
-  }))
+  const taches = tachesRows.map(t => {
+    const trace = byTask[t.id] || []
+    return {
+      id: t.id, titre: t.titre, ordre: t.ordre, etat: t.etat, statut: t.etat, ...villeEdictEtape(t, trace),
+      plan: parse(t.plan, []), revue: t.revue, revue_motif: t.revue_motif,
+      resultats: parse(t.resultats, []), rapport: t.rapport, auteur: t.auteur, cree: t.cree, maj: t.maj, trace,
+    }
+  })
   const creations = (await sql(db, 'SELECT * FROM ville_edict_creations ORDER BY id DESC LIMIT 60').all()).results
   const robots = (await sql(db, "SELECT * FROM ville_edict_robots WHERE statut!='retire' ORDER BY id DESC LIMIT 60").all()).results
     .map(r => ({ id: 'robot-' + r.id, nom: r.nom, fonction: r.fonction, statut: r.statut, cout: r.cout, cree_par: r.cree_par, bureau: r.bureau, tache: r.tache, at: r.at }))

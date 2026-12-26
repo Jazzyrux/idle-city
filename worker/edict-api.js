@@ -5,40 +5,25 @@ async function villeEdictOrderReply(db, env, text) {
   if (!ch) return { status: 404, body: { error: 'Personnage Taizi inconnu' } }
   // Conversation simple : Taizi répond en son nom, sans créer de tâche.
   if (!villeEdictIsOrder(text)) return villeChat(db, env, { channel, text })
-  const userMsg = await villeAddMessage(db, { channel, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
+  const started = Date.now()
+  await villeAddMessage(db, { channel, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
   let tacheId
   try { tacheId = await villeEdictCreateTask(db, text, 'proprietaire') } catch { tacheId = null }
   if (!tacheId) {
     const r = await villeRespond(db, env, ch, channel, text)
     return r.ok ? { status: 200, body: { ok: true, message: r.message, messages: await villeHistory(db, channel, 6) } } : { status: r.status || 502, body: { error: r.error } }
   }
-  const history = (await villeHistory(db, channel, 12)).slice(0, -1)
-  const toolRun = await villeRunTools(db, env, ch, text, channel)
-  const baseContext = await villeContext(db, env, ch)
-  const extra = `Tâche réelle n°${tacheId} créée dans ville_edict_taches (état reçue). Elle passe maintenant par zhongshu (plan), menxia (contrôle), shangshu (distribution aux ministères) puis rapport final. Confirme au propriétaire que la tâche est créée et lancée.`
-  const context = [toolRun.facts.join('\n'), baseContext, extra].filter(Boolean).join('\n')
-  const started = Date.now()
-  try {
-    const { text: modelAnswer, model } = await villeModel(env, ch, history, text, context)
-    let answer = modelAnswer
-    for (const refusal of toolRun.refusals) if (!answer.toLowerCase().includes('refus')) answer += '\n\n' + refusal
-    const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind: 'ordre', model, meta: { contextUsed: Boolean(context), tools: toolRun.tools, edict: { tache: tacheId, etat: 'recue' } } })
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, 'modele', model, JSON.stringify({ question: text.slice(0, 300) }), answer.slice(0, 900), 1, started, Date.now() - started).run()
-    await villeRemember(db, ch.id, `Ordre : ${text.slice(0, 160)} → tâche n°${tacheId} : ${answer.slice(0, 200)}`, 'courte', 'ordre')
-    const at = Date.now()
-    await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?',
-      JSON.stringify({ ...ch, status: 'done', lastAt: at, history: [{ at, kind: 'ordre', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true, tache: tacheId }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
-    if (env?.GATEWAY) { villeEdictRun(db, env, tacheId, text).catch(() => {}) }
-    else await villeEdictRun(db, env, tacheId, text)
-    return { status: 200, body: { ok: true, message: msg, tache: tacheId, messages: await villeHistory(db, channel, 6) } }
-  } catch (error) {
-    const message = String(error?.message || error).slice(0, 240)
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, 'modele', ch.model || 'auto', JSON.stringify({ question: text.slice(0, 300) }), message, 0, started, Date.now() - started).run()
-    await villeAddMessage(db, { channel, personnage: ch.id, sender: 'systeme', role: 'assistant', body: `Réponse impossible : ${message}. Aucune réponse factice n'est affichée.`, kind: 'erreur', meta: { error: message } })
-    return { status: error?.status || 502, body: { error: message, tache: tacheId } }
-  }
+  // Réponse immédiate : la tâche est enregistrée et rendue avec son identifiant.
+  // Le travail réel (plan, revue, ministères, rapport) continue derrière.
+  const answer = `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.`
+  const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind: 'ordre', meta: { edict: { tache: tacheId, etat: 'recue' }, tools: [] } })
+  await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+    ch.id, 'ordre', 'edict', JSON.stringify({ question: text.slice(0, 300), tache: tacheId }), answer, 1, started, Date.now() - started).run()
+  await villeRemember(db, ch.id, `Ordre : ${text.slice(0, 160)} → tâche n°${tacheId}`, 'courte', 'ordre')
+  await villeMarkActivity(db, ch.id, { status: 'done', action: 'Ordre reçu · tâche n°' + tacheId, detail: text.slice(0, 200), kind: 'ordre', extra: { tache: tacheId } }).catch(() => {})
+  // Lancement en arrière-plan, sans bloquer la réponse HTTP.
+  setTimeout(() => { villeEdictRunSafe(db, env, tacheId, text).catch(() => {}) }, 0)
+  return { status: 200, body: { ok: true, message: msg, tache: tacheId, etat: 'recue', messages: await villeHistory(db, channel, 6) } }
 }
 
 // L'origine d'un POST est acceptée si elle est celle de la requête (accès direct)
@@ -71,6 +56,10 @@ async function edictApi(req, env, url) {
   } catch {}
   const pathname = url.pathname.replace(/^\/api\/ville\/edict/, '').replace(/\/+$/, '') || '/'
   if (req.method === 'GET' && pathname === '/') return VILLE_JSON(await villeEdictOverview(db))
+  if (req.method === 'GET' && pathname === '/taches') {
+    const id = url.searchParams.get('id')
+    return VILLE_JSON({ ok: true, taches: await villeEdictTachesList(db, id ? Number(id) : null) })
+  }
   if (req.method === 'GET' && pathname === '/livraisons') return VILLE_JSON({ ok: true, dossier: 'data/atlas/idle-it', livraisons: await villeAtlasReadDeliveries() })
   if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
   if (req.headers.get('x-city') !== '1' || !villeEdictOrigineOk(req, url)) return villeError('Origine refusée', 403)
@@ -81,6 +70,10 @@ async function edictApi(req, env, url) {
     if (!text || text.length > 1500) return villeError('Message vide ou trop long (1500 caractères maximum)')
     const r = await villeEdictOrderReply(db, env, text)
     return r.status === 200 ? VILLE_JSON(r.body) : villeError(r.body.error || 'Échec', r.status)
+  }
+  if (pathname === '/cycle') {
+    const r = await villeEdictAutonomousCycle(db, env)
+    return VILLE_JSON(r)
   }
   if (pathname === '/creer') {
     const r = await villeEdictCreate(db, env, {

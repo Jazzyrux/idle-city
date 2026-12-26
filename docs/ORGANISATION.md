@@ -86,7 +86,24 @@ agent producteur et tâche Taizi d'origine. Le pipeline ATLAS lit ce dossier com
 et pose une couche unique sur la carte.
 
 Un ordre « Produire les données de la ville pour ATLAS » (écran « Ordonner · Taizi » ou
-`POST /api/ville/edict/ordre`) traverse toute la chaîne réelle : taizi → zhongshu → menxia (peut
-rejeter) → shangshu → hubu, bingbu, libu_hr et gongbu. Chaque bureau écrit ses fichiers mesurés,
-la trace porte une action `livraison`, le rapport en rend compte, et `GET /api/ville/edict/livraisons`
-relit les fichiers du dossier.
+`POST /api/ville/edict/ordre`) rend son identifiant tout de suite, puis traverse en arrière-plan la
+chaîne réelle : taizi → zhongshu → menxia (peut rejeter) → shangshu → hubu, bingbu, libu_hr et gongbu.
+Chaque bureau écrit ses fichiers mesurés, la trace porte une action `livraison`, le rapport en rend
+compte, et `GET /api/ville/edict/livraisons` relit les fichiers du dossier. Le premier ordre couvre la
+Calabre ; les suivants mesurent la région réelle suivante non encore livrée.
+
+## Cycle autonome
+
+Le processus de la ville (`scripts/vps.mjs`) lance un cycle Édict périodique (60 s par défaut,
+`EDICT_CYCLE_MS`) sans cron externe ni service séparé. `POST /api/ville/edict/cycle` fait tourner
+Taizi (file des tâches), Zhongshu (ce qui manque réellement), Menxia (contrôle), Shangshu
+(distribution) et les ministères : lecture des sources datées `it-health.json` et `it-release.json`,
+livraison de nouvelles régions et de nouveaux thèmes à ATLAS, création d'un agent ou d'un robot
+quand le besoin et le budget du bureau le permettent, puis garde réelle d'un personnage de la ville.
+Si rien de neuf n'est trouvé, le rapport cite la source et la date du relevé.
+
+Chaque passage écrit dans `ville_executions` (kind `autonome`), met à jour l'état réel des
+personnages (`status`, `lastAction`, `lastAt`, `lastExecutionAt`) et dépose un message `cycle` dans
+le fil de Taizi, le Conseil de ville et le journal de la cité. `GET /api/ville/edict/taches` liste
+les tâches avec statut, étape, heure de mise à jour et trace ; l'écran « Ordonner » suit l'avancement
+sans attendre le rapport final.

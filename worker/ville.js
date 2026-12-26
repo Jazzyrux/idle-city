@@ -436,7 +436,7 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
   await sql(db, 'INSERT INTO ville_memoire(personnage,body,kind,at,source) VALUES(?,?,?,?,?)',
     ch.id, `Mission ${connector} (${query || 'sans filtre'}) : ${result.summary}`.slice(0, 900), 'longue', at, receipt.runId).run()
   const history = [{ at, kind, connector, query: query || '', summary: result.summary.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30)
-  await setPersonnage(db, ch.id, { status: 'done', lastAt: at, history })
+  await setPersonnage(db, ch.id, { status: 'done', lastAt: at, lastExecutionAt: at, lastAction: `Mission ${connector}`, lastOk: 1, lastResult: result.summary.slice(0, 300), history })
   await appendBayJournal(db, `${ch.name} · ${result.summary}`.slice(0, 180))
   await syncWorkspaceState(db, { force: true })
   return { ok: true, output: { id: outputId, at, personnage: ch.id, name: ch.name, bureau: bureau?.label || ch.office, connector, query: query || '', summary: result.summary, rows: result.rows || 0, digest, proof: result.proof, file: fileRel, runId: receipt.runId }, ms }

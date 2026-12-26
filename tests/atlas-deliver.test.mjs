@@ -6,6 +6,16 @@ import {join} from 'node:path'
 import {openDB} from '../scripts/db.mjs'
 import worker from '../dist/server/index.js'
 
+async function waitTask(getJson, id, done = ['terminee', 'rejetee', 'bloquee']) {
+  for (let i = 0; i < 200; i++) {
+    const edict = await getJson('/edict')
+    const t = edict.taches.find(x => x.id === id)
+    if (t && done.includes(t.etat)) return t
+    await new Promise(r => setTimeout(r, 20))
+  }
+  throw Error('tâche non terminée : ' + id)
+}
+
 function makeModel(plan) {
   const calls = []
   const model = async input => {
@@ -37,8 +47,8 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
     const r = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS.' })).json()
     assert.equal(r.ok, true)
     assert.ok(r.tache, 'une tâche réelle est créée')
+    const t = await waitTask(async path => (await request(path)).json(), r.tache)
     const edict = await (await request('/edict')).json()
-    const t = edict.taches.find(x => x.id === r.tache)
     assert.equal(t.etat, 'terminee')
     assert.equal(t.revue, 'approuve')
     for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu_hr', 'gongbu']) {
@@ -73,6 +83,14 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
     assert.equal(read.ok, true)
     assert.equal(read.livraisons.length, files.length)
     assert.ok(read.livraisons.every(d => d.fichier.startsWith('data/atlas/idle-it/')))
+    // Un second ordre ATLAS ne rejoue pas la Calabre : il mesure la région réelle suivante.
+    const r2 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS.' })).json()
+    const t2 = await waitTask(async path => (await request(path)).json(), r2.tache)
+    assert.equal(t2.etat, 'terminee')
+    const files2 = readdirSync(dir).filter(n => n.endsWith('.json'))
+    assert.ok(files2.length > files.length, 'nouvelles livraisons sur une nouvelle zone')
+    const deliveries2 = files2.map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+    assert.ok(deliveries2.some(d => d.agent.id === 'hubu' && d.zone.region === '01' && d.zone.label === 'Piemonte' && d.value !== 772))
     // Les directives Édict des rôles concernés portent le cas d'usage ATLAS.
     for (const id of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu_hr', 'gongbu']) {
       assert.match(edict.roles.find(x => x.id === id).directive, /ATLAS/)
@@ -94,8 +112,8 @@ test('ATLAS · un plan vide rejeté par menxia n’écrit aucune livraison', asy
     const env = { DB, VILLE_MODEL: model }
     const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
     const r = await (await request('/edict/ordre', { text: 'Prépare un rapport sur les pharmacies de la région 18.' })).json()
+    const t = await waitTask(async path => (await request(path)).json(), r.tache)
     const edict = await (await request('/edict')).json()
-    const t = edict.taches.find(x => x.id === r.tache)
     assert.equal(t.etat, 'rejetee')
     assert.equal(readdirSync(dir).filter(n => n.endsWith('.json')).length, 0)
     assert.equal(edict.livraisons.length, 0)

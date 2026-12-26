@@ -51,18 +51,22 @@ Champs obligatoires :
 
 | Rôle | Bureau | Mesures livrées |
 | --- | --- | --- |
-| `hubu` | analyses | ISTAT région 18 : pharmacies, parapharmacies, communes (relevé du 16 décembre 2026) |
-| `bingbu` | bases | recalcul indépendant : communes sans pharmacie |
+| `hubu` | analyses | ISTAT : pharmacies, parapharmacies, communes par région (relevé du 16 décembre 2026) |
+| `bingbu` | bases | recalcul indépendant : communes sans pharmacie par région |
+| `libu` | source | thème `territoire` par région : adresses, stations-service, parcelles, arrêts, équipements (relevé `it-release.json`) |
 | `libu_hr` | mairie | effectifs réels de la ville (`ville_personnages`) |
 | `gongbu` | bases | robots réels actifs (`ville_edict_robots`) |
 
 ## Chaîne réelle
 
 Un ordre donné à Taizi (« Produire les données de la ville pour ATLAS », champ de l'écran
-« Ordonner · Taizi » ou `POST /api/ville/edict/ordre`) crée une tâche, puis :
+« Ordonner · Taizi » ou `POST /api/ville/edict/ordre`) rend son identifiant tout de suite, puis :
 Taizi → Zhongshu (plan) → Menxia (contrôle, peut rejeter) → Shangshu (distribution) → bureaux
 (hubu, bingbu, libu_hr, gongbu) → livraisons écrites dans `data/atlas/idle-it/` → rapport final
-tracé dans `ville_edict_trace`. Les livraisons sont aussi lisibles par `GET /api/ville/edict/livraisons`.
+tracé dans `ville_edict_trace`. Le cycle autonome de la ville fait la même chaîne toutes les
+60 secondes pour une nouvelle région et de nouveaux thèmes, sans attendre d'ordre. Les livraisons
+sont aussi lisibles par `GET /api/ville/edict/livraisons`.
 
 Côté ATLAS, le service `pipeline` lit ce dossier comme un dossier de livraison ordinaire
-(`GEV_DELIVERIES_DIR`) et publie une couche unique sur la carte.
+(`GEV_DELIVERIES_DIR`) et publie une couche unique sur la carte, vérifiable par
+`GET /api/pipeline/deliveries/layer` (chaque fiche porte agent, source et date).
