@@ -27,3 +27,17 @@ test('Recent receipts are read-only and limited to the last 12 cycles',async()=>
  assert.equal(rows.at(-1).cycle,4)
  assert.equal(DB.prepare('select count(*) n from staff_journal').first().n,15)
 })
+test('Le compteur de la carte vient des personnages réels de ville_personnages',async()=>{
+ const DB=openDB()
+ const get=p=>worker.fetch(new Request('https://local'+p),{DB})
+ const list=await (await get('/api/ville/personnages')).json()
+ const count=DB.prepare('SELECT COUNT(*) n FROM ville_personnages').first().n
+ assert.equal(list.personnages.length,count)
+ const feed=await (await get('/src/feed.js')).text()
+ assert.match(feed,/\/api\/ville\/personnages/)
+ assert.match(feed,/staff\.personnages=real/)
+ assert.match(feed,/staff\.agents=\[\]/)
+ const arch=await (await get('/src/archipelago.js')).text()
+ assert.match(arch,/\$\{citizens\.length-robots\} agents/)
+ assert.match(arch,/Life\.population\(feed\.staff,rosterCache\)/)
+})
