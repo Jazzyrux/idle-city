@@ -286,7 +286,11 @@ async function villeEdictRun(db, env, tacheId, texte) {
       if (planOut.ok) parsed = villeEdictParsePlan(planOut.text, roles)
       plan = parsed.parsed ? parsed.taches.slice() : (planOut.ok ? villeEdictFallbackPlan(texte) : [])
       for (const c of villeEdictCreationItems(texte)) if (!plan.some(p => p.action === c.action)) plan.push(c)
-      for (const c of villeEdictDeliveryItems(texte)) if (!plan.some(p => p.role === c.role)) plan.push(c)
+      for (const c of villeEdictDeliveryItems(texte)) {
+        const i = plan.findIndex(p => p.role === c.role)
+        if (i >= 0) plan[i] = c
+        else plan.push(c)
+      }
       await sql(db, 'UPDATE ville_edict_taches SET plan=? WHERE id=?', JSON.stringify(plan), tacheId).run()
       await villeEdictTrace(db, tacheId, 'zhongshu', 'plan', plan.length ? `${plan.length} sous-tâche(s) : ${plan.map(p => `${p.role} · ${p.titre}`).join(' ; ')}` : 'Plan vide.', 1)
       await villeEdictSetState(db, tacheId, 'en_revue')
@@ -297,7 +301,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         revue = { approuve: false, motif: 'Plan vide : aucune sous-tâche concrète à exécuter.' }
         await villeEdictTrace(db, tacheId, 'menxia', 'rejet', revue.motif, 0)
       } else {
-        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète ou incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
+        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète ou incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu_hr, gongbu) sont elles aussi fournies par le système avec bureau renseigné : elles sont valides. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
         const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
         const data = revOut.ok ? villeEdictJson(revOut.text) : null
         const approuve = data && typeof data === 'object' && !Array.isArray(data) ? (data.approuve === true || data.approuve === 'true' || data.ok === true) : true
