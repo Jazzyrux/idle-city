@@ -41,6 +41,23 @@ async function villeEdictOrderReply(db, env, text) {
   }
 }
 
+// L'origine d'un POST est acceptée si elle est celle de la requête (accès direct)
+// ou celle du proxy local qui réécrit Host en boucle locale et annonce l'hôte
+// public dans X-Forwarded-Host (Caddy). Une origine étrangère reste refusée.
+function villeEdictOrigineOk(req, url) {
+  const origin = req.headers.get('origin')
+  if (!origin) return true
+  if (origin === url.origin) return true
+  const host = String(req.headers.get('host') || url.host || '')
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) return false
+  try {
+    const parsed = new URL(origin)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const forwarded = String(req.headers.get('x-forwarded-host') || '').split(',')[0].trim()
+    return Boolean(forwarded) && parsed.host === forwarded
+  } catch { return false }
+}
+
 async function edictApi(req, env, url) {
   const db = env.DB
   await ensureVille(db)
@@ -56,7 +73,7 @@ async function edictApi(req, env, url) {
   if (req.method === 'GET' && pathname === '/') return VILLE_JSON(await villeEdictOverview(db))
   if (req.method === 'GET' && pathname === '/livraisons') return VILLE_JSON({ ok: true, dossier: 'data/atlas/idle-it', livraisons: await villeAtlasReadDeliveries() })
   if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
-  if (req.headers.get('x-city') !== '1' || (req.headers.has('origin') && req.headers.get('origin') !== url.origin)) return villeError('Origine refusée', 403)
+  if (req.headers.get('x-city') !== '1' || !villeEdictOrigineOk(req, url)) return villeError('Origine refusée', 403)
   let body
   try { body = JSON.parse((await req.text()) || '{}') } catch { return villeError('Corps JSON illisible') }
   if (pathname === '/ordre') {
