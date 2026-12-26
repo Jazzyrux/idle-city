@@ -37,8 +37,8 @@ async function ensureSchema(db){
 export default {workTick,async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
  await ensureSchema(env.DB)
+ if(p==='/api/ville'||p.startsWith('/api/ville/'))return villeApi(req,env,url)
  if(p==='/api/starnet'||p.startsWith('/api/starnet/'))return starnetApi(req,env,url)
- if(p==='/starnet'||p==='/openclaw')return new Response(files[p],{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-cache'}})
  if(p==='/travaux')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Analyses · Idle City</title><link rel=stylesheet href=/src/work.css><body><main></main><script type=module src=/src/work.js></script>',{headers:{'content-type':'text/html; charset=utf-8'}})
  if(p==='/api/work'){
   const service={...env,DB:env.DB,WORK_RUNNER:true}
@@ -66,7 +66,7 @@ export default {workTick,async fetch(req,env,ctx){
  if(p==='/api/staff/documents'&&req.method==='GET')return staffJson((await env.DB.prepare('SELECT id,title,publisher,licence,updated FROM staff_documents ORDER BY updated DESC,id LIMIT 50').all()).results)
  if(p==='/api/staff/inspect'&&req.method==='GET')return inspectStaff(env.DB,url)
  if(p==='/api/staff'&&req.method==='GET')return Response.json(staffView(JSON.parse((await sql(env.DB,'SELECT snapshot FROM staff_state WHERE mission=?',jobId).first())?.snapshot||'null')),{headers:{'cache-control':'no-store'}})
- if(p==='/api/staff/pulse'&&req.method==='POST'&&req.headers.get('x-city')==='1')return Response.json(await runOffices(env.DB,env.DESK_WEB,env.GATEWAY,env))
+ if(p==='/api/staff/pulse'&&req.method==='POST'&&req.headers.get('x-city')==='1'){const out=await runOffices(env.DB,env.DESK_WEB,env.GATEWAY,env);await syncWorkspaceState(env.DB);return Response.json(out)}
  if(p==='/api/mayor')return Response.json(await env.DB.prepare('SELECT m.objective,o.label,o.lead,i.acknowledged_at FROM mayor_orders m JOIN office_inbox i ON i.order_id=m.id JOIN mayor_offices o ON o.id=i.office ORDER BY m.priority,m.issued_at LIMIT 1').first(),{headers:{'cache-control':'no-store'}})
  if(p==='/api/public-check')return publicCheck(url.searchParams.get('id'))
  if(p==='/api/bay'){const slot=url.searchParams.get('slot')==='new'?2:1;const db=env.DB;if(req.method==='GET')return Response.json(await db.prepare('SELECT * FROM bay WHERE id=?').bind(slot).first()??null,{headers:{'cache-control':'no-store'}});if(req.headers.get('x-city')!=='1')return new Response(null,{status:403});const {rev,body}=await req.json();if(typeof body!=='string'||body.length>150000)return new Response(null,{status:400});const w=await db.prepare('INSERT INTO bay VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rev=excluded.rev WHERE bay.rev=?').bind(slot,rev+1,body,rev).run();return new Response(null,{status:w.meta.changes?200:409})}
