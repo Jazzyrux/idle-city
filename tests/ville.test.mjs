@@ -265,8 +265,8 @@ test('Ville · fil persistant : second message, contexte réel et session passer
 test('Ville · appel d’outil réel déclenché par le message, tracé au journal, refus explicite', async () => {
   const { env, calls, request, getJson } = fixture()
   const say = async (personnage, text) => (await request('/chat', { channel: 'person:' + personnage, text })).json()
-  // Cartographe a le droit ISTAT : l'outil est appelé pour de vrai.
-  const r = await say('cartographe', 'Donne-moi les pharmacies ISTAT de la région 18.')
+  // Cartographe a le droit ISTAT : l'outil est appelé pour de vrai (le code région prime sur un autre nombre).
+  const r = await say('cartographe', 'Retiens MERCURE-17. Donne-moi les pharmacies ISTAT de la région 18.')
   assert.equal(r.ok, true)
   const msg = r.messages.at(-1)
   assert.equal(msg.meta.tools[0].connector, 'istat')
