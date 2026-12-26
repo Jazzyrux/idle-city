@@ -14,16 +14,16 @@ document.body.append(panel)
 let clean
 panel.querySelector('button').onclick=()=>panel.close()
 panel.onclose=()=>{clean?.();clean=null}
-get('oc').onclick=()=>{panel.showModal();clean=mountOpenPanel(panel.querySelector('section'))}
 get('localtools').onclick=()=>{panel.close();get('control').click()}
 get('control').textContent='Postes & outils'
-get('desk').textContent='StarNet'
+get('desk').textContent='Observatoire'
+get('parler').onclick=()=>window.dispatchEvent(new CustomEvent('open-ville',{detail:{}}))
 
 get('italy').textContent='Bureaux Italie'
 get('outlink').textContent='Productions'
 const names=['Rotation','Plan','Zoom avant','Zoom arrière','Recentrer']
 document.querySelectorAll('aside button').forEach((b,i)=>{b.title=names[i];b.setAttribute('aria-label',names[i])})
-if(location.hash==='#openclaw')get('oc').click()
+if(location.hash==='#parler')get('parler').click()
 
 // Read only. A visible resident is never proof of a completed task.
 const report=document.createElement('section')

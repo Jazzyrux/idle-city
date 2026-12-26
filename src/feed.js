@@ -10,6 +10,7 @@
    const r=await fetch('/api/staff',{cache:'no-store'})
    if(!r.ok)throw Error()
    f.staff=await r.json()
+   try{const v=await (await fetch('/api/ville/personnages',{cache:'no-store'})).json();if(v?.personnages?.length)f.personnages=v.personnages.map(c=>({characterId:c.id,name:c.name,office:c.bureau,profile:c.profile??c.i,shift:c.shift,building:c.building,room:c.room,status:c.status,role:c.role,glyph:c.glyph}))}catch{}
    f.message=f.staff?'Passage '+f.staff.cycle+' · '+new Date(f.staff.at).toLocaleString('fr-FR'):'En attente de prise en charge'
   }catch{f.message='Serveur indisponible · dernier bilan conservé'}
   finally{busy=false;f.time=new Date().toLocaleTimeString('fr-FR');window.dispatchEvent(new Event('italia'))}
