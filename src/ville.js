@@ -3,6 +3,46 @@
 import { mountStarNet } from './starnet.js'
 
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+// Texte lissé : JSON structuré et Markdown simple rendus en prose propre dans la bulle.
+function flattenText(value, depth = 0) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) return value.map(x => flattenText(x, depth + 1)).filter(Boolean).join(depth ? ', ' : ' ; ')
+  if (typeof value === 'object') return Object.entries(value).map(([k, x]) => {
+    const t = flattenText(x, depth + 1)
+    if (!t) return ''
+    return k.replaceAll('_', ' ').replace(/^\w/, c => c.toUpperCase()) + ' : ' + t
+  }).filter(Boolean).join(depth ? ', ' : ' ; ')
+  return ''
+}
+export function smoothText(input) {
+  let text = String(input ?? '').trim()
+  if (!text) return ''
+  if (/^[\[{]/.test(text)) {
+    try {
+      const parsed = JSON.parse(text)
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.text === 'string' && parsed.text.trim()) text = parsed.text.trim()
+        else if (typeof parsed.contenu === 'string' && parsed.contenu.trim()) text = parsed.contenu.trim()
+        else text = flattenText(parsed)
+      }
+    } catch {}
+  }
+  return text
+    .replace(/```[a-z]*\n?([\s\S]*?)```/gi, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '• ')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ($2)')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
 const when = t => t ? new Date(t).toLocaleString('fr-FR') : '—'
 const short = t => t ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''
 const stateLabels = { ready: 'disponible', working: 'en cours', done: 'a livré', blocked: 'bloqué' }
@@ -85,7 +125,8 @@ function messagesHtml(list, group = false) {
     const who = m.role === 'user' ? 'Vous' : (m.role === 'assistant' ? (group ? esc((state.chars.find(c => c.id === m.sender)?.name) || m.sender) : esc(state.current?.name || m.sender)) : m.sender)
     const cls = m.role === 'user' ? 'msg mine' : 'msg'
     const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : ''
-    return `<div class="${cls}"><small>${who} · ${esc(when(m.at))}${m.model ? ' · ' + esc(m.model) : ''} ${badge}</small>${esc(m.body)}</div>`
+    const tools = Array.isArray(m.meta?.tools) && m.meta.tools.length ? `<small class="toolTrace">${m.meta.tools.map(t => 'Outil ' + esc(t.connector) + (t.ok ? ' · ' + esc(String(t.summary || '').slice(0, 140)) : t.refused ? ' · refusé' : ' · échec')).join(' | ')}</small>` : ''
+    return `<div class="${cls}"><small>${who} · ${esc(when(m.at))}${m.model ? ' · ' + esc(m.model) : ''} ${badge}</small>${esc(smoothText(m.body))}${tools}</div>`
   }).join('')
 }
 
