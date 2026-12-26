@@ -241,7 +241,8 @@ async function villeIstat(query) {
   const raw = JSON.parse(files['/data/it-health.json'])
   const release = JSON.parse(files['/data/it-release.json'])
   const codes = release.rows.map(r => r.it_regione)
-  const match = String(query || '').match(/\b(0[1-9]|1\d|20)\b/)
+  const named = String(query || '').match(/\b(?:r[ée]gion|istat)\s*(?:n[°o]\s*)?(0[1-9]|1\d|20)\b/i)
+  const match = named || String(query || '').match(/(?<![A-Za-z0-9-])(0[1-9]|1\d|20)\b/)
   const code = match ? match[1] : (codes.includes('18') ? '18' : codes[0])
   if (!codes.includes(code)) throw Object.assign(Error('Code région ISTAT inconnu : ' + code), { publicMessage: 'Code région ISTAT inconnu : ' + code })
   const rows = raw.filter(([k, r, c]) => r === code && [0, 1].includes(k) && /^\d{6}$/.test(c))
@@ -345,7 +346,7 @@ async function villeMcp(db, query = '') {
   const q = String(query || '')
   const call = /pharmac|atlas_pharmacies/i.test(q) ? 'atlas_pharmacies' : /cycle|atlas_cycle/i.test(q) ? 'atlas_cycle' : null
   if (call) {
-    const match = q.match(/\b(0[1-9]|1\d|20)\b/)
+    const match = q.match(/\b(?:r[ée]gion|istat)\s*(?:n[°o]\s*)?(0[1-9]|1\d|20)\b/i) || q.match(/(?<![A-Za-z0-9-])(0[1-9]|1\d|20)\b/)
     const args = call === 'atlas_pharmacies' && match ? { region: match[1] } : {}
     const out = await rpc('tools/call', { name: call, arguments: args })
     if (out?.isError) throw Object.assign(Error(out?.content?.[0]?.text || 'Outil MCP en erreur'), { publicMessage: out?.content?.[0]?.text || 'Outil MCP en erreur' })
