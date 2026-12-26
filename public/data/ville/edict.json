@@ -13,7 +13,7 @@
     "coutAgent": 40,
     "coutSousAgent": 25,
     "coutRobot": 60,
-    "maxReplanifications": 1
+    "maxReplanifications": 2
   },
   "roles": [
     {

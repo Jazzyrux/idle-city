@@ -120,13 +120,14 @@ function villeEdictCreationItems(text) {
   }
   if (/\brobots?\b/i.test(t)) {
     const f = t.match(/robot[^.]*?\b(?:pour|afin de)\s+([^.]{3,140})/i)
-    items.push({ role: 'gongbu', action: 'creer_robot', titre: 'Fabriquer un robot', nom: nameFor('robot'), fonction: f ? f[1].trim() : '', consigne: t.slice(0, 300), directive: '', bureau: '', parent: '' })
+    const rn = nameFor('robot'), fn = f ? f[1].trim() : 'surveillance et assistance de la ville'
+    items.push({ role: 'gongbu', action: 'creer_robot', titre: 'Fabriquer le robot ' + (rn || 'de service'), nom: rn, fonction: fn, consigne: t.slice(0, 300), directive: `Fabriquer un robot nommé ${rn || 'de service'} pour ${fn}.`, bureau: 'bases', parent: '' })
   }
   if (/\bsous-agents?\b/i.test(t)) {
     const p = t.match(/(?:de|à|pour)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9_-]{1,24})/i)
-    items.push({ role: 'libu_hr', action: 'creer_sous_agent', titre: 'Créer un sous-agent', nom: nameFor('sous-agent'), parent: p ? p[1].toLowerCase() : 'taizi', consigne: t.slice(0, 300), directive: t.slice(0, 300), fonction: '', bureau: '' })
+    items.push({ role: 'libu_hr', action: 'creer_sous_agent', titre: 'Créer le sous-agent ' + (nameFor('sous-agent') || ''), nom: nameFor('sous-agent'), parent: p ? p[1].toLowerCase() : 'taizi', consigne: t.slice(0, 300), directive: t.slice(0, 300), fonction: 'sous-agent délégué', bureau: 'mairie' })
   } else if (/\bagents?\b/i.test(t)) {
-    items.push({ role: 'libu_hr', action: 'creer_agent', titre: 'Créer un agent', nom: nameFor('agent'), consigne: t.slice(0, 300), directive: t.slice(0, 300), fonction: '', bureau: '', parent: '' })
+    items.push({ role: 'libu_hr', action: 'creer_agent', titre: 'Créer l’agent ' + (nameFor('agent') || ''), nom: nameFor('agent'), consigne: t.slice(0, 300), directive: t.slice(0, 300), fonction: 'agent de la ville', bureau: 'mairie', parent: '' })
   }
   return items
 }
@@ -270,7 +271,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
   const rules = await villeEdictRules(db)
   const roles = await villeEdictRoles(db)
   const maxReplans = Number.isFinite(Number(rules.maxReplanifications)) ? Number(rules.maxReplanifications) : 1
-  let attempt = 0, plan = [], resultats = [], rapport = '', etat = 'bloquee'
+  let attempt = 0, plan = [], resultats = [], rapport = '', etat = 'bloquee', dernierMotif = ''
   try {
     while (true) {
       attempt++
@@ -278,7 +279,8 @@ async function villeEdictRun(db, env, tacheId, texte) {
       await villeEdictTrace(db, tacheId, 'zhongshu', 'planification', `Préparation du plan (tentative ${attempt}).`, 1)
       const zRole = await villeEdictRole(db, 'zhongshu')
       const ministeres = roles.filter(r => !['main', 'taizi', 'zhongshu', 'menxia', 'shangshu'].includes(r.id)).map(r => r.id).join(', ')
-      const planPrompt = `Ordre du propriétaire : ${texte}\n\nMinistères disponibles pour les sous-tâches : ${ministeres}.\nRéponds uniquement en JSON : {"taches":[{"role":"...","titre":"...","action":"lecture","consigne":"..."}]}. Actions possibles : lecture, creer_agent, creer_sous_agent, creer_robot.`
+      const rappel = dernierMotif ? `\n\nTon plan précédent a été rejeté par menxia pour ce motif : ${dernierMotif}\nCorrige le plan en conséquence.` : ''
+      const planPrompt = `Ordre du propriétaire : ${texte}\n\nMinistères disponibles pour les sous-tâches : ${ministeres}.\nRéponds uniquement en JSON : {"taches":[{"role":"...","titre":"...","action":"lecture","consigne":"..."}]}. Actions possibles : lecture, creer_agent, creer_sous_agent, creer_robot. Une entrée par sous-tâche, sans doublon, avec une consigne concrète distincte du titre.${rappel}`
       const planOut = await villeEdictModel(db, env, tacheId, 'zhongshu', planPrompt, `Directive de zhongshu : ${zRole?.directive || ''}`, 'planification')
       let parsed = { parsed: false, taches: [] }
       if (planOut.ok) parsed = villeEdictParsePlan(planOut.text, roles)
@@ -294,7 +296,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         revue = { approuve: false, motif: 'Plan vide : aucune sous-tâche concrète à exécuter.' }
         await villeEdictTrace(db, tacheId, 'menxia', 'rejet', revue.motif, 0)
       } else {
-        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse s'il est vide ou sans consigne concrète. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
+        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète ou incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
         const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
         const data = revOut.ok ? villeEdictJson(revOut.text) : null
         const approuve = data && typeof data === 'object' && !Array.isArray(data) ? (data.approuve === true || data.approuve === 'true' || data.ok === true) : true
@@ -304,6 +306,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
       }
       await sql(db, 'UPDATE ville_edict_taches SET revue=?,revue_motif=? WHERE id=?', revue.approuve ? 'approuve' : 'rejete', revue.motif, tacheId).run()
       if (!revue.approuve) {
+        dernierMotif = revue.motif
         await villeEdictSetState(db, tacheId, 'rejetee')
         if (attempt <= maxReplans) {
           await villeEdictTrace(db, tacheId, 'menxia', 'retour', 'Rejet renvoyé à zhongshu pour replanification.', 0)
@@ -340,7 +343,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         if (!mCh) {
           const motif = `Rôle inconnu : ${role}.`
           await villeEdictTrace(db, tacheId, 'shangshu', 'refus', motif, 0)
-          resultats.push({ role, titre: item.titre, action: item.action, ok: false, texte: motif })
+          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: motif })
           continue
         }
         const consigne = item.consigne || item.titre || texte
