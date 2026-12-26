@@ -40,9 +40,14 @@ while(!await ready()){
 }
 const GATEWAY=openClaw(env)
 if(!GATEWAY)throw Error('Local gateway required')
+mkdirSync(resolve(root,'.gev'),{recursive:true})
+mkdirSync(resolve(root,'.starnet-workspace'),{recursive:true})
+process.env.ATLAS_DATA_ROOT=root
 const DB=openDB(resolve(root,'city.sqlite'))
 const services={DB,GATEWAY,DESK_CHAT:chatService({},GATEWAY),DESK_WEB:sessionPool({IDLE_CHROMIUM:process.env.IDLE_CHROMIUM,IDLE_FETCH:process.env.IDLE_FETCH})}
 const request=(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)
+await request('/api/ville/personnages').catch(()=>{})
+await request('/api/starnet/status').catch(()=>{})
 const server=http.createServer(async(req,res)=>{
  try{
   const host=req.headers.host
@@ -56,6 +61,12 @@ const server=http.createServer(async(req,res)=>{
  }catch{res.writeHead(500).end()}
 })
 server.listen(3000,process.env.ATLAS_BIND||'127.0.0.1',()=>console.log('ATLAS READY'))
+let waking=false
+setInterval(async()=>{
+ if(waking)return
+ waking=true
+ try{await request('/api/ville/wake',{method:'POST',headers:{'x-city':'1'}})}catch{}finally{waking=false}
+},60000)
 let running=false
 if(process.env.ATLAS_AUTO==='1')setInterval(async()=>{
  if(running)return

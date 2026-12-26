@@ -191,6 +191,7 @@ async function starnetRead(pathname, url) {
 }
 
 async function starnetApi(req, env, url) {
+  if (env?.DB) await syncWorkspaceState(env.DB)
   const pathname = url.pathname.replace(/^\/api\/starnet/, '').replace(/\/+$/, '') || '/';
   if (pathname === '/produce') {
     if (req.method !== 'POST') return starnetReply({ error: 'POST attendu.' }, 405);

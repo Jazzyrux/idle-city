@@ -1,6 +1,6 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
-COPY index.html starnet.html openclaw.html ./
+COPY index.html ./
 COPY scripts/build.mjs scripts/
 COPY public public
 COPY src src
@@ -15,14 +15,13 @@ ENV NODE_ENV=production ATLAS_BIND=0.0.0.0 OPENCLAW_NO_AUTO_UPDATE=1 DO_NOT_TRAC
 RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-certificates curl libgomp1 tini && rm -rf /var/lib/apt/lists/* \
  && npm install --ignore-scripts --omit=optional --no-audit --no-fund openclaw@2026.12.19 playwright-core@1.62.1 node-llama-cpp@3.22.5 @node-llama-cpp/linux-x64@3.22.5 \
  && npm rebuild openclaw --foreground-scripts \
- && npm cache clean --force && mkdir /data && chown node:node /data && echo '{"type":"module"}' > package.json
+ && npm cache clean --force && mkdir /data && chown node:node /data && ln -s /data/.gev /app/.gev && ln -s /data/.starnet-workspace /app/.starnet-workspace && echo '{"type":"module"}' > package.json
 COPY --from=build /app/dist/server/index.js dist/server/index.js
 COPY --from=build /app/dist/drizzle drizzle
 COPY services services
 COPY data data
 COPY docs docs
 COPY scripts/vps.mjs scripts/desk.mjs scripts/gateway.mjs scripts/idle-inference.mjs scripts/db.mjs scripts/openclaw-profile.mjs scripts/
-RUN mkdir -p /app/.gev/starnet && chown -R node:node /app/.gev
 USER node
 RUN node --check scripts/vps.mjs && node -e "import('./dist/server/index.js').then(m=>{if(!m.default.fetch)process.exit(1)})" && node -e "require('playwright-core');import('node-llama-cpp').then(m=>m.getLlama({gpu:false,build:'never'}))"
 VOLUME ["/data"]
