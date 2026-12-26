@@ -43,7 +43,7 @@ export function settle(state,list){
 }
 export function venue(city,zone){return city.venues[zone]||'prairie'}
 export const projects={
- prairie:['Prairie',0,0],jardin:['Jardin partagé',340,3],festival:['Kiosque musical',420,4],atelier:['Fabrique',430,5],sport:['Club nautique',420,4]
+ prairie:['Prairie',0,0],jardin:['Jardin partagé',340,3],festival:['Kiosque musical',520,5],atelier:['Fabrique',650,6],sport:['Club nautique',420,4]
 }
 export function build(state,zone,key){
  const c=state.life,p=Object.hasOwn(projects,key)&&projects[key]
@@ -137,6 +137,50 @@ export function catchup(state,now){
  return {days:Math.min(30,Math.floor(ms/DAY)),elapsed:ms%DAY}
 }
 export function daylight(h){
- return t2(t)
- function t2(t){return t}
+ // Smooth dawn and dusk between 05:30 and 21:30.
+ if(h<=5.5||h>=21.5)return 0
+ if(h<7)return (h-5.5)/1.5
+ if(h>20)return (21.5-h)/1.5
+ return 1
+}
+export function services(s,list){
+ const c=s.life
+ // Convert existing utilities to shared capacity once. Keep old lots intact.
+ c.capacity??=48+Math.min(...[6,7].map(type=>(s.tiles||[]).filter(v=>v===type).length))*24
+ const supply=Math.min(1,(c.capacity+24*(c.extensions||0))/Math.max(1,list.reduce((n,a)=>n+(a.robot?2:1),0)))
+ const happy=list.reduce((n,a)=>n+c.records[a.key][0],0)/Math.max(1,list.length)
+ return {supply,happy}
+}
+
+// Fabrication is simulated and cannot launch a process, grant a permission or create a task.
+export function companions(c){
+ return (c.machines||[]).map((m,i)=>({key:'m'+i,name:'Rivet '+(i+1),creator:m.author,office:'Fabrique · simulation',robot:true,simulated:true}))
+}
+export function manufacture(s,list,stats){
+ const c=s.life
+ if(s.day%3||list.length>=192||stats.supply<.65||s.cash<1420)return
+ c.machines??=[]
+ const eligible=list.filter(a=>!a.robot&&venue(c,a.zone)==='atelier'&&c.records[a.key][1]>=35&&!c.machines.some(m=>m.key===a.key))
+ const maker=eligible.sort((a,b)=>c.records[b.key][2]-c.records[a.key][2])[0]
+ if(!maker)return
+ c.machines.push({key:maker.key,author:maker.i,day:s.day})
+ s.cash-=220
+ return maker
+}
+
+// Each row shares a bridge-connected road. The two semicircles ensure a
+// continuous heading on both return lanes. Units are metres in scene space.
+export function shuttle(row,columns,index,total,time){
+ const z=origin(4*row)[1],left=origin(4*row+columns-1)[0]-5.18
+ const right=origin(4*row)[0]+5.18,span=right-left,r=.145,arc=Math.PI*r
+ const length=2*(span+arc)
+ const p=(time*.0014+length*index/total+row*3.8)%length
+ if(p<span)return [left+p,z-r,0]
+ if(p<span+arc){
+  const a=(p-span)/r
+  return [right+r*Math.sin(a),z-r*Math.cos(a),-a]
+ }
+ if(p<2*span+arc)return [right-(p-span-arc),z+r,-Math.PI]
+ const a=(p-2*span-arc)/r
+ return [left-r*Math.sin(a),z+r*Math.cos(a),-Math.PI-a]
 }
