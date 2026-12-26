@@ -56,7 +56,7 @@ async function api(path, body) {
 }
 
 let dialog, mounted = false
-let state = { tab: 'personnages', char: null, channel: null, org: null, chars: [], canaux: [], taches: [], approbations: [], executions: [], livrables: [], modeles: null, messages: [], memory: [], busy: false, error: '', notice: '' }
+let state = { tab: 'personnages', char: null, channel: null, org: null, chars: [], canaux: [], taches: [], approbations: [], executions: [], livrables: [], modeles: null, edict: null, messages: [], memory: [], busy: false, error: '', notice: '' }
 let refreshTimer = null
 
 function ensureDialog() {
@@ -70,15 +70,19 @@ function ensureDialog() {
   dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close() })
 }
 
-export function openVille({ personnage = null, channel = null } = {}) {
+export function openVille({ personnage = null, channel = null, tab = null } = {}) {
   ensureDialog()
   state.char = personnage
   state.channel = channel
-  state.tab = personnage || channel ? 'thread' : (state.tab === 'thread' ? 'personnages' : state.tab)
+  state.tab = tab || (personnage || channel ? 'thread' : (state.tab === 'thread' ? 'personnages' : state.tab))
   if (!dialog.open) dialog.showModal()
   render()
   load()
-  if (!refreshTimer) refreshTimer = setInterval(() => { if (dialog.open && !state.busy && (state.tab === 'thread' || state.tab === 'taches')) refreshThread() }, 8000)
+  if (!refreshTimer) refreshTimer = setInterval(() => {
+    if (!dialog.open || state.busy) return
+    if (state.tab === 'ordonner') refreshEdict()
+    else if (state.tab === 'thread' || state.tab === 'taches') refreshThread()
+  }, 4000)
 }
 window.addEventListener('open-ville', e => openVille(e.detail || {}))
 
@@ -86,6 +90,12 @@ async function load() {
   try {
     if (!state.org) state.org = await api('/organisation')
     if (state.tab === 'thread' && (state.char || state.channel)) return await refreshThread()
+    if (state.tab === 'ordonner') {
+      const [e, m] = await Promise.all([api('/edict'), api('/messages?channel=person:taizi')])
+      state.edict = e; state.messages = m.messages
+      state.error = ''
+      return render()
+    }
     const [list, canaux] = await Promise.all([api('/personnages'), api('/canaux')])
     state.chars = list.personnages
     state.canaux = canaux.canaux
@@ -118,13 +128,13 @@ async function refreshThread() {
   render()
 }
 
-function messagesHtml(list, group = false) {
+function messagesHtml(list, group = false, whoName = '') {
   if (!list.length) return '<p class="muted">Aucun échange pour le moment. Écrivez votre premier message.</p>'
   return list.map(m => {
     if (m.sender === 'systeme') return `<div class="msg err"><small>Système · ${esc(when(m.at))}</small>${esc(m.body)}</div>`
-    const who = m.role === 'user' ? 'Vous' : (m.role === 'assistant' ? (group ? esc((state.chars.find(c => c.id === m.sender)?.name) || m.sender) : esc(state.current?.name || m.sender)) : m.sender)
+    const who = m.role === 'user' ? 'Vous' : (m.role === 'assistant' ? (group ? esc((state.chars.find(c => c.id === m.sender)?.name) || m.sender) : esc(whoName || state.current?.name || m.sender)) : m.sender)
     const cls = m.role === 'user' ? 'msg mine' : 'msg'
-    const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : ''
+    const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'sous-agent' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : m.kind === 'ordre' ? '<span class="tag">ordre</span>' : m.kind === 'rapport' ? '<span class="tag">rapport</span>' : ''
     const tools = Array.isArray(m.meta?.tools) && m.meta.tools.length ? `<small class="toolTrace">${m.meta.tools.map(t => 'Outil ' + esc(t.connector) + (t.ok ? ' · ' + esc(String(t.summary || '').slice(0, 140)) : t.refused ? ' · refusé' : ' · échec')).join(' | ')}</small>` : ''
     return `<div class="${cls}"><small>${who} · ${esc(when(m.at))}${m.model ? ' · ' + esc(m.model) : ''} ${badge}</small>${esc(smoothText(m.body))}${tools}</div>`
   }).join('')
@@ -181,6 +191,46 @@ function threadView() {
   </form>`
 }
 
+const etatLabels = { recue: 'reçue', planifiee: 'planifiée', en_revue: 'en revue', rejetee: 'rejetée', distribuee: 'distribuée', en_cours: 'en cours', bloquee: 'bloquée', terminee: 'terminée' }
+const actionLabels = { reception: 'réception', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
+async function refreshEdict() {
+  try {
+    const [e, m] = await Promise.all([api('/edict'), api('/messages?channel=person:taizi')])
+    state.edict = e; state.messages = m.messages; state.error = ''
+  } catch (e) { state.error = e.message }
+  const active = document.activeElement
+  if (state.tab === 'ordonner' && !(active && dialog.contains(active) && ['TEXTAREA', 'INPUT'].includes(active.tagName))) render()
+}
+function ordonnerView() {
+  const e = state.edict
+  const roleName = id => e?.roles?.find(r => r.id === (id === 'main' ? 'taizi' : id))?.nom || (id === 'main' ? 'Main' : id)
+  const head = `<header class="threadTop"><div><b>♛ Taizi · point d'entrée de la ville</b><small>Une conversation simple reçoit une réponse. Un ordre crée une tâche réelle : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.</small></div></header>`
+  const thread = `<div id="thread" class="thread ordThread" role="log" aria-live="polite">${messagesHtml(state.messages, false, 'Taizi')}</div>`
+  const form = `<form id="composeOrdonner" class="compose ordCompose"><textarea name="text" rows="2" maxlength="1500" placeholder="Donner un ordre à Taizi (ex. Crée un robot nommé Rivet pour surveiller les sources, puis fais un rapport sur les pharmacies ISTAT de la région 18)…" aria-label="Ordre à Taizi" ${state.busy ? 'disabled' : ''}></textarea><button type="submit" class="primary" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Taizi réfléchit…' : 'Ordonner'}</button></form>`
+  const alerts = `${state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}${state.notice ? `<p class="okline" role="status">${esc(state.notice)}</p>` : ''}`
+  if (!e) return head + thread + alerts + form + '<p class="muted">Chargement des tâches et de la ville autonome…</p>'
+  const c = e.compteurs
+  const cadres = `<section class="edictRules"><h3>Ville autonome · cadres affichés</h3>
+    <p class="muted">${c.agents} / ${c.plafondAgents} agents · ${c.robots} / ${c.plafondRobots} robots · coût : agent ${c.coutAgent} ₳, sous-agent ${c.coutSousAgent} ₳, robot ${c.coutRobot} ₳. Chaque création est enregistrée par libu_hr et débitée du budget du bureau.</p>
+    <div class="cards">${e.budgets.map(b => `<div class="card"><b>${esc(b.label)}</b><small>${b.depense} / ${b.budget} ₳ dépensés · reste ${b.restant} ₳</small></div>`).join('')}</div>
+    <details class="tools"><summary>Les ${e.roles.length} rôles du pack Edict et leurs directives</summary><ul class="mem">${e.roles.map(r => `<li><small>${esc(r.id)} · ${esc(r.office)} · peut parler à : ${esc((r.peutParlerA || []).join(', ') || '—')}</small><b>${esc(r.nom)}</b> · ${esc(r.titre)}<br>${esc(r.directive)}</li>`).join('')}</ul></details></section>`
+  const taches = e.taches.length ? e.taches.map(t => `<article class="edictTask">
+      <div class="taskHead"><b>#${t.id} · ${esc(t.titre)}</b><span class="tag">${esc(etatLabels[t.etat] || t.etat)}</span></div>
+      <small>${esc(when(t.cree))} · ${t.plan.length} sous-tâche(s)${t.revue ? ' · revue : ' + (t.revue === 'approuve' ? 'approuvé' : 'rejeté') : ''}${t.revue_motif ? ' — ' + esc(t.revue_motif) : ''}</small>
+      <ol class="trace">${t.trace.map(x => `<li class="${x.ok ? 'ok' : 'ko'}"><b>${esc(roleName(x.role))}</b> · ${esc(actionLabels[x.action] || x.action)} — ${esc(x.detail)}</li>`).join('') || '<li>En attente de la première étape.</li>'}</ol>
+      ${t.rapport ? `<div class="rapport">${esc(smoothText(t.rapport))}</div>` : ''}
+    </article>`).join('') : '<p class="muted">Aucune tâche pour le moment. Donnez un ordre à Taizi.</p>'
+  const robots = e.robots.map(r => `<article><b>${esc(r.nom)}</b> · ${esc(r.fonction)}<small>${esc(when(r.at))} · fabriqué par ${esc(roleName(r.cree_par))} · ${esc(r.statut)} · ${r.cout} ₳${r.tache ? ' · tâche #' + r.tache : ''}</small></article>`).join('') || '<p class="muted">Aucun robot fabriqué.</p>'
+  const agents = e.agents.map(a => `<article><b>${esc(a.nom)}</b> · ${esc(a.type)}<small>${esc(when(a.at))} · ${esc(a.id)} · bureau ${esc(a.bureau || '—')}${a.parent ? ' · parent ' + esc(a.parent) : ''} · ${a.cout} ₳${a.tache ? ' · tâche #' + a.tache : ''}</small></article>`).join('') || '<p class="muted">Aucun agent créé pour le moment.</p>'
+  return `${head}${thread}${alerts}${form}
+    <h3>Tâches en cours et terminées · ${e.taches.length}</h3>
+    <p class="muted">Trajet réel : ordre → taizi → zhongshu (plan) → menxia (approbation ou rejet motivé) → shangshu (distribution) → ministères → rapport final.</p>
+    ${taches}
+    ${cadres}
+    <h3>Robots · ${e.robots.length}</h3><div class="cards">${robots}</div>
+    <h3>Agents créés · ${e.agents.length}</h3><div class="cards">${agents}</div>`
+}
+
 function listView() {
   const org = state.org
   if (!org) return '<p>Chargement de l’organisation…</p>'
@@ -220,12 +270,12 @@ function listView() {
 
 function render() {
   if (!dialog) return
-  const tabs = [['personnages', 'Personnages'], ['canaux', 'Canaux'], ['taches', 'Tâches'], ['journal', 'Journal'], ['modeles', 'Modèles'], ['starnet', 'StarNet']]
+  const tabs = [['ordonner', 'Ordonner'], ['personnages', 'Personnages'], ['canaux', 'Canaux'], ['taches', 'Tâches'], ['journal', 'Journal'], ['modeles', 'Modèles'], ['starnet', 'StarNet']]
   const inThread = state.tab === 'thread'
   dialog.innerHTML = `<div class="villeWrap ${inThread ? 'inThread' : ''}">
     <div class="villeHead"><strong>Idle City · OpenClaw</strong><button type="button" class="mini" data-act="close" aria-label="Fermer">Fermer ×</button></div>
     ${inThread ? '' : `<nav class="vtabs" aria-label="Sections">${tabs.map(([id, label]) => `<button type="button" data-tab="${id}" aria-pressed="${state.tab === id}">${label}</button>`).join('')}</nav>`}
-    <main class="vbody">${inThread ? threadView() : listView()}</main>
+    <main class="vbody">${state.tab === 'ordonner' ? ordonnerView() : inThread ? threadView() : listView()}</main>
     ${!inThread && state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}
   </div>`
   bind()
@@ -275,6 +325,28 @@ function bind() {
       state.error = err.message
       try { const d = state.char ? await api('/personnages?id=' + encodeURIComponent(state.char)) : await api('/messages?channel=' + encodeURIComponent(state.channel)); state.messages = d.messages || state.messages } catch {}
     } finally { state.busy = false; render(); refreshThread().then(() => { const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight }) }
+  }
+  const ord = dialog.querySelector('#composeOrdonner')
+  if (ord) ord.onsubmit = async e => {
+    e.preventDefault()
+    const text = ord.elements.text.value.trim()
+    if (!text || state.busy) return
+    state.busy = true; state.error = ''; state.notice = 'Taizi lit votre message…'
+    render()
+    try {
+      const r = await api('/edict/ordre', { text })
+      state.messages = r.messages || state.messages
+      if (r.tache) state.notice = `Tâche n°${r.tache} créée et transmise à zhongshu.`
+    } catch (err) {
+      state.error = err.message
+      try { const d = await api('/messages?channel=person:taizi'); state.messages = d.messages || state.messages } catch {}
+    } finally {
+      state.busy = false
+      try { state.edict = await api('/edict') } catch {}
+      render()
+      const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight
+      if (state.edict?.taches?.some(t => !['terminee', 'rejetee', 'bloquee'].includes(t.etat))) setTimeout(() => { if (state.tab === 'ordonner' && dialog.open) refreshEdict() }, 3000)
+    }
   }
   const remember = dialog.querySelector('[data-form="remember"]')
   if (remember) remember.onsubmit = async e => {
@@ -347,4 +419,6 @@ async function wake() {
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-parler]')
   if (b) { e.preventDefault(); openVille({ personnage: b.dataset.parler }) }
+  const o = e.target.closest('[data-ordonner]')
+  if (o) { e.preventDefault(); openVille({ tab: 'ordonner' }) }
 })

@@ -1,0 +1,203 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {openDB} from '../scripts/db.mjs'
+import worker from '../dist/server/index.js'
+
+function makeModel(plan) {
+  const calls = []
+  const model = async input => {
+    calls.push(input)
+    const id = input.personnage.id
+    if (id === 'taizi' || id === 'main') return { text: `${input.personnage.name} enregistre l'ordre et crée la tâche.`, model: 'mock-edict' }
+    if (id === 'zhongshu') {
+      const text = plan === undefined
+        ? JSON.stringify({ taches: [
+          { role: 'hubu', titre: 'Lire ISTAT', consigne: 'Pharmacies ISTAT de la région 18' },
+          { role: 'bingbu', titre: 'Vérifier', consigne: 'Vérifie les pharmacies ISTAT de la région 18' },
+        ] })
+        : typeof plan === 'function' ? plan(input) : plan
+      return { text, model: 'mock-edict' }
+    }
+    if (id === 'menxia') return { text: JSON.stringify({ approuve: true, motif: 'Plan complet et concret.' }), model: 'mock-edict' }
+    if (id === 'shangshu') return { text: 'Rapport final compilé à partir des résultats réels.', model: 'mock-edict' }
+    return { text: `${input.personnage.name} a exécuté la sous-tâche.`, model: 'mock-edict' }
+  }
+  return { model, calls }
+}
+
+function fixture({ plan, extra = {}, withModel = true } = {}) {
+  const DB = openDB()
+  const { model, calls } = makeModel(plan)
+  const env = { DB, ...(withModel ? { VILLE_MODEL: model } : {}), ...extra }
+  const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+  const getJson = async path => {
+    const r = await request(path)
+    assert.equal(r.status, 200, path + ' → ' + r.status)
+    return r.json()
+  }
+  return { DB, env, calls, request, getJson }
+}
+
+test('Edict · les 12 rôles du pack sont des personnages réels en base, rattachés aux bureaux existants', async () => {
+  const { DB, getJson } = fixture()
+  const edict = await getJson('/edict')
+  assert.equal(edict.roles.length, 12)
+  const ids = edict.roles.map(r => r.id)
+  for (const id of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr', 'zaochao', 'main']) assert.ok(ids.includes(id), id)
+  const org = await getJson('/organisation')
+  const list = await getJson('/personnages')
+  for (const role of edict.roles) {
+    assert.ok(role.directive && role.directive.length > 30, 'directive écrite pour ' + role.id)
+    assert.ok(Array.isArray(role.peutParlerA), 'matrice de permissions pour ' + role.id)
+    assert.ok(org.bureaux.some(b => b.id === role.office), 'bureau existant pour ' + role.id)
+    const ch = list.personnages.find(p => p.id === role.id)
+    assert.ok(ch, 'personnage en base : ' + role.id)
+    assert.equal(ch.instruction, role.directive)
+  }
+  const taizi = await getJson('/personnages?id=taizi')
+  assert.equal(taizi.personnage.directive, edict.roles.find(r => r.id === 'taizi').directive)
+  assert.equal(DB.prepare('SELECT COUNT(*) n FROM ville_personnages').first().n, list.personnages.length)
+  // Compatibilité : l'ancien rôle main existe et parle comme taizi.
+  assert.ok(edict.roles.some(r => r.id === 'main' && r.directive.includes('taizi')))
+  // Les règles de la ville autonome sont en base et affichées par l'API.
+  assert.equal(edict.compteurs.plafondAgents, 48)
+  assert.equal(edict.compteurs.plafondRobots, 8)
+  assert.ok(edict.budgets.length === org.bureaux.length && edict.budgets.every(b => b.budget > 0))
+})
+
+test('Edict · une conversation simple avec Taizi reçoit une réponse sans créer de tâche', async () => {
+  const { DB, calls, request, getJson } = fixture()
+  const r = await (await request('/edict/ordre', { text: 'Salut, comment va la ville ?' })).json()
+  assert.equal(r.ok, true)
+  assert.equal(r.tache, undefined)
+  assert.match(r.messages.at(-1).body, /Taizi/)
+  assert.equal(calls.at(-1).personnage.id, 'taizi')
+  assert.equal(DB.prepare('SELECT COUNT(*) n FROM ville_edict_taches').first().n, 0)
+  const edict = await getJson('/edict')
+  assert.equal(edict.taches.length, 0)
+})
+
+test('Edict · un ordre réel à Taizi traverse tout le flux et laisse une trace en base', async () => {
+  const { DB, calls, request, getJson } = fixture()
+  const r = await (await request('/edict/ordre', { text: 'Fais un rapport sur les pharmacies ISTAT de la région 18.' })).json()
+  assert.equal(r.ok, true)
+  assert.ok(r.tache, 'une tâche réelle est créée')
+  const edict = await getJson('/edict')
+  const t = edict.taches.find(x => x.id === r.tache)
+  assert.equal(t.etat, 'terminee')
+  assert.equal(t.plan.length, 2)
+  assert.equal(t.revue, 'approuve')
+  assert.match(t.rapport, /Bilan shangshu : 2\/2 sous-tâche\(s\) réussie\(s\)/)
+  const roles = t.trace.map(x => x.role)
+  for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu']) assert.ok(roles.includes(role), 'trace de ' + role)
+  assert.ok(t.trace.some(x => x.role === 'menxia' && x.action === 'approbation' && x.detail.includes('Plan complet')))
+  // Les rôles ont réellement été appelés au modèle.
+  const called = calls.map(c => c.personnage.id)
+  for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu']) assert.ok(called.includes(role), 'modèle appelé pour ' + role)
+  // Un outil réel a été appelé par un ministère et tracé dans le journal des exécutions.
+  const journal = await getJson('/executions')
+  assert.ok(journal.executions.some(e => e.kind === 'outil' && e.tool === 'istat' && e.personnage === 'hubu' && e.ok === 1))
+  assert.ok(DB.prepare('SELECT COUNT(*) n FROM ville_edict_trace WHERE tache=?').bind(r.tache).first().n >= 8)
+  assert.ok(DB.prepare("SELECT COUNT(*) n FROM ville_edict_taches WHERE etat='terminee'").first().n === 1)
+  // Le rapport final arrive dans le fil de Taizi.
+  const taizi = await getJson('/personnages?id=taizi')
+  assert.ok(taizi.messages.some(m => m.kind === 'rapport' && m.body.includes('Tâche n°' + r.tache)))
+})
+
+test('Edict · menxia refuse vraiment un plan vide et le renvoie à zhongshu', async () => {
+  const { request, getJson } = fixture({ plan: JSON.stringify({ taches: [] }) })
+  const r = await (await request('/edict/ordre', { text: 'Prépare un rapport sur les pharmacies de la région 18.' })).json()
+  assert.ok(r.tache)
+  const edict = await getJson('/edict')
+  const t = edict.taches.find(x => x.id === r.tache)
+  assert.equal(t.etat, 'rejetee')
+  assert.equal(t.plan.length, 0)
+  assert.equal(t.revue, 'rejete')
+  assert.match(t.revue_motif, /Plan vide/)
+  assert.ok(t.trace.some(x => x.role === 'menxia' && x.action === 'rejet' && x.ok === 0 && /Plan vide/.test(x.detail)))
+  assert.ok(t.trace.some(x => x.role === 'menxia' && x.action === 'retour'), 'le rejet retourne en planification')
+  // Aucune sous-tâche n'a été exécutée après un plan vide.
+  assert.ok(!t.trace.some(x => x.role === 'hubu' || x.role === 'shangshu'))
+})
+
+test('Edict · la matrice de permissions bloque shangshu vers un rôle hors ministères', async () => {
+  const { request, getJson } = fixture({ plan: JSON.stringify({ taches: [{ role: 'inconnu', titre: 'Sous-tâche hors matrice', consigne: 'Faire quelque chose.' }] }) })
+  const r = await (await request('/edict/ordre', { text: 'Organise une mission de contrôle.' })).json()
+  const t = (await getJson('/edict')).taches.find(x => x.id === r.tache)
+  assert.equal(t.etat, 'bloquee')
+  assert.equal(t.rapport.startsWith('Bilan shangshu : 0/1'), true)
+  assert.ok(t.trace.some(x => x.role === 'shangshu' && x.action === 'refus' && /matrice de permissions/.test(x.detail)))
+})
+
+test('Edict · la ville crée seule agents, sous-agents et robots, avec coût, plafonds et budget par bureau', async () => {
+  const { DB, request, getJson } = fixture()
+  // Agent créé et enregistré par libu_hr.
+  const agent = await (await request('/edict/creer', { type: 'agent', nom: 'Veilleur Nord', role: 'Veilleur des sources', directive: 'Surveille les sources réelles du nord.', bureau: 'source', par: 'libu_hr' })).json()
+  assert.equal(agent.ok, true)
+  assert.equal(agent.cout, 40)
+  const list = await getJson('/personnages')
+  const created = list.personnages.find(p => p.id === agent.cible)
+  assert.ok(created, 'le nouvel agent sort de ville_personnages')
+  assert.equal(created.bureau, 'Bureau des sources')
+  assert.equal(created.instruction, 'Surveille les sources réelles du nord.')
+  assert.equal(DB.prepare('SELECT COUNT(*) n FROM ville_edict_creations WHERE cible=?').bind(agent.cible).first().n, 1)
+  // Sous-agent rattaché à taizi, visible dans son fil.
+  const sub = await (await request('/edict/creer', { type: 'sous-agent', nom: 'Auxiliaire Orion', parent: 'taizi', directive: 'Assiste Taizi dans le tri des ordres.', par: 'libu_hr' })).json()
+  assert.equal(sub.ok, true)
+  const taizi = await getJson('/personnages?id=taizi')
+  assert.ok(taizi.messages.some(m => m.kind === 'sous-agent' && m.body.includes('Auxiliaire Orion')))
+  const subChar = (await getJson('/personnages?id=' + sub.cible)).personnage
+  assert.equal(subChar.parent, 'taizi')
+  // Robot produit par un agent, avec fonction, coût et statut ; il remonte dans la liste de la carte.
+  const robot = await (await request('/edict/creer', { type: 'robot', nom: 'Rivet', role: 'Surveiller les sources', par: 'gongbu' })).json()
+  assert.equal(robot.ok, true)
+  assert.equal(robot.cout, 60)
+  const edict = await getJson('/edict')
+  assert.equal(edict.robots.length, 1)
+  assert.equal(edict.robots[0].nom, 'Rivet')
+  assert.equal(edict.robots[0].statut, 'actif')
+  assert.match(edict.robots[0].fonction, /Surveiller les sources/)
+  assert.equal(edict.compteurs.robots, 1)
+  assert.ok(edict.agents.some(a => a.id === agent.cible && a.type === 'agent'))
+  assert.ok(edict.agents.some(a => a.id === sub.cible && a.type === 'sous-agent' && a.parent === 'taizi'))
+  // La carte lit les robots réels de la base.
+  const feed = await (await worker.fetch(new Request('https://local/src/feed.js'), { DB })).text()
+  assert.match(feed, /\/api\/ville\/edict/)
+  assert.match(feed, /base\.robots=/)
+  const life = await (await worker.fetch(new Request('https://local/src/life.js'), { DB })).text()
+  assert.match(life, /staff\?\.robots/)
+  // Plafond de robots : un second robot est refusé.
+  DB.prepare("UPDATE ville_edict_regles SET valeur='1' WHERE cle='plafondRobots'").bind().run()
+  const cap = await request('/edict/creer', { type: 'robot', nom: 'Rivet 2', role: 'Trop de robots', par: 'gongbu' })
+  assert.equal(cap.status, 409)
+  assert.match((await cap.json()).error, /Plafond de robots/)
+  // Budget par bureau : le bureau des sources a déjà dépensé 40 ₳ ; avec 50 ₳ de budget, un nouvel agent est refusé.
+  DB.prepare("UPDATE ville_edict_regles SET valeur='50' WHERE cle='budgetParBureau'").bind().run()
+  const broke = await request('/edict/creer', { type: 'agent', nom: 'Agent en trop', directive: 'Ne doit pas passer.', bureau: 'source', par: 'libu_hr' })
+  assert.equal(broke.status, 409)
+  assert.match((await broke.json()).error, /Budget du bureau/)
+})
+
+test('Edict · un ordre de création fait fabriquer un robot par gongbu pendant la tâche', async () => {
+  const { request, getJson } = fixture({ plan: JSON.stringify({ taches: [{ role: 'libu', titre: 'Documenter le robot', consigne: 'Rédige la fiche du robot Boussole.' }] }) })
+  const r = await (await request('/edict/ordre', { text: 'Crée un robot nommé Boussole pour surveiller les sources.' })).json()
+  assert.ok(r.tache)
+  const edict = await getJson('/edict')
+  const t = edict.taches.find(x => x.id === r.tache)
+  assert.equal(t.etat, 'terminee')
+  assert.match(t.rapport, /Bilan shangshu : 2\/2/)
+  assert.ok(t.trace.some(x => x.role === 'gongbu' && x.action === 'creer_robot' && x.ok === 1 && /Boussole/.test(x.detail)))
+  assert.ok(edict.robots.some(x => x.nom === 'Boussole' && x.cree_par === 'gongbu'))
+  const agent = await (await request('/edict/creer', { type: 'agent', nom: 'Sentinelle Sud', directive: 'Garde les sources du sud.', parent: 'hubu', par: 'libu_hr' })).json()
+  assert.equal(agent.ok, true)
+  assert.equal(agent.agent.parent, 'hubu')
+})
+
+test('Edict · données du pack dans un seul fichier et migration dédiée', async () => {
+  const pack = JSON.parse(await (await worker.fetch(new Request('https://local/data/ville/edict.json'), { DB: openDB() })).text())
+  assert.equal(pack.roles.length, 12)
+  assert.ok(pack.roles.every(r => r.directive && r.peutParlerA))
+  const sql = await (await worker.fetch(new Request('https://local/src/ville.js'), { DB: openDB() })).text()
+  assert.match(sql, /data-ordonner/)
+  assert.match(sql, /composeOrdonner/)
+})
