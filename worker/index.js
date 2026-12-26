@@ -21,7 +21,7 @@ async function ensureSchema(db){
    const done=new Set((await db.prepare('SELECT name FROM migrations').all()).results.map(r=>r.name))
    for(const [name,text] of migrations){
     if(done.has(name))continue
-    const table=/CREATE TABLE (?:IF NOT EXISTS )?(\\w+)/.exec(text)?.[1]
+    const table=/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/.exec(text)?.[1]
     if(table&&await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(table).first()){
      await db.prepare('INSERT OR IGNORE INTO migrations(name) VALUES (?)').bind(name).run()
      continue
