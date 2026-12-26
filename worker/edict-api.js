@@ -44,8 +44,17 @@ async function villeEdictOrderReply(db, env, text) {
 async function edictApi(req, env, url) {
   const db = env.DB
   await ensureVille(db)
+  // Les directives du pack Édict font foi : elles sont resynchronisées en base.
+  try {
+    const pack = JSON.parse(files['/data/ville/edict.json'])
+    for (const r of pack.roles || []) {
+      await sql(db, 'UPDATE ville_edict_roles SET nom=?,titre=?,directive=?,office=?,peut_parler_a=?,profil=? WHERE id=?',
+        r.name, r.titre, r.directive, r.office, JSON.stringify(r.peutParlerA || []), Number(r.profile) || 0, r.id).run()
+    }
+  } catch {}
   const pathname = url.pathname.replace(/^\/api\/ville\/edict/, '').replace(/\/+$/, '') || '/'
   if (req.method === 'GET' && pathname === '/') return VILLE_JSON(await villeEdictOverview(db))
+  if (req.method === 'GET' && pathname === '/livraisons') return VILLE_JSON({ ok: true, dossier: 'data/atlas/idle-it', livraisons: await villeAtlasReadDeliveries() })
   if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
   if (req.headers.get('x-city') !== '1' || (req.headers.has('origin') && req.headers.get('origin') !== url.origin)) return villeError('Origine refusée', 403)
   let body

@@ -49,7 +49,7 @@ function villeEdictIsOrder(text) {
   const t = String(text || '').trim()
   if (!t) return false
   if (/^\/(?:ordre|edict)\b/i.test(t)) return true
-  const action = /\b(ordonne|ordre|mission|cr[ée]e|cr[ée]er|fabrique|produis|lance|organise|planifie|pr[ée]pare|v[ée]rifie|analyse|mesure|distribue|g[èe]re|rapport|audite|d[ée]ploie|construis|surveille|collecte|enregistre|nomme|ajoute|recrute|compile|contr[ôo]le|fais)\b/i
+  const action = /\b(ordonne|ordre|mission|cr[ée]e|cr[ée]er|fabrique|produis|produire|livre|livrer|livraison|alimente|alimenter|lance|organise|planifie|pr[ée]pare|v[ée]rifie|analyse|mesure|distribue|g[èe]re|rapport|audite|d[ée]ploie|construis|surveille|collecte|enregistre|nomme|ajoute|recrute|compile|contr[ôo]le|fais)\b/i
   if (!action.test(t)) return false
   const greeting = /^(salut|bonjour|bonsoir|coucou|hello|hey|ça va|comment (?:va|vas)|comment va la ville|o[ùu] en est|qui es[- ]tu|tu es l[àa]|merci|ok|d'accord)\b/i
   if (greeting.test(t) && !/\b(cr[ée]e|fabrique|produis|lance|organise|planifie|pr[ée]pare|v[ée]rifie|analyse|mesure|distribue|rapport|audite|d[ée]ploie|construis|surveille|collecte|enregistre|nomme|recrute)\b/i.test(t)) return false
@@ -286,6 +286,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
       if (planOut.ok) parsed = villeEdictParsePlan(planOut.text, roles)
       plan = parsed.parsed ? parsed.taches.slice() : (planOut.ok ? villeEdictFallbackPlan(texte) : [])
       for (const c of villeEdictCreationItems(texte)) if (!plan.some(p => p.action === c.action)) plan.push(c)
+      for (const c of villeEdictDeliveryItems(texte)) if (!plan.some(p => p.role === c.role)) plan.push(c)
       await sql(db, 'UPDATE ville_edict_taches SET plan=? WHERE id=?', JSON.stringify(plan), tacheId).run()
       await villeEdictTrace(db, tacheId, 'zhongshu', 'plan', plan.length ? `${plan.length} sous-tâche(s) : ${plan.map(p => `${p.role} · ${p.titre}`).join(' ; ')}` : 'Plan vide.', 1)
       await villeEdictSetState(db, tacheId, 'en_revue')
@@ -324,6 +325,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
       await sql(db, 'UPDATE ville_edict_taches SET distribution=? WHERE id=?', JSON.stringify(distribution), tacheId).run()
       await villeEdictTrace(db, tacheId, 'shangshu', 'distribution', `Distribution à ${plan.length} sous-tâche(s) : ${distribution.join(', ')}.`, 1)
       resultats = []
+      const atlasOrder = villeEdictDeliveryItems(texte).length > 0
       for (const item of plan) {
         await villeEdictSetState(db, tacheId, 'en_cours')
         const role = EDICT_ALIAS(item.role)
@@ -349,11 +351,26 @@ async function villeEdictRun(db, env, tacheId, texte) {
         const consigne = item.consigne || item.titre || texte
         let facts = []
         try { facts = (await villeRunTools(db, env, mCh, consigne, 'tache-' + tacheId)).facts } catch {}
+        // Livraisons ATLAS réelles : seuls les bureaux qui mesurent écrivent un fichier daté.
+        const livraisons = []
+        if (atlasOrder && ATLAS_DELIVERY_ROLES.includes(role)) {
+          try {
+            const filesOut = await villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre: item.titre, role, texte })
+            for (const d of filesOut) {
+              const z = d.record.zone || {}
+              await villeEdictTrace(db, tacheId, role, 'livraison', `${d.id} · ${d.record.value} ${d.record.unit} · ${z.label || z.region || z.country} → ${d.file}`, 1)
+              livraisons.push({ id: d.id, theme: d.record.theme, zone: d.record.zone, value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, fichier: d.file })
+            }
+            if (livraisons.length) facts = [...facts, `Livraisons ATLAS écrites dans data/atlas/idle-it : ${livraisons.map(l => `${l.value} ${l.unit} (${l.zone?.label || l.zone?.country})`).join(' ; ')}.`]
+          } catch (error) {
+            await villeEdictTrace(db, tacheId, role, 'livraison', `Échec de livraison ATLAS : ${String(error?.message || error).slice(0, 240)}`, 0)
+          }
+        }
         const question = `Sous-tâche n°${tacheId} (${item.titre}) confiée par shangshu.\nOrdre initial : ${texte}\nConsigne : ${consigne}\nRéponds en une ou deux phrases factuelles.`
         const out = await villeEdictModel(db, env, tacheId, role, question, facts.join('\n'), 'execution')
-        const ok = out.ok && Boolean(out.text)
+        const ok = out.ok && Boolean(out.text) && (!atlasOrder || !ATLAS_DELIVERY_ROLES.includes(role) || livraisons.length > 0)
         await villeEdictTrace(db, tacheId, role, 'execution', `${item.titre} — ${ok ? out.text : (out.error || 'échec')}`.slice(0, 900), ok ? 1 : 0)
-        resultats.push({ role, titre: item.titre, action: item.action, ok, texte: ok ? out.text : (out.error || 'échec') })
+        resultats.push({ role, titre: item.titre, action: item.action, ok, texte: ok ? out.text : (out.error || 'échec'), livraisons })
       }
 
       const total = resultats.length
@@ -404,6 +421,8 @@ async function villeEdictOverview(db) {
   const spentRows = (await sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_edict_creations GROUP BY bureau').all()).results
   const spent = Object.fromEntries(spentRows.map(r => [r.bureau, Number(r.c)]))
   const budgets = org.bureaux.map(b => ({ bureau: b.id, label: b.label, budget: budgetsDefaut, depense: spent[b.id] || 0, restant: Math.max(0, budgetsDefaut - (spent[b.id] || 0)) }))
+  const livraisons = (await sql(db, 'SELECT * FROM ville_livraisons ORDER BY at DESC, id LIMIT 80').all()).results
+    .map(l => ({ id: l.id, theme: l.theme, zone: JSON.parse(l.zone || '{}'), valeur: l.valeur, unite: l.unite, mesure_le: l.mesure_le, source: JSON.parse(l.source || '{}'), bureau: l.bureau, agent: l.agent, tache: l.tache, fichier: l.fichier, at: l.at }))
   const agentsCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
   const compteurs = {
     agents: agentsCount, robots: robots.length,
@@ -412,7 +431,7 @@ async function villeEdictOverview(db) {
   }
   return {
     regles: rules, flux: ['ordre', 'taizi', 'zhongshu', 'menxia', 'shangshu', 'ministeres', 'rapport'],
-    compteurs, budgets, roles, taches, creations, robots,
+    compteurs, budgets, roles, taches, creations, robots, livraisons,
     agents: creations.filter(c => c.type !== 'robot').map(c => ({ id: c.cible, nom: c.nom, type: c.type, bureau: c.bureau, parent: c.parent, cout: c.cout, par: c.par, tache: c.tache, at: c.at })),
   }
 }

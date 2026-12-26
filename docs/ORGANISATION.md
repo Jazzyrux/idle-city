@@ -76,3 +76,17 @@ budget par bureau, plafond d'agents (48) et de robots (8), coût en ₳ de chaqu
 sous-agent 25, robot 60). Chaque création est enregistrée dans `ville_edict_creations` et débitée du
 budget du bureau ; les robots vivent dans `ville_edict_robots` et apparaissent sur la carte via
 `/api/ville/edict`.
+
+## Livraisons ATLAS
+
+Les bureaux qui mesurent la ville livrent leurs données réelles à ATLAS dans `data/atlas/idle-it/`
+(volume de production : `/data/atlas/idle-it/`), au format unique documenté dans
+`docs/ATLAS-LIVRAISONS.md` : identifiant, thème, zone, valeur, unité, date de mesure, source, bureau,
+agent producteur et tâche Taizi d'origine. Le pipeline ATLAS lit ce dossier comme une source ordinaire
+et pose une couche unique sur la carte.
+
+Un ordre « Produire les données de la ville pour ATLAS » (écran « Ordonner · Taizi » ou
+`POST /api/ville/edict/ordre`) traverse toute la chaîne réelle : taizi → zhongshu → menxia (peut
+rejeter) → shangshu → hubu, bingbu, libu_hr et gongbu. Chaque bureau écrit ses fichiers mesurés,
+la trace porte une action `livraison`, le rapport en rend compte, et `GET /api/ville/edict/livraisons`
+relit les fichiers du dossier.

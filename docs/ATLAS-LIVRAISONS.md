@@ -1,0 +1,68 @@
+# Idle City · livraisons vers ATLAS
+
+Les bureaux de la ville écrivent leurs mesures réelles dans un seul dossier :
+
+- dépôt : `data/atlas/idle-it/` (versionné, un fichier JSON daté par mesure) ;
+- conteneur de production : `/data/atlas/idle-it/` (volume `donnees`, réglé par `ATLAS_DATA_ROOT`) ;
+- le dossier peut être changé par `IDLE_ATLAS_DIR` (utilisé par les tests).
+
+Aucun chiffre n'est inventé : un bureau n'écrit une livraison que lorsqu'il a mesuré la valeur
+dans une source réelle ou dans la base de la ville. Un échec de mesure n'écrit rien et le dit dans la trace.
+
+## Format unique `atlas-delivery/1`
+
+Un fichier = une mesure. Nom : `idle-<bureau>-<unité>-<pays>[-<région>]-<AAAAMMJJ>.json`.
+
+```json
+{
+  "schema": "atlas-delivery/1",
+  "id": "idle-analyses-pharmacies-it-18-20261216",
+  "theme": "sante",
+  "zone": { "country": "IT", "region": "18", "label": "Calabria" },
+  "value": 772,
+  "unit": "pharmacies",
+  "measuredAt": "2026-12-16T15:06:34.863Z",
+  "writtenAt": "2026-12-26T12:00:00.000Z",
+  "source": { "name": "Idle City", "dataset": "Ministero della Salute · ISTAT", "file": "public/data/it-health.json", "licence": "IODL 2.0" },
+  "bureau": { "id": "analyses", "label": "Analyses et cartes" },
+  "agent": { "id": "hubu", "name": "Hubu", "role": "Ministère des données, des budgets et des rapports" },
+  "task": { "id": 3, "titre": "Produire les données de la ville pour ATLAS." }
+}
+```
+
+Champs obligatoires :
+
+| Champ | Rôle |
+| --- | --- |
+| `schema` | `atlas-delivery/1` |
+| `id` | identifiant stable et lisible de la mesure |
+| `theme` | thème ATLAS (`sante`, `ville`, …) |
+| `zone` | code pays (`country`), code région (`region`) et libellé ; coordonnées ou géométrie si la source en fournit |
+| `value` | nombre mesuré |
+| `unit` | unité de la mesure |
+| `measuredAt` | date réelle de la mesure ou du relevé source |
+| `writtenAt` | date d'écriture de la livraison |
+| `source` | `name` (Idle City) et jeu d'origine, licence, fichier ou URL |
+| `bureau` | bureau qui a mesuré (`id`, `label`) |
+| `agent` | agent qui a produit la livraison (`id`, `name`, `role`) |
+| `task` | tâche Taizi d'origine (`id`, `titre`) |
+
+## Qui livre quoi
+
+| Rôle | Bureau | Mesures livrées |
+| --- | --- | --- |
+| `hubu` | analyses | ISTAT région 18 : pharmacies, parapharmacies, communes (relevé du 16 décembre 2026) |
+| `bingbu` | bases | recalcul indépendant : communes sans pharmacie |
+| `libu_hr` | mairie | effectifs réels de la ville (`ville_personnages`) |
+| `gongbu` | bases | robots réels actifs (`ville_edict_robots`) |
+
+## Chaîne réelle
+
+Un ordre donné à Taizi (« Produire les données de la ville pour ATLAS », champ de l'écran
+« Ordonner · Taizi » ou `POST /api/ville/edict/ordre`) crée une tâche, puis :
+Taizi → Zhongshu (plan) → Menxia (contrôle, peut rejeter) → Shangshu (distribution) → bureaux
+(hubu, bingbu, libu_hr, gongbu) → livraisons écrites dans `data/atlas/idle-it/` → rapport final
+tracé dans `ville_edict_trace`. Les livraisons sont aussi lisibles par `GET /api/ville/edict/livraisons`.
+
+Côté ATLAS, le service `pipeline` lit ce dossier comme un dossier de livraison ordinaire
+(`GEV_DELIVERIES_DIR`) et publie une couche unique sur la carte.
