@@ -1,0 +1,390 @@
+// Idle City · Edict — orchestration multi-agents (pack inséré en base par la migration 0012).
+// Le flux réel : ordre → taizi → zhongshu (plan) → menxia (approve/rejette) → shangshu → ministères → rapport.
+const EDICT_ALIAS = id => (String(id || '').toLowerCase() === 'main' ? 'taizi' : String(id || '').toLowerCase())
+const EDICT_STATES = ['recue', 'planifiee', 'en_revue', 'rejetee', 'distribuee', 'en_cours', 'bloquee', 'terminee']
+
+function villeEdictSlug(text) {
+  return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'agent'
+}
+
+async function villeEdictRules(db) {
+  const rows = (await sql(db, 'SELECT cle,valeur FROM ville_edict_regles').all()).results
+  const out = {}
+  for (const r of rows) { try { out[r.cle] = JSON.parse(r.valeur) } catch { out[r.cle] = r.valeur } }
+  return out
+}
+
+async function villeEdictRoles(db) {
+  const rows = (await sql(db, 'SELECT * FROM ville_edict_roles ORDER BY rang,id').all()).results
+  return rows.map(r => ({ ...r, peutParlerA: JSON.parse(r.peut_parler_a || '[]') }))
+}
+
+async function villeEdictRole(db, id) {
+  const rid = EDICT_ALIAS(id)
+  const r = await sql(db, 'SELECT * FROM ville_edict_roles WHERE id=?', rid).first()
+  return r ? { ...r, peutParlerA: JSON.parse(r.peut_parler_a || '[]') } : null
+}
+
+async function villeEdictCanTalk(db, from, to) {
+  const a = await villeEdictRole(db, from), b = await villeEdictRole(db, to)
+  return Boolean(a && b && a.peutParlerA.includes(b.id))
+}
+
+async function villeEdictTrace(db, tache, role, action, detail, ok = 1) {
+  await sql(db, 'INSERT INTO ville_edict_trace(tache,role,action,detail,ok,at) VALUES(?,?,?,?,?,?)',
+    tache ?? null, role, action, String(detail ?? '').slice(0, 1800), ok ? 1 : 0, Date.now()).run()
+}
+
+async function villeEdictSetState(db, id, etat, patch = {}) {
+  const sets = ['etat=?', 'maj=?']; const vals = [etat, Date.now()]
+  for (const k of ['plan', 'revue', 'revue_motif', 'resultats', 'rapport', 'titre', 'distribution']) {
+    if (!Object.hasOwn(patch, k)) continue
+    sets.push(k + '=?'); vals.push(typeof patch[k] === 'string' ? patch[k] : JSON.stringify(patch[k]))
+  }
+  await sql(db, `UPDATE ville_edict_taches SET ${sets.join(',')} WHERE id=?`, ...vals, id).run()
+}
+
+// Conversation simple ou vraie demande ? Taizi trie.
+function villeEdictIsOrder(text) {
+  const t = String(text || '').trim()
+  if (!t) return false
+  if (/^\/(?:ordre|edict)\b/i.test(t)) return true
+  const action = /\b(ordonne|ordre|mission|cr[ée]e|cr[ée]er|fabrique|produis|lance|organise|planifie|pr[ée]pare|v[ée]rifie|analyse|mesure|distribue|g[èe]re|rapport|audite|d[ée]ploie|construis|surveille|collecte|enregistre|nomme|ajoute|recrute|compile|contr[ôo]le|fais)\b/i
+  if (!action.test(t)) return false
+  const greeting = /^(salut|bonjour|bonsoir|coucou|hello|hey|ça va|comment (?:va|vas)|comment va la ville|o[ùu] en est|qui es[- ]tu|tu es l[àa]|merci|ok|d'accord)\b/i
+  if (greeting.test(t) && !/\b(cr[ée]e|fabrique|produis|lance|organise|planifie|pr[ée]pare|v[ée]rifie|analyse|mesure|distribue|rapport|audite|d[ée]ploie|construis|surveille|collecte|enregistre|nomme|recrute)\b/i.test(t)) return false
+  return true
+}
+
+function villeEdictJson(text) {
+  const raw = String(text || '').trim()
+  const tries = [raw]
+  const f = raw.indexOf('{'), l = raw.lastIndexOf('}')
+  if (f >= 0 && l > f) tries.push(raw.slice(f, l + 1))
+  const af = raw.indexOf('['), al = raw.lastIndexOf(']')
+  if (af >= 0 && al > af) tries.push(raw.slice(af, al + 1))
+  for (const s of tries) { try { return JSON.parse(s) } catch {} }
+  return null
+}
+
+function villeEdictParsePlan(text, roles) {
+  const data = villeEdictJson(text)
+  const raw = Array.isArray(data) ? data
+    : data && Array.isArray(data.taches) ? data.taches
+    : data && Array.isArray(data.plan) ? data.plan
+    : data && Array.isArray(data.sous_taches) ? data.sous_taches : null
+  if (!raw) return { parsed: false, taches: [] }
+  const ids = new Set(roles.map(r => r.id))
+  const out = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const given = String(item.role || item.ministre || item.ministere || '').trim().toLowerCase()
+    let role = given ? EDICT_ALIAS(given) : 'libu'
+    if (given && !ids.has(given) && given !== 'main') role = given
+    const action = ['creer_agent', 'creer_sous_agent', 'creer_robot'].includes(String(item.action || '').toLowerCase()) ? String(item.action).toLowerCase() : 'lecture'
+    const titre = String(item.titre || item.title || item.nom || '').trim().slice(0, 140)
+    const consigne = String(item.consigne || item.instruction || item.description || '').trim().slice(0, 600)
+    if (!role && !titre && !consigne) continue
+    out.push({
+      role: role || 'libu', titre: titre || role || 'Sous-tâche', action, consigne,
+      nom: item.nom ? String(item.nom).slice(0, 60) : '',
+      directive: item.directive ? String(item.directive).slice(0, 400) : '',
+      bureau: item.bureau ? String(item.bureau).slice(0, 40) : '',
+      parent: item.parent ? String(item.parent).slice(0, 60) : '',
+      fonction: item.fonction ? String(item.fonction).slice(0, 120) : '',
+    })
+    if (out.length >= 6) break
+  }
+  return { parsed: true, taches: out }
+}
+
+// Consigne de repli quand le modèle ne rend pas de JSON lisible : une lecture et une vérification.
+function villeEdictFallbackPlan(texte) {
+  return [
+    { role: 'hubu', action: 'lecture', titre: 'Lecture des données réelles', consigne: String(texte).slice(0, 500), nom: '', directive: '', bureau: '', parent: '', fonction: '' },
+    { role: 'bingbu', action: 'lecture', titre: 'Vérification indépendante', consigne: `Contrôle et recoupe ce qui a été mesuré pour cet ordre : ${String(texte).slice(0, 300)}`, nom: '', directive: '', bureau: '', parent: '', fonction: '' },
+  ]
+}
+
+// Les créations demandées dans l'ordre sont toujours prises en compte, même si le modèle les omet.
+function villeEdictCreationItems(text) {
+  const t = String(text || '')
+  const items = []
+  if (!/\b(cr[ée]e|cr[ée]er|fabrique|produis|ajoute|engendre|forme|nomme|recrute|g[ée]n[èe]re)\b/i.test(t)) return items
+  const nameFor = kind => {
+    const k = kind.replace('-', '[- ]?')
+    const m = t.match(new RegExp('(?:' + k + 's?)\\s+(?:nomm[ée]e?|appel[ée]e?)\\s+[«"\'’]?([A-Za-zÀ-ÖØ-öø-ÿ0-9_-]{2,24})', 'i'))
+      || t.match(new RegExp('(?:nomm[ée]e?|appel[ée]e?)\\s+[«"\'’]?([A-Za-zÀ-ÖØ-öø-ÿ0-9_-]{2,24})', 'i'))
+      || t.match(new RegExp('(?:' + k + 's?)\\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9_-]{1,20})\\b'))
+    return m ? m[1].trim() : ''
+  }
+  if (/\brobots?\b/i.test(t)) {
+    const f = t.match(/robot[^.]*?\b(?:pour|afin de)\s+([^.]{3,140})/i)
+    items.push({ role: 'gongbu', action: 'creer_robot', titre: 'Fabriquer un robot', nom: nameFor('robot'), fonction: f ? f[1].trim() : '', consigne: t.slice(0, 300), directive: '', bureau: '', parent: '' })
+  }
+  if (/\bsous-agents?\b/i.test(t)) {
+    const p = t.match(/(?:de|à|pour)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9_-]{1,24})/i)
+    items.push({ role: 'libu_hr', action: 'creer_sous_agent', titre: 'Créer un sous-agent', nom: nameFor('sous-agent'), parent: p ? p[1].toLowerCase() : 'taizi', consigne: t.slice(0, 300), directive: t.slice(0, 300), fonction: '', bureau: '' })
+  } else if (/\bagents?\b/i.test(t)) {
+    items.push({ role: 'libu_hr', action: 'creer_agent', titre: 'Créer un agent', nom: nameFor('agent'), consigne: t.slice(0, 300), directive: t.slice(0, 300), fonction: '', bureau: '', parent: '' })
+  }
+  return items
+}
+
+async function villeEdictCreateTask(db, ordre, auteur = 'proprietaire') {
+  const now = Date.now()
+  const titre = String(ordre).replace(/^\/(?:ordre|edict)\s+/i, '').trim().slice(0, 160) || 'Ordre'
+  const ins = await sql(db, 'INSERT INTO ville_edict_taches(titre,ordre,etat,auteur,cree,maj) VALUES(?,?,?,?,?,?)',
+    titre, String(ordre).slice(0, 1500), 'recue', auteur, now, now).run()
+  const id = ins.meta.last_row_id
+  await villeEdictTrace(db, id, 'taizi', 'reception', `Ordre reçu : ${String(ordre).slice(0, 300)}`, 1)
+  return id
+}
+
+async function villeEdictModel(db, env, tache, roleId, question, context, kind = 'edict') {
+  const role = EDICT_ALIAS(roleId)
+  const ch = await getPersonnage(db, role)
+  if (!ch) return { ok: false, error: 'Rôle inconnu : ' + roleId, text: '' }
+  const started = Date.now()
+  try {
+    const res = await villeModel(env, ch, [], question, context, { raw: ['zhongshu', 'menxia'].includes(role) })
+    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), String(res.text).slice(0, 900), 1, started, Date.now() - started).run()
+    return { ok: true, text: res.text, model: res.model, ch }
+  } catch (error) {
+    const message = String(error?.message || error).slice(0, 240)
+    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), message, 0, started, Date.now() - started).run()
+    return { ok: false, text: message, error: message, ch }
+  }
+}
+
+// Création réelle : agent, sous-agent ou robot, avec plafonds, coût en ₳ et budget par bureau.
+async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', directive = '', bureau = '', parent = null, par = 'libu_hr', tache = null, texte = '' } = {}) {
+  type = ['agent', 'sous-agent', 'robot'].includes(type) ? type : 'agent'
+  const rules = await villeEdictRules(db)
+  const org = villeOrg()
+  const agentsCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
+  const robotsCount = Number((await sql(db, "SELECT COUNT(*) n FROM ville_edict_robots WHERE statut!='retire'").first())?.n || 0)
+  const capAgents = Number(rules.plafondAgents ?? 48), capRobots = Number(rules.plafondRobots ?? 8)
+  const budget = Number(rules.budgetParBureau ?? 300)
+  const cost = Number(type === 'robot' ? (rules.coutRobot ?? 60) : type === 'sous-agent' ? (rules.coutSousAgent ?? 25) : (rules.coutAgent ?? 40))
+  const refuse = async (message, status = 409) => {
+    if (tache) await villeEdictTrace(db, tache, par || 'libu_hr', 'refus', message, 0).catch(() => {})
+    return { ok: false, status, message }
+  }
+  if (par) {
+    const actor = await getPersonnage(db, par)
+    if (!actor) return refuse(`Auteur inconnu : ${par}.`, 404)
+  }
+  if (type === 'robot' && robotsCount >= capRobots) return refuse(`Plafond de robots atteint (${robotsCount}/${capRobots}).`, 409)
+  if (type !== 'robot' && agentsCount >= capAgents) return refuse(`Plafond d'agents atteint (${agentsCount}/${capAgents}).`, 409)
+  let office = org.bureaux.some(b => b.id === bureau) ? bureau : null
+  if (!office && parent) { const p = await getPersonnage(db, parent); if (org.bureaux.some(b => b.id === p?.office)) office = p.office }
+  if (!office && par) { const a = await getPersonnage(db, par); if (org.bureaux.some(b => b.id === a?.office)) office = a.office }
+  office ||= org.bureaux[0]?.id || 'mairie'
+  const b = org.bureaux.find(x => x.id === office)
+  const spent = Number((await sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_edict_creations WHERE bureau=?', office).first())?.c || 0)
+  if (spent + cost > budget) return refuse(`Budget du bureau ${b?.label || office} insuffisant : ${spent}/${budget} ₳ dépensés, création à ${cost} ₳.`, 409)
+  const now = Date.now()
+  if (type === 'robot') {
+    const name = String(nom || '').trim().slice(0, 60) || `Robot-${robotsCount + 1}`
+    const fonction = String(role || directive || texte || 'Assistant de la ville').replace(/\s+/g, ' ').trim().slice(0, 160) || 'Assistant de la ville'
+    const ins = await sql(db, 'INSERT INTO ville_edict_robots(nom,fonction,statut,cout,cree_par,bureau,tache,at) VALUES(?,?,?,?,?,?,?,?)',
+      name, fonction, 'actif', cost, par || 'gongbu', office, tache, now).run()
+    const cible = 'robot-' + ins.meta.last_row_id
+    await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
+      'robot', cible, name, office, par || 'gongbu', cost, par || 'gongbu', tache, now).run()
+    const message = `Robot « ${name} » fabriqué par ${par || 'gongbu'} · fonction : ${fonction} · statut : actif · coût ${cost} ₳ · bureau ${b?.label || office}.`
+    return { ok: true, message, cible, cout: cost, budgetRestant: budget - spent - cost, robot: { id: cible, nom: name, fonction, statut: 'actif', cout: cost, cree_par: par || 'gongbu', bureau: office, tache, at: now } }
+  }
+  if (!parent && type === 'sous-agent') parent = 'taizi'
+  if (parent) { const p = await getPersonnage(db, parent); if (!p) return refuse(`Parent inconnu : ${parent}.`, 404) }
+  const baseName = (String(nom || '').trim() || role || (type === 'sous-agent' ? 'Sous-agent' : 'Agent')).slice(0, 40)
+  let id = villeEdictSlug(baseName), suffix = 1
+  while (await sql(db, 'SELECT 1 FROM ville_personnages WHERE id=?', id).first()) id = villeEdictSlug(baseName).slice(0, 12) + '-' + (++suffix)
+  const maxProfile = Number((await sql(db, "SELECT COALESCE(MAX(CAST(json_extract(data,'$.profile') AS INTEGER)),0) p FROM ville_personnages").first())?.p || 0)
+  const profile = Math.min(95, maxProfile + 1)
+  const direct = String(directive || `Agent créé par ${par || 'libu_hr'} pour la tâche ${tache ? 'n°' + tache : 'de la ville'}.`).replace(/\s+/g, ' ').trim().slice(0, 500)
+  const data = {
+    id, name: baseName, role: role || (type === 'sous-agent' ? 'Sous-agent' : 'Agent créé'), office, chef: false,
+    parent: parent || null, kind: type, createdBy: par || 'libu_hr', createdAt: now,
+    temperament: `Créé pour la mission confiée${parent ? ' par ' + parent : ''}.`,
+    speech: 'Direct, factuel, cite les résultats réels.',
+    instruction: direct, directive: direct,
+    tools: ['documents', 'production', 'factions', 'edict'], connectors: ['observations'], permissions: ['chat', 'mission'],
+    shift: office === 'nuit' ? 'night' : 'day', building: b?.building || 'Mairie', room: b?.room || 'Conseil', profile,
+    glyph: type === 'sous-agent' ? '↳' : '✦', model: 'auto', pack: 'ville',
+  }
+  await sql(db, 'INSERT INTO ville_personnages(id,data,status,model,created,updated) VALUES(?,?,?,?,?,?)',
+    id, JSON.stringify(data), 'ready', 'auto', now, now).run()
+  await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
+    type, id, baseName, office, parent || null, cost, par || 'libu_hr', tache, now).run()
+  for (const canalId of ['place:conseil', 'bureau:' + office]) {
+    const c = await sql(db, 'SELECT members FROM ville_canaux WHERE id=?', canalId).first()
+    if (c) { const members = JSON.parse(c.members || '[]'); if (!members.includes(id)) { members.push(id); await sql(db, 'UPDATE ville_canaux SET members=? WHERE id=?', JSON.stringify(members), canalId).run() } }
+  }
+  if (parent) {
+    await villeAddMessage(db, { channel: 'person:' + parent, personnage: parent, sender: 'libu_hr', role: 'assistant', body: `${baseName} (${type === 'sous-agent' ? 'sous-agent' : 'agent'}) enregistré par libu_hr : ${direct.slice(0, 200)}`, kind: 'sous-agent', meta: { agent: id, parent, cout: cost } }).catch(() => {})
+    await sql(db, 'INSERT INTO ville_memoire(personnage,body,kind,at,source) VALUES(?,?,?,?,?)', parent, `Sous-agent créé : ${baseName} (${id}) — ${direct.slice(0, 200)}`, 'longue', now, 'libu_hr').run()
+  }
+  const message = `${type === 'sous-agent' ? 'Sous-agent' : 'Agent'} « ${baseName} » enregistré par libu_hr (id ${id}, bureau ${b?.label || office}${parent ? ', parent ' + parent : ''}) · coût ${cost} ₳ · reste ${budget - spent - cost} ₳ sur le bureau.`
+  return { ok: true, message, cible: id, cout: cost, budgetRestant: budget - spent - cost, agent: { id, name: baseName, role: data.role, office, parent: parent || null, directive: direct } }
+}
+
+async function villeEdictExecuteCreation(db, env, { item, tacheId, par, texte }) {
+  return villeEdictCreate(db, env, {
+    type: item.action === 'creer_robot' ? 'robot' : item.action === 'creer_sous_agent' ? 'sous-agent' : 'agent',
+    nom: item.nom, role: item.titre, directive: item.directive || item.consigne || texte,
+    bureau: item.bureau, parent: item.parent || (item.action === 'creer_sous_agent' ? 'taizi' : null),
+    par: item.action === 'creer_robot' ? par : 'libu_hr', tache: tacheId, texte,
+  })
+}
+
+async function villeEdictRun(db, env, tacheId, texte) {
+  const rules = await villeEdictRules(db)
+  const roles = await villeEdictRoles(db)
+  const maxReplans = Number.isFinite(Number(rules.maxReplanifications)) ? Number(rules.maxReplanifications) : 1
+  let attempt = 0, plan = [], resultats = [], rapport = '', etat = 'bloquee'
+  try {
+    while (true) {
+      attempt++
+      await villeEdictSetState(db, tacheId, 'planifiee')
+      await villeEdictTrace(db, tacheId, 'zhongshu', 'planification', `Préparation du plan (tentative ${attempt}).`, 1)
+      const zRole = await villeEdictRole(db, 'zhongshu')
+      const ministeres = roles.filter(r => !['main', 'taizi', 'zhongshu', 'menxia', 'shangshu'].includes(r.id)).map(r => r.id).join(', ')
+      const planPrompt = `Ordre du propriétaire : ${texte}\n\nMinistères disponibles pour les sous-tâches : ${ministeres}.\nRéponds uniquement en JSON : {"taches":[{"role":"...","titre":"...","action":"lecture","consigne":"..."}]}. Actions possibles : lecture, creer_agent, creer_sous_agent, creer_robot.`
+      const planOut = await villeEdictModel(db, env, tacheId, 'zhongshu', planPrompt, `Directive de zhongshu : ${zRole?.directive || ''}`, 'planification')
+      let parsed = { parsed: false, taches: [] }
+      if (planOut.ok) parsed = villeEdictParsePlan(planOut.text, roles)
+      plan = parsed.parsed ? parsed.taches.slice() : (planOut.ok ? villeEdictFallbackPlan(texte) : [])
+      for (const c of villeEdictCreationItems(texte)) if (!plan.some(p => p.action === c.action)) plan.push(c)
+      await sql(db, 'UPDATE ville_edict_taches SET plan=? WHERE id=?', JSON.stringify(plan), tacheId).run()
+      await villeEdictTrace(db, tacheId, 'zhongshu', 'plan', plan.length ? `${plan.length} sous-tâche(s) : ${plan.map(p => `${p.role} · ${p.titre}`).join(' ; ')}` : 'Plan vide.', 1)
+      await villeEdictSetState(db, tacheId, 'en_revue')
+
+      const mRole = await villeEdictRole(db, 'menxia')
+      let revue
+      if (!plan.length) {
+        revue = { approuve: false, motif: 'Plan vide : aucune sous-tâche concrète à exécuter.' }
+        await villeEdictTrace(db, tacheId, 'menxia', 'rejet', revue.motif, 0)
+      } else {
+        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse s'il est vide ou sans consigne concrète. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}`+"."
+        const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
+        const data = revOut.ok ? villeEdictJson(revOut.text) : null
+        const approuve = data && typeof data === 'object' && !Array.isArray(data) ? (data.approuve === true || data.approuve === 'true' || data.ok === true) : true
+        const motif = String(data?.motif || data?.raison || (revOut.ok ? 'Plan non vide, conforme.' : 'Revue indisponible, plan non vide.')).slice(0, 400)
+        revue = { approuve, motif }
+        await villeEdictTrace(db, tacheId, 'menxia', approuve ? 'approbation' : 'rejet', motif, approuve ? 1 : 0)
+      }
+      await sql(db, 'UPDATE ville_edict_taches SET revue=?,revue_motif=? WHERE id=?', revue.approuve ? 'approuve' : 'rejete', revue.motif, tacheId).run()
+      if (!revue.approuve) {
+        await villeEdictSetState(db, tacheId, 'rejetee')
+        if (attempt <= maxReplans) {
+          await villeEdictTrace(db, tacheId, 'menxia', 'retour', 'Rejet renvoyé à zhongshu pour replanification.', 0)
+          continue
+        }
+        rapport = `Plan rejeté par menxia : ${revue.motif}`
+        etat = 'rejetee'
+        break
+      }
+
+      await villeEdictSetState(db, tacheId, 'distribuee')
+      const sRole = await villeEdictRole(db, 'shangshu')
+      const canTalk = new Set(sRole?.peutParlerA || [])
+      const distribution = [...new Set(plan.map(p => p.role))]
+      await sql(db, 'UPDATE ville_edict_taches SET distribution=? WHERE id=?', JSON.stringify(distribution), tacheId).run()
+      await villeEdictTrace(db, tacheId, 'shangshu', 'distribution', `Distribution à ${plan.length} sous-tâche(s) : ${distribution.join(', ')}.`, 1)
+      resultats = []
+      for (const item of plan) {
+        await villeEdictSetState(db, tacheId, 'en_cours')
+        const role = EDICT_ALIAS(item.role)
+        if (!canTalk.has(role)) {
+          const motif = `shangshu ne peut pas parler à « ${item.role} » (hors matrice de permissions).`
+          await villeEdictTrace(db, tacheId, 'shangshu', 'refus', motif, 0)
+          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: motif })
+          continue
+        }
+        if (['creer_agent', 'creer_sous_agent', 'creer_robot'].includes(item.action)) {
+          const cr = await villeEdictExecuteCreation(db, env, { item, tacheId, par: role, texte })
+          if (cr.ok) await villeEdictTrace(db, tacheId, role, item.action, cr.message, 1)
+          resultats.push({ role, titre: item.titre, action: item.action, ok: cr.ok, texte: cr.message, cible: cr.cible || null })
+          continue
+        }
+        const mCh = await getPersonnage(db, role)
+        if (!mCh) {
+          const motif = `Rôle inconnu : ${role}.`
+          await villeEdictTrace(db, tacheId, 'shangshu', 'refus', motif, 0)
+          resultats.push({ role, titre: item.titre, action: item.action, ok: false, texte: motif })
+          continue
+        }
+        const consigne = item.consigne || item.titre || texte
+        let facts = []
+        try { facts = (await villeRunTools(db, env, mCh, consigne, 'tache-' + tacheId)).facts } catch {}
+        const question = `Sous-tâche n°${tacheId} (${item.titre}) confiée par shangshu.\nOrdre initial : ${texte}\nConsigne : ${consigne}\nRéponds en une ou deux phrases factuelles.`
+        const out = await villeEdictModel(db, env, tacheId, role, question, facts.join('\n'), 'execution')
+        const ok = out.ok && Boolean(out.text)
+        await villeEdictTrace(db, tacheId, role, 'execution', `${item.titre} — ${ok ? out.text : (out.error || 'échec')}`.slice(0, 900), ok ? 1 : 0)
+        resultats.push({ role, titre: item.titre, action: item.action, ok, texte: ok ? out.text : (out.error || 'échec') })
+      }
+
+      const total = resultats.length
+      const reussies = resultats.filter(r => r.ok).length
+      const lignes = resultats.map((r, i) => `${i + 1}. ${r.role} · ${r.titre} : ${r.ok ? 'réussi' : 'échec'} — ${String(r.texte).slice(0, 200)}`).join('\n')
+      const compPrompt = `Résultats réels des ministères (${reussies}/${total} sous-tâches réussies) :\n${lignes}\n\nCompile le rapport final pour le propriétaire. Commence par le compte exact ${reussies}/${total}. N'invente rien.`
+      const compOut = await villeEdictModel(db, env, tacheId, 'shangshu', compPrompt, `Directive de shangshu : ${sRole?.directive || ''}`, 'rapport')
+      const entete = `Bilan shangshu : ${reussies}/${total} sous-tâche(s) réussie(s).`
+      rapport = `${entete}\n${compOut.ok ? compOut.text : lignes}`
+      await villeEdictTrace(db, tacheId, 'shangshu', 'rapport', `${entete} ${resultats.map(r => `${r.role}:${r.ok ? 'ok' : 'échec'}`).join(', ')}`, reussies > 0 ? 1 : 0)
+      if (canTalk.has('taizi')) await villeEdictTrace(db, tacheId, 'shangshu', 'restitution', 'Rapport final transmis à taizi.', reussies > 0 ? 1 : 0)
+      etat = reussies > 0 ? 'terminee' : 'bloquee'
+      break
+    }
+  } catch (error) {
+    etat = 'bloquee'
+    rapport = `Tâche bloquée : ${String(error?.message || error).slice(0, 240)}`
+    await villeEdictTrace(db, tacheId, 'shangshu', 'erreur', rapport, 0).catch(() => {})
+  }
+  await sql(db, 'UPDATE ville_edict_taches SET resultats=?,rapport=?,etat=?,maj=? WHERE id=?',
+    JSON.stringify(resultats), rapport.slice(0, 4000), etat, Date.now(), tacheId).run()
+  await villeAddMessage(db, {
+    channel: 'person:taizi', personnage: 'taizi', sender: 'taizi', role: 'assistant',
+    body: `Tâche n°${tacheId} · ${etat === 'terminee' ? 'terminée' : etat === 'rejetee' ? 'rejetée' : etat === 'bloquee' ? 'bloquée' : etat} — ${rapport}`.slice(0, 4000),
+    kind: 'rapport', meta: { edict: { tache: tacheId, etat }, tools: [] },
+  }).catch(() => {})
+  await syncWorkspaceState(db, { force: true }).catch(() => {})
+  return { id: tacheId, etat, rapport, resultats, plan }
+}
+
+async function villeEdictOverview(db) {
+  const rules = await villeEdictRules(db)
+  const roles = await villeEdictRoles(db)
+  const org = villeOrg()
+  const budgetsDefaut = Number(rules.budgetParBureau ?? 300)
+  const tachesRows = (await sql(db, 'SELECT * FROM ville_edict_taches ORDER BY id DESC LIMIT 15').all()).results
+  const traceRows = (await sql(db, 'SELECT * FROM ville_edict_trace ORDER BY id DESC LIMIT 600').all()).results.reverse()
+  const byTask = {}
+  for (const t of traceRows) (byTask[t.tache] ||= []).push({ id: t.id, role: t.role, action: t.action, detail: t.detail, ok: t.ok, at: t.at })
+  const parse = (v, d) => { try { return v ? JSON.parse(v) : d } catch { return d } }
+  const taches = tachesRows.map(t => ({
+    id: t.id, titre: t.titre, ordre: t.ordre, etat: t.etat, plan: parse(t.plan, []), revue: t.revue, revue_motif: t.revue_motif,
+    resultats: parse(t.resultats, []), rapport: t.rapport, auteur: t.auteur, cree: t.cree, maj: t.maj, trace: byTask[t.id] || [],
+  }))
+  const creations = (await sql(db, 'SELECT * FROM ville_edict_creations ORDER BY id DESC LIMIT 60').all()).results
+  const robots = (await sql(db, "SELECT * FROM ville_edict_robots WHERE statut!='retire' ORDER BY id DESC LIMIT 60").all()).results
+    .map(r => ({ id: 'robot-' + r.id, nom: r.nom, fonction: r.fonction, statut: r.statut, cout: r.cout, cree_par: r.cree_par, bureau: r.bureau, tache: r.tache, at: r.at }))
+  const spentRows = (await sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_edict_creations GROUP BY bureau').all()).results
+  const spent = Object.fromEntries(spentRows.map(r => [r.bureau, Number(r.c)]))
+  const budgets = org.bureaux.map(b => ({ bureau: b.id, label: b.label, budget: budgetsDefaut, depense: spent[b.id] || 0, restant: Math.max(0, budgetsDefaut - (spent[b.id] || 0)) }))
+  const agentsCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
+  const compteurs = {
+    agents: agentsCount, robots: robots.length,
+    plafondAgents: Number(rules.plafondAgents ?? 48), plafondRobots: Number(rules.plafondRobots ?? 8),
+    coutAgent: Number(rules.coutAgent ?? 40), coutSousAgent: Number(rules.coutSousAgent ?? 25), coutRobot: Number(rules.coutRobot ?? 60),
+  }
+  return {
+    regles: rules, flux: ['ordre', 'taizi', 'zhongshu', 'menxia', 'shangshu', 'ministeres', 'rapport'],
+    compteurs, budgets, roles, taches, creations, robots,
+    agents: creations.filter(c => c.type !== 'robot').map(c => ({ id: c.cible, nom: c.nom, type: c.type, bureau: c.bureau, parent: c.parent, cout: c.cout, par: c.par, tache: c.tache, at: c.at })),
+  }
+}
