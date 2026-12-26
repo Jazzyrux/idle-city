@@ -141,13 +141,38 @@ async function villeEdictCreateTask(db, ordre, auteur = 'proprietaire') {
   return id
 }
 
+// Plan et revue attendent du JSON brut : pas de lissage en prose.
+async function villeEdictJsonModel(env, ch, question, context) {
+  const sys = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
+  if (env?.VILLE_MODEL) {
+    const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history: [], question, context })
+    if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text: String(r.text).trim(), model: r.model || ch.model || 'auto' }
+  }
+  if (env?.GATEWAY) {
+    const lines = []
+    if (context) lines.push('Faits réels disponibles :', context)
+    lines.push('Message du propriétaire : ' + question)
+    const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds uniquement en JSON valide, sans texte autour et sans balises Markdown.\n\n` + lines.join('\n')
+    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id })
+    if (!r?.ok) throw Object.assign(Error('Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
+    const data = await r.json()
+    const text = String(data?.choices?.[0]?.message?.content || '').trim()
+    if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text, model: data?.model || ch.model || 'auto' }
+  }
+  return villeModel(env, ch, [], question, context)
+}
+
 async function villeEdictModel(db, env, tache, roleId, question, context, kind = 'edict') {
   const role = EDICT_ALIAS(roleId)
   const ch = await getPersonnage(db, role)
   if (!ch) return { ok: false, error: 'Rôle inconnu : ' + roleId, text: '' }
   const started = Date.now()
   try {
-    const res = await villeModel(env, ch, [], question, context, { raw: ['zhongshu', 'menxia'].includes(role) })
+    const res = ['zhongshu', 'menxia'].includes(role)
+      ? await villeEdictJsonModel(env, ch, question, context)
+      : await villeModel(env, ch, [], question, context)
     await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
       ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), String(res.text).slice(0, 900), 1, started, Date.now() - started).run()
     return { ok: true, text: res.text, model: res.model, ch }
@@ -269,7 +294,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         revue = { approuve: false, motif: 'Plan vide : aucune sous-tâche concrète à exécuter.' }
         await villeEdictTrace(db, tacheId, 'menxia', 'rejet', revue.motif, 0)
       } else {
-        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse s'il est vide ou sans consigne concrète. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}`+"."
+        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse s'il est vide ou sans consigne concrète. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
         const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
         const data = revOut.ok ? villeEdictJson(revOut.text) : null
         const approuve = data && typeof data === 'object' && !Array.isArray(data) ? (data.approuve === true || data.approuve === 'true' || data.ok === true) : true
