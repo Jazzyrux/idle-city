@@ -100,31 +100,141 @@ async function villeContext(db, env, ch) {
   return facts.join('\n')
 }
 
+// Réponse lissée : JSON structuré ou Markdown simple deviennent de la prose propre.
+function villeFlatten(value, depth = 0) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) return value.map(x => villeFlatten(x, depth + 1)).filter(Boolean).join(depth ? ', ' : ' ; ')
+  if (typeof value === 'object') {
+    return Object.entries(value).map(([k, x]) => {
+      const t = villeFlatten(x, depth + 1)
+      if (!t) return ''
+      const key = k.replaceAll('_', ' ').replace(/^\w/, c => c.toUpperCase())
+      return `${key} : ${t}`
+    }).filter(Boolean).join(depth ? ', ' : ' ; ')
+  }
+  return ''
+}
+function smoothVilleText(input) {
+  let text = String(input ?? '').trim()
+  if (!text) return ''
+  if (/^[\[{]/.test(text)) {
+    try {
+      const parsed = JSON.parse(text)
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.text === 'string' && parsed.text.trim()) text = parsed.text.trim()
+        else if (typeof parsed.contenu === 'string' && parsed.contenu.trim()) text = parsed.contenu.trim()
+        else text = villeFlatten(parsed)
+      }
+    } catch {}
+  }
+  text = text
+    .replace(/```[a-z]*\n?([\s\S]*?)```/gi, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '• ')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ($2)')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return text
+}
+
+// Outils réellement appelés depuis le message : commande explicite `/outil <connecteur>`
+// ou demande de donnée reconnue. Chaque appel vérifie les droits du personnage.
+function villeToolQuery(connector, text) {
+  const clean = String(text || '').replace(/^\/(?:outil|tool)\s+\S+\s*/i, '').trim()
+  if (connector === 'istat') { const m = clean.match(/\b(0[1-9]|1\d|20)\b/); return m ? m[1] : clean.slice(0, 80) }
+  if (connector === 'ckan' || connector === 'annuaire') {
+    const stop = /^(recherche|cherche|trouve|donne|moi|les|le|la|des|un|une|dans|sur|au|aux|pour|avec|annuaire|ckan|dati|gov|entreprises?|jeux?|données|donnees|quelle|que|combien|est|ce|qui|et|de|du|en)$/i
+    const words = clean.replace(/[?!.,;:()«»"]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !stop.test(w))
+    return words.slice(0, 6).join(' ').slice(0, 80)
+  }
+  if (connector === 'mcp') return clean.slice(0, 120)
+  return ''
+}
+function villeToolIntents(text) {
+  const raw = String(text || '').trim()
+  const explicit = /^\/(?:outil|tool)\s+([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(raw)
+  if (explicit) return [{ connector: explicit[1].toLowerCase(), query: (explicit[2] || '').trim().slice(0, 120), explicit: true }]
+  const lower = raw.toLowerCase()
+  const rules = [
+    ['mcp', /\bmcp\b|outils? mcp|appel(le)? d[’']outil/],
+    ['istat', /\bistat\b|pharmac|parapharmac|calabre|lombard|sicile|toscan|registre sanitaire|minist[èe]re de la sant/],
+    ['annuaire', /annuaire|entreprises?\b|siren\b|soci[ée]t[ée]s?\b/],
+    ['ckan', /\bckan\b|dati\.gov|open ?data|jeux? de donn[ée]es/],
+    ['observations', /observations?\b|relev[ée]s?\b|empreinte|sha-?256/],
+    ['connecteurs', /connecteurs?\b|postgres|mysql|netsuite|\bs3\b/],
+    ['documents', /registre des notices|notices?\b|registre\b/],
+  ]
+  const out = []
+  for (const [connector, re] of rules) if (re.test(lower) && out.length < 2) out.push({ connector, query: ['documents', 'observations', 'connecteurs'].includes(connector) ? '' : villeToolQuery(connector, raw), explicit: false })
+  return out
+}
+async function villeRunTools(db, env, ch, text, channel) {
+  const intents = villeToolIntents(text)
+  if (!intents.length) return { facts: [], tools: [], refusals: [] }
+  const facts = [], tools = [], refusals = []
+  for (const intent of intents) {
+    const connector = intent.connector
+    const started = Date.now()
+    const log = async (output, ok) => { await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)', ch.id, 'outil', connector, JSON.stringify({ question: text.slice(0, 300), query: intent.query || '', channel }), String(output).slice(0, 900), ok, started, Date.now() - started).run() }
+    const known = ['istat', 'ckan', 'annuaire', 'observations', 'documents', 'connecteurs', 'mcp'].includes(connector)
+    const allowed = known && (connector === 'mcp' ? (ch.tools || []).includes('mcp') : (ch.connectors || []).includes(connector))
+    if (!allowed) {
+      const reason = known
+        ? `Outil « ${connector} » refusé : ${ch.name} n'a pas ce droit (connecteurs autorisés : ${(ch.connectors || []).join(', ') || 'aucun'}${(ch.tools || []).includes('mcp') ? ', mcp' : ''}).`
+        : `Outil « ${connector} » inconnu : aucun outil de ce nom n'existe dans la ville.`
+      await log(reason, 0)
+      facts.push(reason); tools.push({ connector, ok: false, refused: true, summary: reason }); refusals.push(reason)
+      continue
+    }
+    try {
+      const result = await villeReadConnector(db, connector, intent.query)
+      const ms = Date.now() - started
+      await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)', ch.id, 'outil', connector, JSON.stringify({ question: text.slice(0, 300), query: intent.query || '', channel }), String(result.summary).slice(0, 900), 1, started, ms).run()
+      facts.push(`Résultat réel de l'outil ${connector} (appelé à l'instant) : ${result.summary}`)
+      tools.push({ connector, ok: true, rows: result.rows || 0, summary: String(result.summary).slice(0, 400) })
+      await villeRemember(db, ch.id, `Outil ${connector} : ${String(result.summary).slice(0, 300)}`, 'courte', 'outil:' + connector)
+    } catch (error) {
+      const message = error?.publicMessage || String(error?.message || error).slice(0, 240)
+      const reason = `Outil « ${connector} » en échec : ${message}.`
+      await log(message, 0)
+      facts.push(reason); tools.push({ connector, ok: false, error: message, summary: reason })
+    }
+  }
+  return { facts, tools, refusals }
+}
+
 async function villeModel(env, ch, history, question, context) {
   const sys = `Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament} Façon de parler : ${ch.speech} Consigne : ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
   if (env?.VILLE_MODEL) {
     const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history, question, context })
     if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
-    return { text: String(r.text).trim(), model: r.model || ch.model || 'auto' }
+    return { text: smoothVilleText(r.text), model: r.model || ch.model || 'auto' }
   }
   if (env?.GATEWAY) {
     const lines = []
-    if (history.length) lines.push('Historique récent :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.senderName || 'Agent')} : ${m.body}`))
     if (context) lines.push('Faits réels disponibles :', context)
+    if (history.length) lines.push('Historique récent de la conversation :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.senderName || 'Agent')} : ${m.body}`))
     lines.push('Message du propriétaire : ' + question)
-    const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds en français, brièvement, sans inventer de chiffre.\n\n` + lines.join('\n')
-    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }])
+    const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds en français, brièvement, en texte simple, sans JSON et sans balises Markdown, sans inventer de chiffre. Tiens compte de l'historique et cite les résultats réels des outils fournis.\n\n` + lines.join('\n')
+    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id })
     if (!r?.ok) throw Object.assign(Error('Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
     const data = await r.json()
     const raw = String(data?.choices?.[0]?.message?.content || '').trim()
-    let text = raw
-    try { const parsed = JSON.parse(raw); if (typeof parsed?.text === 'string' && parsed.text.trim()) text = parsed.text.trim() } catch {}
+    const text = smoothVilleText(raw)
     if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
     return { text, model: data?.model || ch.model || 'auto' }
   }
   if (env?.DESK_CHAT) {
     const answer = await env.DESK_CHAT({ agent: ch.profile ?? 0, question, work: context, personnage: ch.name, system: sys })
-    const text = typeof answer?.text === 'string' ? answer.text.trim() : ''
+    const text = typeof answer?.text === 'string' ? smoothVilleText(answer.text) : ''
     if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
     return { text, model: 'DESK_CHAT' }
   }
@@ -132,12 +242,18 @@ async function villeModel(env, ch, history, question, context) {
 }
 
 async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) {
-  const history = await villeHistory(db, channel, 12)
-  const context = await villeContext(db, env, ch)
+  const allHistory = await villeHistory(db, channel, 12)
+  // Le message en cours est déjà stocké : on ne le renvoie pas une seconde fois comme historique.
+  const history = allHistory.length && allHistory.at(-1).role === 'user' && allHistory.at(-1).body === text ? allHistory.slice(0, -1) : allHistory
+  const baseContext = await villeContext(db, env, ch)
+  const toolRun = await villeRunTools(db, env, ch, text, channel)
+  const context = [toolRun.facts.join('\n'), baseContext].filter(Boolean).join('\n')
   const started = Date.now()
   try {
-    const { text: answer, model } = await villeModel(env, ch, history, text, context)
-    const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: { contextUsed: Boolean(context) } })
+    const { text: modelAnswer, model } = await villeModel(env, ch, history, text, context)
+    let answer = modelAnswer
+    for (const refusal of toolRun.refusals) if (!answer.toLowerCase().includes('refus')) answer += '\n\n' + refusal
+    const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: { contextUsed: Boolean(context), tools: toolRun.tools } })
     await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
       ch.id, 'modele', model, JSON.stringify({ question: text.slice(0, 300) }), answer.slice(0, 900), 1, started, Date.now() - started).run()
     await villeRemember(db, ch.id, `Échange : ${text.slice(0, 160)} → ${answer.slice(0, 240)}`, 'courte', 'chat:' + channel)
