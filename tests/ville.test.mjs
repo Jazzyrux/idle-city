@@ -217,3 +217,112 @@ test('Ville · les pages séparées /starnet et /openclaw disparaissent, tout vi
   const starnet = await (await get('/src/starnet.js')).text()
   assert.match(starnet, /export function mountStarNet/)
 })
+
+test('Ville · fil persistant : second message, contexte réel et session passerelle stable', async () => {
+  const DB = openDB()
+  const seen = []
+  const env = {
+    DB,
+    GATEWAY: async (profile, messages, options) => {
+      seen.push({ profile, prompt: messages[0].content, options })
+      const n = seen.length
+      return Response.json({ model: 'openclaw/idle-4', choices: [{ message: { content: n === 1 ? 'Bonjour, je retiens le mot MERCURE-17.' : 'Vous m’avez parlé de MERCURE-17.' } }] })
+    },
+  }
+  const post = async (path, body) => (await worker.fetch(new Request('https://local/api/ville' + path, { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }), env)).json()
+  const a = await post('/chat', { channel: 'person:collecte', text: 'Retiens le mot MERCURE-17.' })
+  assert.equal(a.ok, true)
+  const b = await post('/chat', { channel: 'person:collecte', text: 'Quel mot je t’ai donné ?' })
+  assert.equal(b.ok, true)
+  assert.match(b.messages.at(-1).body, /MERCURE-17/)
+  // Le fil complet est stocké en base et rechargé.
+  const detail = await (await worker.fetch(new Request('https://local/api/ville/personnages?id=collecte'), env)).json()
+  assert.equal(detail.messages.length, 4)
+  assert.equal(detail.messages[0].body, 'Retiens le mot MERCURE-17.')
+  assert.equal(detail.messages[1].body, 'Bonjour, je retiens le mot MERCURE-17.')
+  assert.equal(detail.messages[2].body, 'Quel mot je t’ai donné ?')
+  // Le second appel porte réellement le tour précédent et la session stable.
+  assert.match(seen[1].prompt, /Historique récent/)
+  assert.match(seen[1].prompt, /MERCURE-17/)
+  assert.equal(seen[0].options.session, 'ville-collecte')
+  assert.equal(seen[1].options.session, 'ville-collecte')
+  assert.equal(seen[1].profile, 4)
+  // La passerelle reçoit la session dans le champ OpenAI `user`.
+  const { openClaw } = await import('../scripts/gateway.mjs')
+  const calls = []
+  const original = globalThis.fetch
+  globalThis.fetch = async (url, init) => { calls.push({ url: String(url), body: JSON.parse(init.body), headers: init.headers }); return Response.json({ choices: [{ message: { content: 'ok' } }] }) }
+  try {
+    const gateway = openClaw({ IDLE_OPENCLAW_URL: 'http://127.0.0.1:18789', OPENCLAW_GATEWAY_TOKEN: 'jeton-local' })
+    await gateway(2, [{ role: 'user', content: 'salut' }], { session: 'ville-jarvis' })
+  } finally { globalThis.fetch = original }
+  assert.equal(calls[0].url, 'http://127.0.0.1:18789/v1/chat/completions')
+  assert.equal(calls[0].body.user, 'ville-jarvis')
+  assert.equal(calls[0].body.model, 'openclaw/idle-2')
+  assert.equal(calls[0].headers.authorization, 'Bearer jeton-local')
+})
+
+test('Ville · appel d’outil réel déclenché par le message, tracé au journal, refus explicite', async () => {
+  const { env, calls, request, getJson } = fixture()
+  const say = async (personnage, text) => (await request('/chat', { channel: 'person:' + personnage, text })).json()
+  // Cartographe a le droit ISTAT : l'outil est appelé pour de vrai.
+  const r = await say('cartographe', 'Donne-moi les pharmacies ISTAT de la région 18.')
+  assert.equal(r.ok, true)
+  const msg = r.messages.at(-1)
+  assert.equal(msg.meta.tools[0].connector, 'istat')
+  assert.equal(msg.meta.tools[0].ok, true)
+  assert.match(msg.meta.tools[0].summary, /ISTAT 18/)
+  assert.match(calls.at(-1).context, /ISTAT 18/, 'le résultat réel est fourni au modèle pour être cité')
+  let journal = await getJson('/executions')
+  let exec = journal.executions.find(e => e.kind === 'outil' && e.tool === 'istat' && e.personnage === 'cartographe' && e.ok === 1)
+  assert.ok(exec, 'appel tracé dans le journal des exécutions')
+  assert.match(exec.output, /ISTAT 18/)
+  assert.match(exec.input.query, /18/)
+  // Veille n'a pas ISTAT : refus clair dans la réponse et dans le journal.
+  const denied = await say('veille', '/outil istat 18')
+  assert.equal(denied.ok, true)
+  assert.match(denied.messages.at(-1).body, /refusé/)
+  assert.equal(denied.messages.at(-1).meta.tools[0].refused, true)
+  journal = await getJson('/executions')
+  exec = journal.executions.find(e => e.kind === 'outil' && e.tool === 'istat' && e.personnage === 'veille' && e.ok === 0)
+  assert.ok(exec, 'refus tracé dans le journal')
+  assert.match(exec.output, /refusé/)
+  // MCP : Connecteurs a le droit mcp, l'appel réel liste les outils idle-atlas.
+  const mcp = await say('connecteurs', 'Appelle MCP pour lister les outils disponibles')
+  assert.equal(mcp.ok, true)
+  assert.equal(mcp.messages.at(-1).meta.tools[0].connector, 'mcp')
+  assert.equal(mcp.messages.at(-1).meta.tools[0].ok, true)
+  assert.match(calls.at(-1).context, /MCP idle-atlas/)
+  journal = await getJson('/executions')
+  assert.ok(journal.executions.some(e => e.kind === 'outil' && e.tool === 'mcp' && e.ok === 1))
+  // Annuaire réel avec source mockée pour le bureau des sources.
+  const original = globalThis.fetch
+  globalThis.fetch = async () => Response.json({ total_results: 1, results: [{ nom_complet: 'BUREAU TEST', siren: '123456789' }] })
+  try {
+    const ann = await say('jarvis', 'Cherche dans l’annuaire les entreprises BUREAU TEST')
+    assert.equal(ann.ok, true)
+    assert.equal(ann.messages.at(-1).meta.tools[0].connector, 'annuaire')
+    assert.match(ann.messages.at(-1).meta.tools[0].summary, /BUREAU TEST/)
+  } finally { globalThis.fetch = original }
+})
+
+test('Ville · réponse lissée : Markdown et JSON structuré rendus en prose propre', async () => {
+  const DB = openDB()
+  let mode = 'md'
+  const env = { DB, VILLE_MODEL: async () => ({ text: mode === 'md' ? '**Bureau des Archives**\n- premier point\n- `code`' : JSON.stringify({ type: 'réponse_factuelle', contenu: { registre: { description: 'Le registre est vide.', total: 0 } } }), model: 'mock' }) }
+  const say = async text => (await worker.fetch(new Request('https://local/api/ville/chat', { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify({ channel: 'person:jarvis', text }) }), env)).json()
+  const md = await say('Résumé du bureau ?')
+  const body = md.messages.at(-1).body
+  assert.equal(body, 'Bureau des Archives\n• premier point\n• code')
+  assert.doesNotMatch(body, /\*\*|`/)
+  mode = 'json'
+  const js = await say('Encore un résumé ?')
+  const body2 = js.messages.at(-1).body
+  assert.doesNotMatch(body2, /[{}"]/)
+  assert.match(body2, /Le registre est vide/)
+  assert.match(body2, /Total : 0/i)
+  // Le client lisse aussi les messages déjà stockés.
+  const client = await (await worker.fetch(new Request('https://local/src/ville.js'), env)).text()
+  assert.match(client, /export function smoothText/)
+  assert.match(client, /esc\(smoothText\(m\.body\)\)/)
+})
