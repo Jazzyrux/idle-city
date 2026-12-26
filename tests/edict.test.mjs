@@ -201,3 +201,25 @@ test('Edict · données du pack dans un seul fichier et migration dédiée', asy
   assert.match(sql, /data-ordonner/)
   assert.match(sql, /composeOrdonner/)
 })
+
+test('Edict · le proxy local qui garde l’origine publique est accepté, une origine étrangère refusée', async () => {
+  const { env } = fixture()
+  const call = (origin, extra = {}) => worker.fetch(new Request('http://127.0.0.1/api/ville/edict/inconnu', {
+    method: 'POST',
+    headers: { 'x-city': '1', 'content-type': 'application/json', origin, ...extra },
+    body: '{}',
+  }), env)
+  // Origine étrangère : refusée, comme avant.
+  const foreign = await call('https://exemple.invalid')
+  assert.equal(foreign.status, 403)
+  assert.match((await foreign.json()).error, /Origine refusée/)
+  // Proxy local (Host 127.0.0.1) qui annonce l'hôte public : accepté, la route est atteinte.
+  const proxied = await call('https://bureaux.37.27.83.112.sslip.io', { 'x-forwarded-host': 'bureaux.37.27.83.112.sslip.io', 'x-forwarded-proto': 'https' })
+  assert.equal(proxied.status, 404)
+  // Origine réécrite en boucle locale par le proxy : acceptée.
+  const local = await call('http://127.0.0.1')
+  assert.equal(local.status, 404)
+  // Origine publique sur un hôte local sans annonce du proxy : refusée.
+  const noForward = await call('https://bureaux.37.27.83.112.sslip.io')
+  assert.equal(noForward.status, 403)
+})
