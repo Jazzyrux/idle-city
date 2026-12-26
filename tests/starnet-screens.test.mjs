@@ -80,31 +80,21 @@ test('StarNet · routes absentes, méthodes et commandes honnêtes', async () =>
   assert.equal(bad.status, 400)
 })
 
-test('StarNet · les écrans /starnet et /openclaw servent leurs assets et couvrent chaque route', async () => {
-  const html = await request('/starnet')
-  assert.equal(html.status, 200)
-  assert.match(await html.text(), /\/src\/starnet\.js/)
+test('StarNet · les écrans vivent dans la ville et non sur des pages séparées', async () => {
+  assert.equal((await request('/starnet')).status, 404)
+  assert.equal((await request('/openclaw')).status, 404)
 
   const js = await (await request('/src/starnet.js')).text()
   for (const route of ['/', '/world', '/goal', '/offices', '/armies', '/factions', '/crew', '/map', '/systems', '/chantier', '/production', '/roadmap', '/city', '/city/ask', '/atlas/cockpit', '/runtime', '/intel', '/platform', '/ask']) {
     assert.ok(js.includes("'" + route + "'"), 'onglet ' + route)
   }
-  assert.equal((await request('/src/starnet.css')).status, 200)
-
-  const openclaw = await request('/openclaw')
-  assert.equal(openclaw.status, 200)
-  assert.match(await openclaw.text(), /\/src\/openclaw\.js/)
-  const ojs = await (await request('/src/openclaw.js')).text()
-  assert.match(ojs, /\/api\/staff\/runtime/)
-  assert.match(ojs, /\/api\/staff\/desk/)
-  assert.ok(ojs.includes('Mémoire'))
-  assert.ok(ojs.includes('Outils'))
-  assert.ok(ojs.includes('Supervision'))
-  assert.equal((await request('/src/openclaw.css')).status, 200)
-
+  assert.match(js, /export function mountStarNet/)
+  assert.equal((await request('/src/ville.js')).status, 200)
+  assert.equal((await request('/src/ville.css')).status, 200)
   const home = await (await request('/')).text()
-  assert.match(home, /href="\/starnet"/)
-  assert.match(home, /href="\/openclaw"/)
+  assert.match(home, /data-parler/)
+  assert.doesNotMatch(home, /href="\/starnet"/)
+  assert.doesNotMatch(home, /href="\/openclaw"/)
 })
 
 test('OpenClaw · supervision et poste lisent les routes réelles', async () => {
