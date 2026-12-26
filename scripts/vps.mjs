@@ -46,13 +46,27 @@ process.env.ATLAS_DATA_ROOT=root
 const DB=openDB(resolve(root,'city.sqlite'))
 const services={DB,GATEWAY,DESK_CHAT:chatService({},GATEWAY),DESK_WEB:sessionPool({IDLE_CHROMIUM:process.env.IDLE_CHROMIUM,IDLE_FETCH:process.env.IDLE_FETCH})}
 const request=(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)
+// Le proxy local réécrit Host en boucle locale ; son origine est acceptée soit
+// telle quelle (http://<host>), soit l'origine publique qu'il annonce dans
+// X-Forwarded-Host. Toute autre origine est refusée.
+function origineAutorisee(req,host){
+ if(!req.headers.origin)return true
+ if(req.headers.origin==='http://'+host)return true
+ if(!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host))return false
+ try{
+  const u=new URL(req.headers.origin)
+  if(u.protocol!=='http:'&&u.protocol!=='https:')return false
+  const fwd=String(req.headers['x-forwarded-host']||'').split(',')[0].trim()
+  return Boolean(fwd)&&u.host===fwd
+ }catch{return false}
+}
 await request('/api/ville/personnages').catch(()=>{})
 await request('/api/starnet/status').catch(()=>{})
 const server=http.createServer(async(req,res)=>{
  try{
   const host=req.headers.host
   if(!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)||!req.url.startsWith('/')||req.url.startsWith('//'))return res.writeHead(403).end()
-  if(req.headers.origin&&req.headers.origin!=='http://'+host)return res.writeHead(403).end()
+  if(!origineAutorisee(req,host))return res.writeHead(403).end()
   if(req.headers['sec-fetch-site']==='cross-site')return res.writeHead(403).end()
   if(req.url==='/healthz')return res.writeHead(await ready()?200:503).end()
   const r=await worker.fetch(new Request('http://'+host+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:req,duplex:'half'}),services)
