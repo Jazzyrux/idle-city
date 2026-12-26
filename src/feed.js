@@ -21,6 +21,14 @@
      base.agents=[]
     }
    }catch{}
+   try{
+    const e=await (await fetch('/api/ville/edict',{cache:'no-store'})).json()
+    if(Array.isArray(e?.robots)){
+     f.robots=e.robots
+     // Les robots réels de la ville viennent de la base et apparaissent sur la carte.
+     base.robots=e.robots.filter(r=>r.statut!=='retire').map(r=>({id:r.id,name:r.nom,kind:'robot',office:r.bureau||'Atelier',createdBy:r.cree_par}))
+    }
+   }catch{}
    f.staff=base
    f.message=staff?'Passage '+staff.cycle+' · '+new Date(staff.at).toLocaleString('fr-FR'):'En attente de prise en charge'
   }catch{f.message='Serveur indisponible · dernier bilan conservé'}

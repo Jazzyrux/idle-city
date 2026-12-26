@@ -1,7 +1,7 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY index.html ./
-COPY scripts/build.mjs scripts/
+COPY scripts/build.mjs scripts/edict-sql.mjs scripts/
 COPY public public
 COPY src src
 COPY worker worker
