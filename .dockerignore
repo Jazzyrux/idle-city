@@ -1,6 +1,14 @@
 **
 !Dockerfile
 !index.html
+!starnet.html
+!openclaw.html
+!services/
+!services/**
+!data/
+!data/**
+!docs/
+!docs/**
 !scripts/
 !scripts/*.mjs
 !src/

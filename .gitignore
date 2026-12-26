@@ -13,3 +13,6 @@ dist/
 .idle-openclaw-local/
 
 .idle-private/
+
+.gev/
+.starnet-workspace/
