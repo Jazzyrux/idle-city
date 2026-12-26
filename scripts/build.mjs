@@ -4,6 +4,17 @@ writeEdictMigration();
 const read=p=>readFileSync(p,'utf8')
 const files={'/':read('index.html'),'/manifest.json':read('public/manifest.json')}
 for(const dir of ['src','public/data']) for(const f of readdirSync(dir,{recursive:true})) if(/\.(js|css|json)$/.test(f)&&!/^openclaw\.(js|css)$/.test(f))files['/'+dir.replace('public/','')+'/'+f]=read(dir+'/'+f)
+// Les rôles du pack Edict rejoignent l'organisation servie, depuis leur seul fichier public/data/ville/edict.json.
+{
+ const org=JSON.parse(files['/data/ville/organisation.json']),pack=JSON.parse(files['/data/ville/edict.json'])
+ const known=new Set(org.personnages.map(p=>p.id))
+ for(const r of pack.roles||[]){
+  if(known.has(r.id))continue
+  const b=org.bureaux.find(x=>x.id===r.office)||org.bureaux[0]
+  org.personnages.push({id:r.id,name:r.name,role:r.titre,office:b.id,chef:false,temperament:r.temperament||'',speech:r.speech||'',instruction:r.directive,directive:r.directive,tools:r.tools||[],connectors:r.connectors||[],permissions:r.permissions||['chat'],shift:b.id==='nuit'?'night':'day',building:b.building,room:b.room,profile:r.profile,glyph:r.glyph||'◆',model:'auto',pack:'edict',peutParlerA:r.peutParlerA||[]})
+ }
+ files['/data/ville/organisation.json']=JSON.stringify(org)
+}
 let code='const files='+JSON.stringify(files)+';\n'
 for(const name of ['constants','rng','mind','world','sim']){
  const src=files['/src/game/'+name+'.js']
@@ -15,7 +26,7 @@ mkdirSync('dist/server',{recursive:true})
 cpSync('drizzle','dist/drizzle',{recursive:true})
 const live=Object.fromEntries(Object.entries(files).filter(([p])=>!/^\/src\/(game\/|bay\.|urban\.|main\.|ui\.|render\.|isle\.)/.test(p)))
 const migrations=readdirSync('drizzle').filter(n=>n.endsWith('.sql')).sort().map(n=>[n,read('drizzle/'+n)])
-writeFileSync('dist/server/index.js','const files='+JSON.stringify(live)+';\nconst migrations='+JSON.stringify(migrations)+';\n'+read('worker/work.js')+read('worker/atlas-mcp.js')+read('worker/observatory.js')+read('worker/pharmacies.js')+read('worker/outputs.js')+read('worker/relay.js')+read('worker/runtime.js')+read('worker/desk.js')+read('worker/modules.js')+read('worker/ecosystem.js')+read('worker/staff.js')+read('worker/starnet.js')+read('worker/ville.js')+read('worker/personnages.js')+read('worker/edict.js')+read('worker/index.js'))
+writeFileSync('dist/server/index.js','const files='+JSON.stringify(live)+';\nconst migrations='+JSON.stringify(migrations)+';\n'+read('worker/work.js')+read('worker/atlas-mcp.js')+read('worker/observatory.js')+read('worker/pharmacies.js')+read('worker/outputs.js')+read('worker/relay.js')+read('worker/runtime.js')+read('worker/desk.js')+read('worker/modules.js')+read('worker/ecosystem.js')+read('worker/staff.js')+read('worker/starnet.js')+read('worker/ville.js')+read('worker/personnages.js')+read('worker/edict.js')+read('worker/edict-api.js')+read('worker/index.js'))
 // Keep the optional Sextant publisher isolated from the production engine.
 for(const path of ['index.html','src/bay.js','src/feed.js','src/star.js'])files[path==='index.html'?'/':'/'+path]=read('sextant/'+path)
 const alternate='const files='+JSON.stringify(files)+';\n'+code.slice(code.indexOf('\n')+1)

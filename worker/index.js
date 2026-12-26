@@ -37,6 +37,7 @@ async function ensureSchema(db){
 export default {workTick,async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
  await ensureSchema(env.DB)
+ if(p==='/api/ville/edict'||p.startsWith('/api/ville/edict/'))return edictApi(req,env,url)
  if(p==='/api/ville'||p.startsWith('/api/ville/'))return villeApi(req,env,url)
  if(p==='/api/starnet'||p.startsWith('/api/starnet/'))return starnetApi(req,env,url)
  if(p==='/travaux')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Analyses · Idle City</title><link rel=stylesheet href=/src/work.css><body><main></main><script type=module src=/src/work.js></script>',{headers:{'content-type':'text/html; charset=utf-8'}})
