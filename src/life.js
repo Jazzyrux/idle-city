@@ -137,11 +137,8 @@ export function catchup(state,now){
  return {days:Math.min(30,Math.floor(ms/DAY)),elapsed:ms%DAY}
 }
 export function daylight(h){
- // Smooth dawn and dusk between 05:30 and 21:30.
- if(h<=5.5||h>=21.5)return 0
- if(h<7)return (h-5.5)/1.5
- if(h>20)return (21.5-h)/1.5
- return 1
+ const t=Math.max(0,Math.min(1,h-5.5,21.5-h))
+ return t*t*(3-2*t)
 }
 export function services(s,list){
  const c=s.life

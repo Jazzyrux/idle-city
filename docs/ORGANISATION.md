@@ -40,3 +40,39 @@ StarNet sont projetés depuis ces mêmes personnages dans le volume (`/data/.gev
 - permissions et approbation : chaque personnage a des droits ; les tâches planifiées passent par approbation ;
 - journal des exécutions : `ville_executions` (outil, entrée, sortie, durée, succès) ;
 - gestion des modèles : modèle du personnage, passage par la passerelle ou le modèle local.
+
+## Pack Edict · orchestration multi-agents
+
+Le pack Edict (https://github.com/cft0808/edict, licence MIT) vit dans un seul fichier de données,
+`public/data/ville/edict.json`. La migration `drizzle/0012_edict.sql` est générée depuis ce fichier au
+build (`scripts/edict-sql.mjs`) : elle crée les tables `ville_edict_*` et insère les 12 rôles dans
+`ville_personnages` et `ville_edict_roles`. Les rôles sont donc de vrais personnages de la ville,
+rattachés aux bureaux existants et comptés par la carte comme les autres.
+
+| Rôle | Rôle dans le flux | Bureau |
+| --- | --- | --- |
+| taizi | point d'entrée, tri conversation / ordre, création de la tâche | Mairie · Direction |
+| zhongshu | planifie et découpe en sous-tâches (JSON) | Mairie · Direction |
+| menxia | contrôle le plan, approuve ou rejette avec motif (plan vide = rejet) | Mairie · Direction |
+| shangshu | distribue aux ministères, comptabilise et compile le rapport final | Mairie · Direction |
+| hubu | données, budgets, rapports | Analyses et cartes |
+| libu | documentation, normes, rapports | Sources |
+| bingbu | code, algorithmes, vérifications | Bases et accès |
+| xingbu | sécurité, conformité, audit | Nuit et chantier |
+| gongbu | outils, automatisation, fabrication des robots | Bases et accès |
+| libu_hr | personnel : enregistrement des agents et sous-agents | Mairie · Direction |
+| zaochao | veille quotidienne et synthèse | Sources |
+| main | ancien rôle principal, compatibilité avec taizi | Mairie · Direction |
+
+Flux réel : ordre → taizi → zhongshu → menxia (approuve/rejette, rejet = retour en planification)
+→ shangshu → ministères → rapport final. Chaque étape appelle réellement le modèle et les outils
+(`villeRunTools`), et laisse une trace lisible dans `ville_edict_trace`. Les tâches vivent dans
+`ville_edict_taches` avec les états reçue, planifiée, en revue, rejetée, distribuée, en cours, bloquée,
+terminée. La matrice de permissions (`peut_parler_a`) est respectée par shangshu au moment de distribuer.
+
+L'écran « Ordonner » (onglet du panneau Personnages, bouton sur la carte) parle directement à Taizi,
+affiche les tâches et leur trace, les directives des rôles, les agents et robots créés, et les cadres :
+budget par bureau, plafond d'agents (48) et de robots (8), coût en ₳ de chaque création (agent 40,
+sous-agent 25, robot 60). Chaque création est enregistrée dans `ville_edict_creations` et débitée du
+budget du bureau ; les robots vivent dans `ville_edict_robots` et apparaissent sur la carte via
+`/api/ville/edict`.

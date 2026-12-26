@@ -75,4 +75,14 @@ article{background:#102a38;border:1px solid #274653;border-radius:12px;padding:1
 #parler form.ask input{display:block;width:100%;margin-top:4px}
 #parler dl{margin:6px 0;display:grid;gap:4px}
 #parler dd{margin:0 0 6px;color:#d7eaea}
+.ordThread{max-height:42vh;min-height:80px}
+.ordCompose{position:static}
+.edictTask{display:grid;gap:6px}
+.edictTask .taskHead{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.trace{margin:4px 0 0;padding-left:20px;display:grid;gap:4px;font-size:12px}
+.trace li.ok{color:#b9ecd9}
+.trace li.ko{color:#ffc08f}
+.trace li b{color:#ffd99b;font-size:12px}
+.rapport{margin-top:4px;padding:8px 10px;border-left:3px solid #67efd4;background:#0e2633;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.edictRules{display:grid;gap:8px}
 @media(max-width:600px){.vbody{padding:8px 10px 14px}.cards{grid-template-columns:1fr}.perso{min-height:60px}.msg{max-width:100%}}
