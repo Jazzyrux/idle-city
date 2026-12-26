@@ -333,7 +333,33 @@ async function villeConnectorState() {
   }
 }
 
+async function villeMcp(db, query = '') {
+  const rpc = async (method, params = {}) => {
+    const r = await atlasRPC(new Request('http://local/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }), db)
+    const json = await r.json()
+    if (json.error) throw Object.assign(Error(json.error.message || 'Erreur MCP'), { publicMessage: 'MCP : ' + (json.error.message || 'erreur') })
+    return json.result
+  }
+  const list = await rpc('tools/list')
+  const tools = (list?.tools || []).map(t => t.name)
+  const q = String(query || '')
+  const call = /pharmac|atlas_pharmacies/i.test(q) ? 'atlas_pharmacies' : /cycle|atlas_cycle/i.test(q) ? 'atlas_cycle' : null
+  if (call) {
+    const match = q.match(/\b(0[1-9]|1\d|20)\b/)
+    const args = call === 'atlas_pharmacies' && match ? { region: match[1] } : {}
+    const out = await rpc('tools/call', { name: call, arguments: args })
+    if (out?.isError) throw Object.assign(Error(out?.content?.[0]?.text || 'Outil MCP en erreur'), { publicMessage: out?.content?.[0]?.text || 'Outil MCP en erreur' })
+    const data = out?.structuredContent || {}
+    const summary = call === 'atlas_pharmacies'
+      ? `MCP idle-atlas · atlas_pharmacies${data.region ? ' (région ' + data.region + ')' : ''} : ${data.observed ?? 0} communes observées, ${data.pharmacies ?? 0} pharmacies, maximum ${data.maximum ?? '—'}${(data.leaders || []).length ? ' (communes en tête : ' + data.leaders.slice(0, 5).join(', ') + ')' : ''} — source it-health.json.`
+      : `MCP idle-atlas · atlas_cycle : cycle ${data.cycle ?? '—'}, volume ${data.total ?? '—'}, date ${data.at || '—'}.`
+    return { rows: data.observed ?? 1, summary, proof: { source: 'MCP idle-atlas (/mcp)', tool: call, arguments: args, data } }
+  }
+  return { rows: tools.length, summary: `MCP idle-atlas (/mcp) : ${tools.length} outil(s) réel(s) disponibles — ${tools.join(', ') || 'aucun'}.`, proof: { source: 'MCP idle-atlas (/mcp)', method: 'tools/list', tools } }
+}
+
 async function villeReadConnector(db, connector, query) {
+  if (connector === 'mcp') return villeMcp(db, query)
   if (connector === 'istat') return villeIstat(query)
   if (connector === 'ckan') return villeCkan(db, query)
   if (connector === 'annuaire') return villeAnnuaire(query)
