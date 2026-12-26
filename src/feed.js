@@ -10,17 +10,18 @@
    const r=await fetch('/api/staff',{cache:'no-store'})
    if(!r.ok)throw Error()
    const staff=await r.json()
+   const base=staff&&typeof staff==='object'?staff:{}
    try{
     const v=await (await fetch('/api/ville/personnages',{cache:'no-store'})).json()
     if(v?.personnages?.length){
      const real=v.personnages.map(c=>({characterId:c.id,name:c.name,office:c.bureau,profile:c.profile??c.i,shift:c.shift,building:c.building,room:c.room,status:c.status,role:c.role,glyph:c.glyph}))
      f.personnages=real
      // La carte compte les personnages réels de ville_personnages, jamais les agents simulés du staff.
-     staff.personnages=real
-     staff.agents=[]
+     base.personnages=real
+     base.agents=[]
     }
    }catch{}
-   f.staff=staff
+   f.staff=base
    f.message=staff?'Passage '+staff.cycle+' · '+new Date(staff.at).toLocaleString('fr-FR'):'En attente de prise en charge'
   }catch{f.message='Serveur indisponible · dernier bilan conservé'}
   finally{busy=false;f.time=new Date().toLocaleTimeString('fr-FR');window.dispatchEvent(new Event('italia'))}
