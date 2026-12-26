@@ -262,9 +262,10 @@ function panel(){
  section.querySelectorAll('[data-post]').forEach(el=>el.onclick=()=>window.dispatchEvent(new CustomEvent('open-desk',{detail:+el.dataset.post})))
  $('staffAll').onclick=()=>$('control').click()
 
- }else{
- section.textContent='Jour '+s.day+' · '+citizens.length+' habitants · '+s.cash+' ₳ · Réseaux '+Math.round(Life.services(s,citizens).supply*100)+' %'
- }
+   }else{
+   const people=(feed.personnages||[]).filter(p=>p.building===building)
+   section.innerHTML='<p>Jour '+s.day+' · '+citizens.length+' habitants · '+s.cash+' ₳ · Réseaux '+Math.round(Life.services(s,citizens).supply*100)+' %</p>'+(people.length?'<p><b>Personnages du bâtiment</b></p>'+people.map(p=>'<p style="margin:5px 0"><button data-parler="'+safe(p.characterId)+'">'+safe(p.glyph||'●')+' '+safe(p.name)+' · Parler</button> <small style="color:#b8ced6">'+safe(p.role)+'</small></p>').join(''):'')
+  }
 }
 let orderText='Mairie · lecture des mandats…'
 fetch('/api/mayor').then(r=>r.json()).then(m=>{
@@ -324,8 +325,10 @@ function advanceTown(){
 }
 function portrait(a){
  const live=feed.staff?.live
- const active=Number.isInteger(a.i)&&!a.robot&&live?.expires>Date.now()&&live.agents?.some(x=>x.i===a.i)
- return Life.position(a,hour(),s.day,s.life,active)
+ const h=hour()
+ const onShift=a.shift==='night'?(h>=21||h<6):(h>=8&&h<18)
+ const active=a.charId?onShift:Number.isInteger(a.i)&&!a.robot&&live?.expires>Date.now()&&live.agents?.some(x=>x.i===a.i)
+ return Life.position(a,h,s.day,s.life,active)
 }
 function animatePeople(){
  let n=0
@@ -388,7 +391,7 @@ function paintLife(){
  <div class="row"><button id="region">Région</button><button id="district">Île</button><button id="street">Rue</button></div>
  ${a?`<select id="resident" aria-label="Habitant">${local.map(x=>'<option value="'+x.slot+'">'+safe(x.name)+'</option>').join('')}</select>
  <div id="census"></div><div id="activity"></div><div class="muted" id="mood"></div>
- <div class="row"><button id="follow">${following?'Détacher':'Suivre'}</button>${Number.isInteger(a.i)&&!a.robot?'<button id="work">Poste ↗</button>':''}</div>`:'<p>Réserve pour les prochaines arrivées.</p>'}
+ <div class="row"><button id="follow">${following?'Détacher':'Suivre'}</button>${a.charId?'<button id="talk">Parler</button>':Number.isInteger(a.i)&&!a.robot?'<button id="work">Poste ↗</button>':''}</div>`:'<p>Réserve pour les prochaines arrivées.</p>'}
  <details id="festival"><summary>${Life.event(s.day)} · J${Math.ceil(s.day/4)*4}</summary>
  <p>Réunir au moins la moitié des habitants et aménager sur une île habitée un espace de type <b>${['Prairie','Club nautique','Kiosque musical','Fabrique','Jardin partagé'][Math.floor((s.day-1)/4)%5]}</b>. Gain de 180 ₳.</p>
  <p>${c.report?'J'+c.report[0]+' · '+c.report[1]+' · '+(c.report[2]?'réussi':'manqué')+' · '+c.report[3]+' participants':'Premier rendez-vous à venir'}</p></details>
@@ -419,6 +422,7 @@ function paintLife(){
   $('resident').onchange=e=>{selected=local.find(x=>x.slot===+e.target.value).key;following=true;radius=5;pitch=.5;paintLife()}
   $('follow').onclick=()=>{following=!following;if(following){radius=5;pitch=.5}paintLife()}
   if($('work'))$('work').onclick=()=>window.dispatchEvent(new CustomEvent('open-desk',{detail:a.i}))
+  if($('talk'))$('talk').onclick=()=>window.dispatchEvent(new CustomEvent('open-ville',{detail:{personnage:a.charId}}))
  }
  for(const btn of board.querySelectorAll('[data-plan]'))btn.onclick=()=>{
   if(ready&&Life.build(s,district,btn.dataset.plan)){
