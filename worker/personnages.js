@@ -1,0 +1,407 @@
+// Idle City · OpenClaw — personnages, conversations réelles, canaux, mémoire,
+// tâches planifiées, approbations, sous-agents, modèles.
+const VILLE_JSON = body => Response.json(body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
+const villeError = (message, status = 400) => Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } })
+
+async function villeHistory(db, channel, limit = 40) {
+  const rows = (await sql(db, 'SELECT * FROM ville_messages WHERE channel=? ORDER BY id DESC LIMIT ?', channel, limit).all()).results.reverse()
+  return rows.map(r => ({ id: r.id, channel: r.channel, personnage: r.personnage, sender: r.sender, role: r.role, body: r.body, kind: r.kind, model: r.model, at: r.at, meta: r.meta ? JSON.parse(r.meta) : null }))
+}
+
+async function villeAddMessage(db, { channel, personnage = null, sender, role, body, kind = 'chat', model = null, meta = null }) {
+  const at = Date.now()
+  const r = await sql(db, 'INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,model,at,meta) VALUES(?,?,?,?,?,?,?,?,?)',
+    channel, personnage, sender, role, String(body).slice(0, 8000), kind, model, at, meta ? JSON.stringify(meta) : null).run()
+  return { id: r.meta.last_row_id, channel, personnage, sender, role, body: String(body).slice(0, 12000), kind, model, at, meta }
+}
+
+async function villeMemory(db, personnage, limit = 12) {
+  return (await sql(db, 'SELECT id,body,kind,at,source FROM ville_memoire WHERE personnage=? ORDER BY id DESC LIMIT ?', personnage, limit).all()).results
+}
+
+async function villeRemember(db, personnage, body, kind, source = null) {
+  await sql(db, 'INSERT INTO ville_memoire(personnage,body,kind,at,source) VALUES(?,?,?,?,?)',
+    personnage, String(body).slice(0, 1200), kind, Date.now(), source).run()
+  await sql(db, 'DELETE FROM ville_memoire WHERE personnage=? AND id NOT IN (SELECT id FROM ville_memoire WHERE personnage=? ORDER BY id DESC LIMIT 80)', personnage, personnage).run()
+}
+
+// Outils réels d'un personnage : chaque lecture vient de la base ou des fichiers réels.
+async function villeContext(db, env, ch) {
+  const facts = []
+  const tools = new Set(ch.tools || [])
+  try {
+    if (tools.has('documents')) {
+      const n = Number((await sql(db, 'SELECT COUNT(*) n FROM staff_documents').first())?.n || 0)
+      const rows = (await sql(db, 'SELECT title FROM staff_documents ORDER BY rowid DESC LIMIT 3').all()).results
+      facts.push(`Registre des notices : ${n} notices réelles${rows.length ? ' ; dernières : ' + rows.map(r => r.title).join(' ; ') : ''}.`)
+    }
+    if (tools.has('sources')) {
+      const cat = JSON.parse(files['/data/starnet-catalog.json'])
+      facts.push(`Sources sans clé : ${(cat.keyless || []).length} sources ; sources à compte : ${(cat.account || []).length} ; registres mondiaux : ${(cat.registers || []).length} (relevé ${cat.AUDIT_DATE || ''}).`)
+    }
+    if (tools.has('connectors')) {
+      const c = JSON.parse(files['/data/connecteurs.json'])
+      const entries = Array.isArray(c.inventory?.entries) ? c.inventory.entries : []
+      facts.push(`Connecteurs natifs : ${entries.length} connecteurs d'entreprise dans l'inventaire daté du ${String(c.generatedAt || '').slice(0, 10)} ; exemples : ${entries.slice(0, 6).map(e => e.id).join(', ')}.`)
+    }
+    if (tools.has('mcp')) {
+      const cat = JSON.parse(files['/data/starnet-catalog.json'])
+      facts.push(`Serveurs MCP et sources API publiques : ${(cat.keyless || []).filter(x => x.kind === 'api').length} sources API sans clé dans le catalogue.`)
+    }
+    if (tools.has('observations')) {
+      const rows = (await sql(db, 'SELECT id,source,at,digest,payload FROM observations ORDER BY id DESC LIMIT 20').all()).results
+      let valid = 0; const src = new Set()
+      for (const r of rows) if (await starVerified(r)) { valid++; src.add(r.source) }
+      facts.push(`Observations datées : ${rows.length} relevés récents, ${valid} vérifiés par SHA-256 sur ${src.size} source(s).`)
+    }
+    if (tools.has('istat')) {
+      const raw = JSON.parse(files['/data/it-health.json'])
+      const release = JSON.parse(files['/data/it-release.json'])
+      const valid = raw.filter(([k, r, c]) => [0, 1].includes(k) && /^\d{6}$/.test(c) && release.rows.some(x => x.it_regione === r))
+      const regions = new Set(valid.map(x => x[1])).size
+      const towns = new Set(valid.map(x => x[2])).size
+      facts.push(`Registre sanitaire ISTAT / Ministero della Salute (16 décembre 2026) : ${valid.length} lignes pharmacies et parapharmacies, ${towns} communes, ${regions} régions.`)
+    }
+    if (tools.has('production')) {
+      const outs = (await sql(db, 'SELECT COUNT(*) n, COALESCE(SUM(rows),0) r FROM ville_outputs').first()) || {}
+      const latest = await sql(db, 'SELECT personnage,connector,summary,at FROM ville_outputs ORDER BY id DESC LIMIT 1').first()
+      facts.push(`Production de la ville : ${outs.n || 0} livrables réels, ${outs.r || 0} lignes lues${latest ? ' ; dernier : ' + latest.summary : ''}.`)
+    }
+    if (tools.has('chantier')) {
+      const n = Number((await sql(db, 'SELECT COUNT(*) n FROM city_chantiers').first())?.n || 0)
+      const list = (await sql(db, 'SELECT label,target,progress FROM city_chantiers ORDER BY created DESC LIMIT 3').all()).results
+      facts.push(`Chantier : ${n} chantier(s)${list.length ? ' — ' + list.map(t => `${t.label} ${t.progress}/${t.target}`).join(' ; ') : ''}.`)
+    }
+    if (tools.has('roadmap')) {
+      const roadmap = JSON.parse(files['/data/starnet/roadmap.json'])
+      facts.push(`Feuille de route ATLAS / StarNet : ${(roadmap.phases || []).length} phases, version ${roadmap.version || '—'}, statut ${roadmap.status || '—'}.`)
+    }
+    if (tools.has('factions')) {
+      const org = villeOrg()
+      facts.push(`Organisation : ${org.bureaux.length} bureaux, ${org.personnages.length} personnages (source public/data/ville/organisation.json).`)
+    }
+    if (tools.has('runtime')) {
+      try {
+        const r = await supervision(env || {})
+        facts.push(`Runtime : moteur ${r.engine}, discussion ${r.chat ? 'configurée' : 'désactivée'}, navigateur ${r.browser ? 'configuré' : 'désactivé'}, capacité ${r.slots}/${r.limit}, verrou ${r.lock}.`)
+      } catch {}
+    }
+    if (tools.has('ville')) {
+      const row = await sql(db, 'SELECT body FROM bay WHERE id=1').first()
+      let life = ''
+      try { const s = JSON.parse(row?.body || '{}'); life = `jour ${s.day || '—'}, caisse ${s.cash ?? '—'} ₳, ${Object.keys(s.life?.lots || {}).length} habitants enregistrés` } catch {}
+      facts.push(`Ville : ${life || 'partie non encore sauvegardée'}.`)
+    }
+  } catch (error) {
+    facts.push(`Lecture partielle des outils : ${String(error?.message || error).slice(0, 120)}.`)
+  }
+  const memory = await villeMemory(db, ch.id, 6)
+  if (memory.length) facts.push('Mémoire longue : ' + memory.map(m => m.body).join(' | ').slice(0, 900))
+  return facts.join('\n')
+}
+
+async function villeModel(env, ch, history, question, context) {
+  const sys = `Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament} Façon de parler : ${ch.speech} Consigne : ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
+  if (env?.VILLE_MODEL) {
+    const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history, question, context })
+    if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text: String(r.text).trim(), model: r.model || ch.model || 'auto' }
+  }
+  if (env?.GATEWAY) {
+    const lines = []
+    if (history.length) lines.push('Historique récent :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.senderName || 'Agent')} : ${m.body}`))
+    if (context) lines.push('Faits réels disponibles :', context)
+    lines.push('Message du propriétaire : ' + question)
+    const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds en français, brièvement, sans inventer de chiffre.\n\n` + lines.join('\n')
+    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }])
+    if (!r?.ok) throw Object.assign(Error('Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
+    const data = await r.json()
+    const raw = String(data?.choices?.[0]?.message?.content || '').trim()
+    let text = raw
+    try { const parsed = JSON.parse(raw); if (typeof parsed?.text === 'string' && parsed.text.trim()) text = parsed.text.trim() } catch {}
+    if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text, model: data?.model || ch.model || 'auto' }
+  }
+  if (env?.DESK_CHAT) {
+    const answer = await env.DESK_CHAT({ agent: ch.profile ?? 0, question, work: context, personnage: ch.name, system: sys })
+    const text = typeof answer?.text === 'string' ? answer.text.trim() : ''
+    if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text, model: 'DESK_CHAT' }
+  }
+  throw Object.assign(Error('Aucun modèle configuré sur ce serveur'), { status: 503 })
+}
+
+async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) {
+  const history = await villeHistory(db, channel, 12)
+  const context = await villeContext(db, env, ch)
+  const started = Date.now()
+  try {
+    const { text: answer, model } = await villeModel(env, ch, history, text, context)
+    const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: { contextUsed: Boolean(context) } })
+    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+      ch.id, 'modele', model, JSON.stringify({ question: text.slice(0, 300) }), answer.slice(0, 900), 1, started, Date.now() - started).run()
+    await villeRemember(db, ch.id, `Échange : ${text.slice(0, 160)} → ${answer.slice(0, 240)}`, 'courte', 'chat:' + channel)
+    const at = Date.now()
+    await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?',
+      JSON.stringify({ ...ch, status: 'done', lastAt: at, history: [{ at, kind: 'chat', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
+    return { ok: true, message: msg }
+  } catch (error) {
+    const message = String(error?.message || error).slice(0, 240)
+    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+      ch.id, 'modele', ch.model || 'auto', JSON.stringify({ question: text.slice(0, 300) }), message, 0, started, Date.now() - started).run()
+    await villeAddMessage(db, { channel, personnage: ch.id, sender: 'systeme', role: 'assistant', body: `Réponse impossible : ${message}. Aucune réponse factice n'est affichée.`, kind: 'erreur', meta: { error: message } })
+    return { ok: false, status: error?.status || 502, error: message }
+  }
+}
+
+function villeMentions(text, members) {
+  const lower = String(text || '').toLowerCase()
+  const found = members.filter(m => lower.includes('@' + m.name.toLowerCase()))
+  return found
+}
+
+async function villeChat(db, env, body) {
+  const text = String(body?.text || '').trim()
+  if (!text || text.length > 1500) return { status: 400, body: { error: 'Message vide ou trop long (1500 caractères maximum)' } }
+  const org = villeOrg()
+  const chars = await getPersonnages(db)
+  const channel = String(body?.channel || (body?.personnage ? 'person:' + body.personnage : '')).trim()
+  if (!channel) return { status: 400, body: { error: 'Canal manquant' } }
+  const userMsg = await villeAddMessage(db, { channel, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
+
+  if (channel.startsWith('person:')) {
+    const id = channel.slice(7)
+    const ch = chars.find(c => c.id === id)
+    if (!ch) return { status: 404, body: { error: 'Personnage inconnu' } }
+    if (/^\/souviens\s+/i.test(text)) {
+      const note = text.replace(/^\/souviens\s+/i, '').trim()
+      await villeRemember(db, ch.id, note, 'longue', 'proprietaire')
+      const reply = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: `Mémorisé : ${note}`, kind: 'memoire' })
+      return { status: 200, body: { ok: true, messages: [userMsg, reply] } }
+    }
+    const command = /^!(?:mission|m)\s+(\w+)(?:\s+([\s\S]*))?$/i.exec(text)
+    if (command) {
+      const connector = command[1].toLowerCase()
+      const query = (command[2] || '').trim()
+      const result = await runVilleMission(db, env, { personnage: ch.id, connector, query, mission: query || connector })
+      if (!result.ok) return { status: result.status || 502, body: { error: result.error } }
+      const messages = await villeHistory(db, channel, 4)
+      return { status: 200, body: { ok: true, output: result.output, messages } }
+    }
+    const result = await villeRespond(db, env, ch, channel, text)
+    const messages = await villeHistory(db, channel, 4)
+    if (!result.ok) return { status: result.status, body: { error: result.error, messages } }
+    return { status: 200, body: { ok: true, message: result.message, messages } }
+  }
+
+  // Canal de groupe : mention @Nom ou chef du bureau par défaut.
+  const canal = await sql(db, 'SELECT * FROM ville_canaux WHERE id=?', channel).first()
+  if (!canal) return { status: 404, body: { error: 'Canal inconnu' } }
+  const memberIds = JSON.parse(canal.members || '[]')
+  const members = chars.filter(c => memberIds.includes(c.id))
+  let responders = villeMentions(text, members)
+  if (!responders.length) {
+    const lead = members.find(m => m.chef) || members[0]
+    if (lead) responders = [lead]
+  }
+  responders = responders.slice(0, 3)
+  if (!responders.length) return { status: 400, body: { error: 'Aucun membre dans ce canal' } }
+  const replies = []
+  for (const ch of responders) {
+    const r = await villeRespond(db, env, ch, channel, text, { kind: 'groupe' })
+    if (r.ok) replies.push(r.message)
+  }
+  const messages = await villeHistory(db, channel, 12)
+  if (!replies.length) return { status: 502, body: { error: 'Aucune réponse du modèle', messages } }
+  return { status: 200, body: { ok: true, replies, messages } }
+}
+
+async function villeWake(db, env) {
+  const due = (await sql(db, "SELECT * FROM ville_taches WHERE status='active' AND due<=? ORDER BY due LIMIT 5", Date.now()).all()).results
+  const results = []
+  for (const task of due) {
+    const ch = await getPersonnage(db, task.personnage)
+    if (!ch) { await sql(db, "UPDATE ville_taches SET status='error' WHERE id=?", task.id).run(); continue }
+    const connector = (ch.connectors || [])[0] || 'observations'
+    const mission = await runVilleMission(db, env, { personnage: ch.id, connector, query: '', mission: task.title, kind: 'tache' })
+    const nextDue = Date.now() + Math.max(1, Number(task.every_minutes) || 60) * 60000
+    const resultText = mission.ok ? mission.output.summary : (mission.error || 'échec')
+    await sql(db, 'UPDATE ville_taches SET due=?,last_run=?,last_result=? WHERE id=?', nextDue, Date.now(), String(resultText).slice(0, 500), task.id).run()
+    await villeAddMessage(db, { channel: 'person:' + ch.id, personnage: ch.id, sender: ch.id, role: 'assistant', body: `Réveil planifié · ${task.title} : ${resultText}`, kind: 'tache', meta: { task: task.id, ok: mission.ok } })
+    results.push({ id: task.id, personnage: ch.id, title: task.title, ok: mission.ok, summary: String(resultText).slice(0, 300), nextDue })
+  }
+  return results
+}
+
+async function villeApi(req, env, url) {
+  const db = env.DB
+  await ensureVille(db)
+  const pathname = url.pathname.replace(/^\/api\/ville/, '').replace(/\/+$/, '') || '/'
+  if (req.method === 'GET') {
+    if (pathname === '/organisation') {
+      const org = villeOrg()
+      await ensureVille(db)
+      const counts = {}
+      for (const b of org.bureaux) counts[b.id] = org.personnages.filter(p => p.office === b.id).length
+      return VILLE_JSON({ ...org, counts })
+    }
+    if (pathname === '/personnages') {
+      await ensureVille(db)
+      const id = url.searchParams.get('id')
+      if (id) {
+        const ch = await getPersonnage(db, id)
+        if (!ch) return villeError('Personnage inconnu', 404)
+        const org = villeOrg()
+        const bureau = org.bureaux.find(b => b.id === ch.office)
+        return VILLE_JSON({
+          personnage: ch, bureau,
+          memoire: await villeMemory(db, id, 30),
+          executions: (await sql(db, 'SELECT * FROM ville_executions WHERE personnage=? ORDER BY id DESC LIMIT 20', id).all()).results,
+          livrables: (await sql(db, 'SELECT id,at,connector,query,summary,rows,run_id FROM ville_outputs WHERE personnage=? ORDER BY id DESC LIMIT 15', id).all()).results,
+          messages: await villeHistory(db, 'person:' + id, 80),
+          connecteurs: ch.connectors, outils: ch.tools,
+        })
+      }
+      const chars = await getPersonnages(db)
+      const org = villeOrg()
+      return VILLE_JSON({
+        personnages: chars.map(c => ({
+          id: c.id, name: c.name, role: c.role, office: c.office, chef: Boolean(c.chef), status: c.status, model: c.model,
+          temperament: c.temperament, speech: c.speech, instruction: c.instruction, tools: c.tools, connectors: c.connectors,
+          permissions: c.permissions, shift: c.shift, building: c.building, room: c.room, glyph: c.glyph,
+          bureau: org.bureaux.find(b => b.id === c.office)?.label || c.office, lastAt: c.lastAt || null,
+        })),
+        bureaux: org.bureaux,
+      })
+    }
+    if (pathname === '/canaux') {
+      await ensureVille(db)
+      const rows = (await sql(db, 'SELECT * FROM ville_canaux ORDER BY id').all()).results
+      return VILLE_JSON({ canaux: rows.map(r => ({ id: r.id, label: r.label, members: JSON.parse(r.members || '[]') })) })
+    }
+    if (pathname === '/messages') {
+      const channel = url.searchParams.get('channel') || ''
+      if (!channel) return villeError('Canal manquant')
+      return VILLE_JSON({ channel, messages: await villeHistory(db, channel, 100) })
+    }
+    if (pathname === '/taches') {
+      const tasks = (await sql(db, 'SELECT * FROM ville_taches ORDER BY id DESC LIMIT 50').all()).results
+      const approvals = (await sql(db, "SELECT * FROM ville_approbations WHERE status='pending' ORDER BY id DESC LIMIT 50").all()).results.map(a => ({ ...a, payload: JSON.parse(a.payload || '{}') }))
+      return VILLE_JSON({ taches: tasks, approbations: approvals })
+    }
+    if (pathname === '/executions') {
+      const executions = (await sql(db, 'SELECT * FROM ville_executions ORDER BY id DESC LIMIT 100').all()).results.map(e => ({ ...e, input: e.input ? JSON.parse(e.input) : null }))
+      const livrables = (await sql(db, 'SELECT id,at,personnage,bureau,connector,query,summary,rows,run_id,file FROM ville_outputs ORDER BY id DESC LIMIT 50').all()).results
+      return VILLE_JSON({ executions, livrables })
+    }
+    if (pathname === '/modeles') {
+      await ensureVille(db)
+      let runtime = {}
+      try { runtime = await supervision(env) } catch {}
+      const chars = await getPersonnages(db)
+      const envModels = String(globalThis.process?.env?.ATLAS_MODELS || '').split(',').map(x => x.trim()).filter(Boolean)
+      return VILLE_JSON({
+        runtime: { engine: runtime.engine || '—', chat: Boolean(runtime.chat), browser: Boolean(runtime.browser), relayOnline: Boolean(runtime.relayOnline), lock: runtime.lock || 'free' },
+        disponibles: envModels.length ? ['auto', ...envModels] : ['auto'],
+        personnages: chars.map(c => ({ id: c.id, name: c.name, model: c.model })),
+      })
+    }
+    return villeError('Route inconnue', 404)
+  }
+  if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
+  if (req.headers.get('x-city') !== '1' || (req.headers.has('origin') && req.headers.get('origin') !== url.origin)) return villeError('Origine refusée', 403)
+  let body
+  try { body = JSON.parse((await req.text()) || '{}') } catch { return villeError('Corps JSON illisible') }
+
+  if (pathname === '/chat') {
+    const r = await villeChat(db, env, body)
+    return r.status === 200 ? VILLE_JSON(r.body) : villeError(r.body.error || 'Échec', r.status)
+  }
+  if (pathname === '/mission') {
+    const r = await runVilleMission(db, env, { personnage: body.personnage, connector: body.connector, query: body.query || '', mission: body.mission || '' })
+    if (!r.ok) return villeError(r.error, r.status || 502)
+    return VILLE_JSON({ ok: true, output: r.output, messages: await villeHistory(db, 'person:' + body.personnage, 10) })
+  }
+  if (pathname === '/memoire') {
+    const ch = await getPersonnage(db, body.personnage)
+    if (!ch) return villeError('Personnage inconnu', 404)
+    if (body.action === 'remember') {
+      const text = String(body.text || '').trim().slice(0, 400)
+      if (!text) return villeError('Mémoire vide')
+      await villeRemember(db, ch.id, text, 'longue', 'proprietaire')
+      return VILLE_JSON({ ok: true, memoire: await villeMemory(db, ch.id, 30) })
+    }
+    if (body.action === 'forget') {
+      if (!Number.isSafeInteger(body.id)) return villeError('Identifiant invalide')
+      await sql(db, 'DELETE FROM ville_memoire WHERE personnage=? AND id=?', ch.id, body.id).run()
+      return VILLE_JSON({ ok: true, memoire: await villeMemory(db, ch.id, 30) })
+    }
+    return villeError('Action inconnue')
+  }
+  if (pathname === '/taches') {
+    if (body.action === 'create') {
+      const ch = await getPersonnage(db, body.personnage)
+      if (!ch) return villeError('Personnage inconnu', 404)
+      if (!(ch.permissions || []).includes('schedule')) return villeError(`${ch.name} n'a pas le droit de planifier`, 403)
+      const title = String(body.title || '').trim().slice(0, 300)
+      const every = Math.max(5, Math.min(1440, Number(body.everyMinutes) || 60))
+      if (!title) return villeError('Titre de tâche requis')
+      const now = Date.now()
+      const ins = await sql(db, 'INSERT INTO ville_taches(personnage,title,every_minutes,status,due,created) VALUES(?,?,?,?,?,?)',
+        ch.id, title, every, 'pending', now, now).run()
+      const taskId = ins.meta.last_row_id
+      const app = await sql(db, 'INSERT INTO ville_approbations(personnage,action,payload,status,at) VALUES(?,?,?,?,?)',
+        ch.id, 'tache_planifiee', JSON.stringify({ taskId, title, everyMinutes: every }), 'pending', now).run()
+      return VILLE_JSON({ ok: true, tache: { id: taskId, personnage: ch.id, title, every_minutes: every, status: 'pending' }, approbation: { id: app.meta.last_row_id, personnage: ch.id, action: 'tache_planifiee', status: 'pending' } })
+    }
+    if (['approve', 'reject', 'cancel'].includes(body.action)) {
+      const id = Number(body.id)
+      if (!Number.isSafeInteger(id)) return villeError('Identifiant invalide')
+      if (body.action === 'cancel') {
+        const r = await sql(db, "UPDATE ville_taches SET status='cancelled' WHERE id=? AND status IN ('pending','active')", id).run()
+        if (!r.meta.changes) return villeError('Tâche introuvable', 404)
+        return VILLE_JSON({ ok: true })
+      }
+      const app = await sql(db, "SELECT * FROM ville_approbations WHERE action='tache_planifiee' AND status='pending' AND json_extract(payload,'$.taskId')=? ORDER BY id DESC LIMIT 1", id).first()
+      if (!app) return villeError('Approbation introuvable', 404)
+      const now = Date.now()
+      await sql(db, 'UPDATE ville_approbations SET status=?,decided=? WHERE id=?', body.action === 'approve' ? 'approved' : 'rejected', now, app.id).run()
+      if (body.action === 'approve') {
+        await sql(db, "UPDATE ville_taches SET status='active',due=? WHERE id=?", now, id).run()
+      } else {
+        await sql(db, "UPDATE ville_taches SET status='rejected' WHERE id=?", id).run()
+      }
+      return VILLE_JSON({ ok: true, status: body.action === 'approve' ? 'active' : 'rejected' })
+    }
+    return villeError('Action inconnue')
+  }
+  if (pathname === '/wake') {
+    return VILLE_JSON({ ok: true, executed: await villeWake(db, env) })
+  }
+  if (pathname === '/deleguer') {
+    const from = await getPersonnage(db, body.from)
+    const to = await getPersonnage(db, body.to)
+    if (!from || !to) return villeError('Personnage inconnu', 404)
+    if (!(from.permissions || []).includes('delegate')) return villeError(`${from.name} n'a pas le droit de déléguer`, 403)
+    if (from.id === to.id) return villeError('Un personnage ne peut pas se déléguer à lui-même')
+    const connector = body.connector || (to.connectors || [])[0]
+    if (!(to.connectors || []).includes(connector)) return villeError(`Connecteur « ${connector} » non attribué à ${to.name}`, 403)
+    const started = Date.now()
+    await villeAddMessage(db, { channel: 'person:' + from.id, personnage: from.id, sender: from.id, role: 'assistant', body: `Sous-agent ${to.name} → ${body.mission || connector}`, kind: 'delegation', meta: { to: to.id, connector } })
+    const mission = await runVilleMission(db, env, { personnage: to.id, connector, query: body.query || '', mission: body.mission || '', kind: 'sous-agent' })
+    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+      from.id, 'delegation', to.id, JSON.stringify({ connector, query: body.query || '', mission: body.mission || '' }), mission.ok ? mission.output.summary : (mission.error || 'échec'), mission.ok ? 1 : 0, started, Date.now() - started).run()
+    if (!mission.ok) return villeError('Sous-agent en échec : ' + (mission.error || 'erreur'), mission.status || 502)
+    const reply = await villeAddMessage(db, { channel: 'person:' + from.id, personnage: from.id, sender: from.id, role: 'assistant', body: `${to.name} (sous-agent) a terminé : ${mission.output.summary}`, kind: 'delegation', meta: { to: to.id, runId: mission.output.runId } })
+    return VILLE_JSON({ ok: true, output: mission.output, reply })
+  }
+  if (pathname === '/modeles') {
+    const ch = await getPersonnage(db, body.personnage)
+    if (!ch) return villeError('Personnage inconnu', 404)
+    const model = String(body.model || '').trim().slice(0, 60)
+    if (!model) return villeError('Modèle requis')
+    const updated = await setPersonnage(db, ch.id, { model })
+    return VILLE_JSON({ ok: true, personnage: { id: updated.id, name: updated.name, model: updated.model } })
+  }
+  return villeError('Route inconnue', 404)
+}
