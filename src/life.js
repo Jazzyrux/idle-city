@@ -5,19 +5,20 @@ export const islands=['Les Tamaris','Port-Lumière','Les Alizés','La Canopée',
 export const islandName=i=>islands[i%islands.length]+(i>=islands.length?' '+(1+Math.floor(i/islands.length)):'')
 export function origin(i){return [-8-14*(i%4),6+14*Math.floor(i/4)]}
 export function population(staff,runtime){
- const people=staff?.agents?.length?staff.agents:runtime?.people||[]
+ const people=staff?.personnages?.length?staff.personnages:staff?.agents?.length?staff.agents:runtime?.people||[]
  const seen=new Set(),list=[]
  for(const [group,robot] of [[people,false],[staff?.robots,true],[staff?.eco?.robots,true]]){
   if(!Array.isArray(group))continue
   for(const a of group){
    if(!a||a.retired||a.deleted)continue
    const machine=robot||a.kind==='robot'||a.type==='robot'
-   const id=machine?(a.id??a.i??a.name):(a.i??a.id??a.name)
+   const id=machine?(a.id??a.i??a.name):(a.characterId??a.i??a.id??a.name)
    if(id==null)continue
-   const key=(machine?'r':'a')+id
+   const key=(machine?'r':'a')+(a.characterId??id)
    if(seen.has(key))continue
    seen.add(key)
-   list.push({key,name:String(a.name||'Unité '+id),robot:machine,office:a.office||'Atelier',i:a.i,creator:a.createdBy??a.by})
+   const charId=a.characterId??a.id??null
+   list.push({key,name:String(a.name||'Unité '+id),robot:machine,office:a.office||a.bureau||'Atelier',i:a.profile??a.i,shift:a.shift||'day',charId:typeof charId==='string'||typeof charId==='number'?charId:null,creator:a.createdBy??a.by})
   }
  }
  return list
@@ -42,7 +43,7 @@ export function settle(state,list){
 }
 export function venue(city,zone){return city.venues[zone]||'prairie'}
 export const projects={
- prairie:['Prairie',0,0],jardin:['Jardin partagé',340,3],festival:['Kiosque musical',520,5],atelier:['Fabrique',650,6],sport:['Club nautique',420,4]
+ prairie:['Prairie',0,0],jardin:['Jardin partagé',340,3],festival:['Kiosque musical',420,4],atelier:['Fabrique',430,5],sport:['Club nautique',420,4]
 }
 export function build(state,zone,key){
  const c=state.life,p=Object.hasOwn(projects,key)&&projects[key]
@@ -136,47 +137,6 @@ export function catchup(state,now){
  return {days:Math.min(30,Math.floor(ms/DAY)),elapsed:ms%DAY}
 }
 export function daylight(h){
- const t=Math.max(0,Math.min(1,h-5.5,21.5-h))
- return t*t*(3-2*t)
-}
-export function services(s,list){
- const c=s.life
- // Convert existing utilities to shared capacity once. Keep old lots intact.
- c.capacity??=48+Math.min(...[6,7].map(type=>(s.tiles||[]).filter(v=>v===type).length))*24
- const supply=Math.min(1,(c.capacity+24*(c.extensions||0))/Math.max(1,list.reduce((n,a)=>n+(a.robot?2:1),0)))
- const happy=list.reduce((n,a)=>n+c.records[a.key][0],0)/Math.max(1,list.length)
- return {supply,happy}
-}
-
-// Fabrication is simulated and cannot launch a process, grant a permission or create a task.
-export function companions(c){
- return (c.machines||[]).map((m,i)=>({key:'m'+i,name:'Rivet '+(i+1),creator:m.author,office:'Fabrique · simulation',robot:true,simulated:true}))
-}
-export function manufacture(s,list,stats){
- const c=s.life
- if(s.day%3||list.length>=192||stats.supply<.65||s.cash<1420)return
- c.machines??=[]
- const eligible=list.filter(a=>!a.robot&&venue(c,a.zone)==='atelier'&&c.records[a.key][1]>=35&&!c.machines.some(m=>m.key===a.key))
- const maker=eligible.sort((a,b)=>c.records[b.key][2]-c.records[a.key][2])[0]
- if(!maker)return
- c.machines.push({key:maker.key,author:maker.i,day:s.day})
- s.cash-=220
- return maker
-}
-
-// Each row shares a bridge-connected road. The two semicircles ensure a
-// continuous heading on both return lanes. Units are metres in scene space.
-export function shuttle(row,columns,index,total,time){
- const z=origin(4*row)[1],left=origin(4*row+columns-1)[0]-5.18
- const right=origin(4*row)[0]+5.18,span=right-left,r=.145,arc=Math.PI*r
- const length=2*(span+arc)
- const p=(time*.0014+length*index/total+row*3.8)%length
- if(p<span)return [left+p,z-r,0]
- if(p<span+arc){
-  const a=(p-span)/r
-  return [right+r*Math.sin(a),z-r*Math.cos(a),-a]
- }
- if(p<2*span+arc)return [right-(p-span-arc),z+r,-Math.PI]
- const a=(p-2*span-arc)/r
- return [left-r*Math.sin(a),z+r*Math.cos(a),-Math.PI-a]
+ return t2(t)
+ function t2(t){return t}
 }
