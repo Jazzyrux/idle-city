@@ -1,5 +1,5 @@
-// Écrans StarNet · chaque onglet lit sa route réelle /api/starnet/*.
-const SCREENS = [
+// Écrans StarNet intégrés à la ville : chaque onglet lit sa route réelle /api/starnet/*.
+export const SCREENS = [
   ['Vue d’ensemble', '/', 'Statut complet du service (bureaux, revenu mesuré, objectif, monde, plan).'],
   ['Monde', '/world', 'Vision monde : macro, source, acquisition, modèle local, revenu mesuré.'],
   ['Objectif', '/goal', 'Cible 10 000 000 USD observés et progression mesurée.'],
@@ -21,15 +21,8 @@ const SCREENS = [
   ['Ask cité', '/city/ask', 'Réponse sourcée sur la cité.'],
 ]
 const ASK = new Set(['/ask', '/city/ask'])
-const $ = id => document.getElementById(id)
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const num = v => typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('fr-FR') : v
-const tabs = $('tabs'), view = $('view'), state = $('state')
-let current = 0
-
-tabs.innerHTML = SCREENS.map(([label, route], i) =>
-  '<button type="button" data-i="' + i + '" aria-pressed="' + (i === current) + '">' + esc(label) + '</button>'
-).join('')
 
 function isObj(v) { return v && typeof v === 'object' && !Array.isArray(v) }
 function scalar(v) { return v === null || v === undefined || ['string', 'number', 'boolean'].includes(typeof v) }
@@ -83,6 +76,14 @@ function mapView(data) {
     '<path d="M0 150H600M300 0V300" stroke="#1d3744" stroke-width="1"/>' + dots + '</svg>' +
     '<p><small>Chaque point vient de la réponse /api/starnet/map (lat, lon, base de position). Les coordonnées ne sont pas saisies à la main.</small></p></article>'
 }
+function askResult(data) {
+  return '<article><h2>Question</h2><p>' + esc(data.question || '—') + '</p>' +
+    (data.asOf ? '<p><small>À la date ' + esc(data.asOf) + '</small></p>' : '') +
+    '<p class="answer">' + esc(data.answer || data.message || 'Aucune réponse.') + '</p>' +
+    (Array.isArray(data.sources) && data.sources.length ? '<h3>Sources</h3>' + value(data.sources) : '') +
+    (Array.isArray(data.choices) && data.choices.length ? '<h3>Questions possibles</h3>' + value(data.choices) : '') +
+    '</article><details><summary>Réponse complète</summary><div><pre>' + esc(JSON.stringify(data, null, 2)) + '</pre></div></details>'
+}
 function viewData(route, data) {
   if (route === '/map') {
     return mapView(data) + '<article><h2>Catégories</h2>' + value(data.categories || {}) + '</article>' + blockers(data.blockers) +
@@ -100,9 +101,7 @@ function viewData(route, data) {
         '</article>').join('') +
       '<details><summary>Réponse complète /api/starnet/roadmap</summary><div><pre>' + esc(JSON.stringify(data, null, 2)) + '</pre></div></details>'
   }
-  if (route === '/city/ask' || route === '/ask') {
-    return askResult(data)
-  }
+  if (route === '/city/ask' || route === '/ask') return askResult(data)
   const { blockers: _b, ...rest } = data
   let html = ''
   if (isObj(data)) html += cards(rest)
@@ -110,9 +109,8 @@ function viewData(route, data) {
   const entries = isObj(rest) ? Object.entries(rest).filter(([k, v]) => !scalar(v) && k !== 'blockers') : [['réponse', rest]]
   for (const [k, v] of entries) {
     if (k === 'source' && isObj(v)) continue
-    if (Array.isArray(v)) {
-      html += '<article><h2>' + esc(k.replaceAll('_', ' ')) + ' · ' + num(v.length) + '</h2>' + rowsFromArray(v) + '</article>'
-    } else if (isObj(v)) {
+    if (Array.isArray(v)) html += '<article><h2>' + esc(k.replaceAll('_', ' ')) + ' · ' + num(v.length) + '</h2>' + rowsFromArray(v) + '</article>'
+    else if (isObj(v)) {
       const nestedScalars = Object.entries(v).filter(([, x]) => scalar(x))
       const nestedComplex = Object.entries(v).filter(([, x]) => !scalar(x))
       html += '<article><h2>' + esc(k.replaceAll('_', ' ')) + '</h2>' +
@@ -124,64 +122,55 @@ function viewData(route, data) {
   if (!html) html = '<article>' + value(data) + '</article>'
   return html + '<details><summary>Réponse complète ' + esc('/api/starnet' + route) + '</summary><div><pre>' + esc(JSON.stringify(data, null, 2)) + '</pre></div></details>'
 }
-function askResult(data) {
-  return '<article><h2>Question</h2><p>' + esc(data.question || '—') + '</p>' +
-    (data.asOf ? '<p><small>À la date ' + esc(data.asOf) + '</small></p>' : '') +
-    '<p class="answer">' + esc(data.answer || data.message || 'Aucune réponse.') + '</p>' +
-    (Array.isArray(data.sources) && data.sources.length ? '<h3>Sources</h3>' + value(data.sources) : '') +
-    (Array.isArray(data.choices) && data.choices.length ? '<h3>Questions possibles</h3>' + value(data.choices) : '') +
-    '</article><details><summary>Réponse complète</summary><div><pre>' + esc(JSON.stringify(data, null, 2)) + '</pre></div></details>'
-}
-function askForm(route) {
-  return '<article><h2>Poser une question</h2><form class="ask"><label>Question<input name="q" maxlength="240" placeholder="' +
-    (route === '/city/ask' ? 'Ex. Quelle cellule travaille ?' : 'Ex. Où en est l’objectif ?') + '"></label><button class="primary" type="submit">Demander</button></form>' +
-    '<p><small>Réponse construite uniquement depuis les faits de la route ' + esc(route) + '.</small></p></article><div id="answer"></div>'
-}
-async function loadQuestion(route, q) {
-  const target = $('answer')
-  target.innerHTML = '<p>Lecture…</p>'
-  try {
-    const r = await fetch('/api/starnet' + route + '?q=' + encodeURIComponent(q), { cache: 'no-store' })
-    const data = await r.json()
-    if (!r.ok) throw Error(data.error || ('HTTP ' + r.status))
-    target.innerHTML = askResult(data)
-  } catch (e) { target.innerHTML = '<article><p>Réponse indisponible : ' + esc(e.message) + '</p></article>' }
-}
-async function load() {
-  const [label, route, note] = SCREENS[current]
-  tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === current)))
-  state.className = ''
-  state.textContent = 'Lecture de ' + label + ' · /api/starnet' + route
-  if (ASK.has(route)) {
-    view.innerHTML = askForm(route)
+
+export function mountStarNet(container) {
+  if (!container) return
+  let current = 0
+  container.innerHTML = '<nav class="stabs" aria-label="Écrans StarNet"></nav><p class="muted" role="status"></p><section class="sview" aria-live="polite"></section>'
+  const tabs = container.querySelector('.stabs')
+  const view = container.querySelector('.sview')
+  const state = container.querySelector('[role=status]')
+  tabs.innerHTML = SCREENS.map(([label], i) => '<button type="button" data-i="' + i + '" aria-pressed="false">' + esc(label) + '</button>').join('')
+
+  async function askForm(route) {
+    view.innerHTML = '<article><h2>Poser une question</h2><form class="ask"><label>Question<input name="q" maxlength="240" placeholder="' +
+      (route === '/city/ask' ? 'Ex. Quelle cellule travaille ?' : 'Ex. Où en est l’objectif ?') + '"></label><button class="primary" type="submit">Demander</button></form>' +
+      '<p><small>Réponse construite uniquement depuis les faits de la route ' + esc(route) + '.</small></p></article><div class="answerBox"></div>'
     const form = view.querySelector('form')
-    form.onsubmit = e => { e.preventDefault(); loadQuestion(route, form.elements.q.value.trim() || 'Où en est l’objectif ?') }
-    loadQuestion(route, route === '/city/ask' ? 'Où en est la ville ?' : 'Où en est l’objectif ?')
-    state.textContent = label + ' · ' + note
-    return
+    const box = view.querySelector('.answerBox')
+    async function ask(q) {
+      box.innerHTML = '<p>Lecture…</p>'
+      try {
+        const r = await fetch('/api/starnet' + route + '?q=' + encodeURIComponent(q), { cache: 'no-store' })
+        const data = await r.json()
+        if (!r.ok) throw Error(data.error || ('HTTP ' + r.status))
+        box.innerHTML = askResult(data)
+      } catch (e) { box.innerHTML = '<article><p>Réponse indisponible : ' + esc(e.message) + '</p></article>' }
+    }
+    form.onsubmit = e => { e.preventDefault(); ask(form.elements.q.value.trim() || 'Où en est l’objectif ?') }
+    ask(route === '/city/ask' ? 'Où en est la ville ?' : 'Où en est l’objectif ?')
   }
-  view.innerHTML = '<p>Chargement…</p>'
-  try {
-    const r = await fetch('/api/starnet' + route, { cache: 'no-store' })
-    const data = await r.json()
-    if (!r.ok) throw Error(data.error || ('HTTP ' + r.status))
-    state.textContent = label + ' · ' + note
-    view.innerHTML = viewData(route, data)
-  } catch (e) {
-    state.className = 'error'
-    state.textContent = label + ' indisponible : ' + e.message
-    view.innerHTML = '<article><h2>Lecture impossible</h2><p>' + esc(e.message) + '</p><button type="button" id="retry">Réessayer</button></article>'
-    const retry = $('retry'); if (retry) retry.onclick = load
+
+  async function load() {
+    const [label, route, note] = SCREENS[current]
+    tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === current)))
+    state.className = 'muted'
+    state.textContent = 'Lecture de ' + label + ' · /api/starnet' + route
+    if (ASK.has(route)) { await askForm(route); state.textContent = label + ' · ' + note; return }
+    view.innerHTML = '<p>Chargement…</p>'
+    try {
+      const r = await fetch('/api/starnet' + route, { cache: 'no-store' })
+      const data = await r.json()
+      if (!r.ok) throw Error(data.error || ('HTTP ' + r.status))
+      state.textContent = label + ' · ' + note
+      view.innerHTML = viewData(route, data)
+    } catch (e) {
+      state.className = 'errline'
+      state.textContent = label + ' indisponible : ' + e.message
+      view.innerHTML = '<article><h2>Lecture impossible</h2><p>' + esc(e.message) + '</p><button type="button" class="mini" data-retry>Réessayer</button></article>'
+      const retry = view.querySelector('[data-retry]'); if (retry) retry.onclick = load
+    }
   }
-}
-tabs.onclick = e => {
-  const b = e.target.closest('button[data-i]')
-  if (!b) return
-  current = +b.dataset.i
-  history.replaceState(null, '', '#' + SCREENS[current][1].replace(/^\//, '') || '#')
+  tabs.onclick = e => { const b = e.target.closest('button[data-i]'); if (!b) return; current = +b.dataset.i; load() }
   load()
 }
-const hashRoute = location.hash.replace(/^#/, '')
-const found = SCREENS.findIndex(([, route]) => route.replace(/^\//, '') === hashRoute)
-if (found >= 0) current = found
-load()
