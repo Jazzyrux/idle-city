@@ -7,7 +7,7 @@ export function openClaw(env){
  return async (i,messages)=>{
   if(!Number.isInteger(i)||i<0||i>=96)throw Error('Profil invalide')
   // Ephemeral sessions. The only history sent is selected by the office.
-  return fetch(new URL('/v1/chat/completions',url),{method:'POST',redirect:'error',signal:AbortSignal.timeout(27000),
+  return fetch(new URL('/v1/chat/completions',url),{method:'POST',redirect:'error',signal:AbortSignal.timeout(150000),
    headers:{authorization:'Bearer '+token,'content-type':'application/json'},
    body:JSON.stringify({model:'openclaw/idle-'+i,messages,max_tokens:550})})
  }
