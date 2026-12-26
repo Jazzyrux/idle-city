@@ -10,6 +10,7 @@ services:
       - donnees:/data
     environment:
       ATLAS_AUTO: "${ATLAS_AUTO:-0}"
+      ATLAS_DATA_ROOT: "${ATLAS_DATA_ROOT:-/data}"
       IDLE_GGUF: "${IDLE_GGUF:-}"
     shm_size: 512m
     security_opt:
