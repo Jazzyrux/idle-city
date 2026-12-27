@@ -125,22 +125,21 @@ async function villeEdictAutonomousCycle(db, env = {}) {
   globalThis.__villeEdictCycleBusy = true
   const started = Date.now()
   const running = globalThis.__villeEdictEnCours ||= new Set()
+  let autoCycleId = null
+  let projetsAvant = new Map()
   try {
     await ensureVille(db)
     await villeAtlasMigrateTypedIds(db).catch(() => null)
     await villeAtlasRegenZoneContours(db).catch(() => null)
     await villeAtlasPruneLegacyUnits(db).catch(() => 0)
-    const resumed = []
-    // 1. Taizi regarde la file des tâches ouvertes et relance celles qui sont restées bloquées.
+    autoCycleId = await villeAutonomieCycleStart(db, { declencheur: 'cycle autonome', acteur: 'taizi' })
+    try { projetsAvant = new Map((await sql(db, 'SELECT id,statut FROM ville_hierarchie_projets').all().results || []).map(r => [r.id, r.statut])) } catch {}
+    // 1. Taizi regarde la file, relance les tâches sans suite, redistribue ou escalade les vrais blocages.
     const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id").all()).results
-    const stale = (await sql(db, "SELECT id,ordre FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') AND maj < ? ORDER BY id LIMIT 3", Date.now() - 30000).all()).results
-    for (const t of stale) {
-      if (running.has(t.id)) continue
-      resumed.push(t.id)
-      setTimeout(() => { villeEdictRunSafe(db, env, t.id, t.ordre).catch(() => {}) }, 0)
-    }
+    const reprise = await villeAutonomieReprendre(db, env, { cycleId: autoCycleId, running, now: started })
+    const resumed = reprise.resumed
     const taiziStarted = Date.now()
-    const taiziLine = `File Edict : ${openRows.length} tâche(s) ouverte(s)${resumed.length ? ` ; reprise de la tâche n°${resumed.join(', n°')}` : ''}.`
+    const taiziLine = `File Edict : ${openRows.length} tâche(s) ouverte(s)${resumed.length ? ` ; reprise de la tâche n°${resumed.join(', n°')}` : ''}${reprise.escalades.length ? ` ; ${reprise.escalades.length} blocage(s) escaladé(s) à Jules` : ''}.`
     await villeMarkActivity(db, 'taizi', { status: 'working', action: 'Revue de la file Edict', detail: taiziLine, kind: 'cycle' }).catch(() => {})
     await villeEdictCycleExec(db, 'taizi', 'file-edict', { ouvertes: openRows.length, reprises: resumed }, taiziLine, true, taiziStarted)
     await villeMarkActivity(db, 'taizi', { status: 'done', action: 'Revue de la file Edict', detail: taiziLine, kind: 'cycle' }).catch(() => {})
@@ -156,9 +155,22 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       await villeMarkActivity(db, 'zhongshu', { status: 'done', action: 'Aucun travail nouveau', detail: msg, kind: 'cycle' }).catch(() => {})
       const garde = await villeEdictCycleGarde(db, env, plan.rows[0]?.it_regione || '18').catch(() => null)
       const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) : ${msg}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}`
-      await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, nothing: true, source: plan.source, releve: plan.source.releve, garde })
+      const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
+      await villeEdictCycleFeed(db, body + (rh.decisions?.length ? ` Décisions autonomes : ${rh.decisions.length}.` : ''), { cycle: true, autonome: true, nothing: true, source: plan.source, releve: plan.source.releve, garde, rh: { decisions: rh.decisions?.length || 0, promotions: rh.promotions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, sanctions: rh.sanctions || 0, creations: rh.creations?.length || 0 } })
+      await syncWorkspaceState(db, { force: true }).catch(() => {})
       await villeHierarchyEnsure(db, { force: true }).catch(() => {})
-      return { ok: true, nothing: true, message: msg, source: plan.source, date: plan.source.releve, resumed, garde }
+      await villeAutonomieCycleEnd(db, autoCycleId, { tache: null, statut: 'termine', resume: msg, donnees: { nothing: true, reprise: { relances: reprise.relances.length, escalades: reprise.escalades.length }, rh: { notes: rh.notes || 0, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: rh.creations?.length || 0 } } })
+      return { ok: true, nothing: true, message: msg, source: plan.source, date: plan.source.releve, resumed, garde, autonome: { decisions: rh.decisions?.length || 0, escalatees: reprise.escalades.length } }
+    }
+
+    const nextKey = next?.key || null
+    if (next) {
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'choisir_zone',
+        cible: nextKey, cible_label: villeAtlasZoneTitle(next), ref_zone: nextKey,
+        motif: `Zone prioritaire réelle : ${villeAtlasZoneTitle(next)} · ${next.missing?.length || 0} mesure(s) manquante(s) · ${plan.pending.length} zone(s) en attente · source ${(plan.source?.file || plan.source?.name || '—')} · relevé ${(plan.source?.releve || '—')}`,
+        declencheur: { zone: nextKey, mesuresManquantes: next.missing?.length || 0, zonesEnAttente: plan.pending.length, mesuresEnAttente: plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0), source: plan.source?.file || plan.source?.name || null, releve: plan.source?.releve || null },
+      }).catch(() => {})
     }
 
     const label = next ? villeAtlasZoneTitle(next) : 'Mesures de la ville'
@@ -172,6 +184,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const cityAgents = await villeEdictCityState(db, 'libu_hr')
     const cityRobots = await villeEdictCityState(db, 'gongbu')
     const planItems = []
+    const edictRolesForCycle = await villeEdictRoles(db).catch(() => [])
+    const roleOfficeForCycle = new Map(edictRolesForCycle.map(r => [r.id, r.office]))
     const missing = next?.missing || []
     const byRole = { hubu: missing.filter(m => m.role === 'hubu'), bingbu: missing.filter(m => m.role === 'bingbu'), libu: missing.filter(m => m.role === 'libu') }
     const zoneRef = next ? `${next.zone.label} (${next.zone.code || next.zone.region || next.zone.country})` : ''
@@ -193,6 +207,17 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     await villeEdictTrace(db, taskId, 'zhongshu', 'plan', planLine, 1)
     await villeEdictCycleExec(db, 'zhongshu', 'planification', { tache: taskId, zone: next?.key || null, source: plan.source }, planLine, true, zStarted)
     await villeMarkActivity(db, 'zhongshu', { status: 'done', action: `Plan · tâche n°${taskId}`, detail: planLine, kind: 'cycle', extra: { tache: taskId } }).catch(() => {})
+    // Le maire répartit le cap aux bureaux par la hiérarchie existante ; chaque bureau agit ensuite dans son périmètre.
+    {
+      const officesPlan = [...new Set(planItems.map(p => p.bureau || roleOfficeForCycle.get(p.role)).filter(Boolean))]
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'deleguer',
+        cible: officesPlan.join(','), cible_label: officesPlan.map(id => autonomieOfficeLabel(id) || id).join(' · ') || null,
+        ref_tache: taskId, ref_zone: nextKey,
+        motif: `Cap ATLAS · tâche n°${taskId} (${label}) : ${planItems.length} sous-tâche(s) réparties à ${officesPlan.length} bureau(x) ${officesPlan.map(id => autonomieOfficeLabel(id) || id).join(', ')} · ${plan.pending.length} zone(s) et ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)} mesure(s) en attente.`,
+        declencheur: { tache: taskId, zone: nextKey, sousTaches: planItems.length, roles: planItems.map(p => p.role), bureaux: officesPlan, zonesEnAttente: plan.pending.length, mesuresEnAttente: plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0) },
+      }).catch(() => {})
+    }
 
     // 3. Menxia contrôle le plan.
     await villeEdictSetState(db, taskId, 'en_revue')
@@ -298,11 +323,25 @@ async function villeEdictAutonomousCycle(db, env = {}) {
           : await villeEdictCreate(db, env, { type: 'agent', nom, role: 'Veilleur des zones ATLAS', directive: 'Mesurer les nouvelles zones et thèmes réels dans les sources datées et livrer à ATLAS.', bureau: 'analyses', par: 'libu_hr', tache: taskId, texte: ordre })
         if (cr.ok) {
           creation = { type: choice.type, cible: cr.cible, nom, cout: cr.cout, bureau: choice.bureau, budgetRestant: cr.budgetRestant, message: cr.message }
+          await villeAutonomieLog(db, {
+            cycle: autoCycleId, at: cStarted, acteur: 'libu_hr', categorie: 'rh', bureau: choice.bureau,
+            action: choice.type === 'robot' ? 'commander_robot' : 'recruter', cible: cr.cible, cible_label: nom,
+            ref_tache: taskId, ref_zone: nextKey,
+            motif: `${choice.type === 'robot' ? 'Robot commandé par la campagne RH' : 'Agent recruté par la campagne RH'} pour ${remaining} zone(s) restante(s) · bureau ${choice.bureau}, budget restant ${choice.restant} ₳, coût ${cr.cout} ₳, reste ${cr.budgetRestant} ₳ · exécuté par ${choice.role}.`,
+            declencheur: { tache: taskId, zone: nextKey, zonesRestantes: remaining, mesuresEnAttente: plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0), bureau: choice.bureau, budgetRestant: choice.restant, cout: cr.cout, agents: agentsCount, plafondAgents: capAgents, robots: robotsCount, plafondRobots: capRobots },
+            avant: { budgetRestant: choice.restant }, apres: { cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, executePar: choice.role },
+          }).catch(() => {})
           await villeEdictTrace(db, taskId, choice.role, choice.action, cr.message, 1)
           await villeEdictCycleExec(db, choice.role, choice.action, { tache: taskId, besoin: remaining, budget: choice.restant }, cr.message, true, cStarted)
           resultats.push({ role: choice.role, titre: choice.type === 'robot' ? 'Fabriquer le robot ' + nom : 'Créer l’agent ' + nom, action: choice.action, ok: true, texte: cr.message })
           await villeMarkActivity(db, choice.role, { status: 'done', action: `${choice.action} · ${nom}`, detail: cr.message, kind: 'cycle', extra: { tache: taskId } })
         } else {
+          await villeAutonomieLog(db, {
+            cycle: autoCycleId, at: cStarted, acteur: 'libu_hr', categorie: 'rh', bureau: choice.bureau,
+            action: choice.type === 'robot' ? 'commander_robot' : 'recruter', cible: 'tache:' + taskId, cible_label: nom,
+            ref_tache: taskId, motif: `Campagne RH refusée : ${cr.message}`,
+            declencheur: { tache: taskId, zonesRestantes: remaining, bureau: choice.bureau, budgetRestant: choice.restant, cout: choice.cout }, statut: 'refusee',
+          }).catch(() => {})
           await villeEdictTrace(db, taskId, choice.role, 'refus', cr.message, 0)
           await villeEdictCycleExec(db, choice.role, choice.action, { tache: taskId, besoin: remaining }, cr.message, false, cStarted)
           resultats.push({ role: choice.role, titre: choice.action, action: choice.action, ok: false, texte: cr.message })
@@ -321,14 +360,61 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     await villeEdictTrace(db, taskId, 'shangshu', 'restitution', 'Rapport autonome transmis à taizi.', reussies > 0 ? 1 : 0).catch(() => {})
     await villeEdictCycleExec(db, 'shangshu', 'rapport', { tache: taskId, livraisons: livraisons.length, creation: creation?.type || null }, rapport, reussies > 0, Date.now()).catch(() => {})
     await villeMarkActivity(db, 'shangshu', { status: 'done', action: `Rapport · tâche n°${taskId}`, detail: rapport, kind: 'cycle', extra: { tache: taskId } }).catch(() => {})
+    // 8. Hiérarchie réelle : mission, objectifs, projet ouvert, mesures et décisions RH.
+    await villeHierarchyEnsure(db, { force: true }).catch(() => {})
+    try {
+      const maps = await villeHierarchyMaps(db)
+      const mission = maps.missionByTache.get(Number(taskId))
+      if (mission) {
+        await villeAutonomieLog(db, {
+          cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'creer_mission',
+          cible: mission.id, cible_label: mission.label, ref_tache: taskId, ref_mission: mission.id, ref_projet: mission.projet, ref_zone: nextKey,
+          motif: `Mission créée par la tâche n°${taskId} (${rapport.slice(0, 120)}) · ${planItems.length} sous-tâche(s), ${livraisons.length} livraison(s) · projet ${mission.projet}.`,
+          declencheur: { tache: taskId, zone: nextKey, sousTaches: planItems.length, livraisons: livraisons.length, projet: mission.projet, resultats: resultats.length },
+        }).catch(() => {})
+        const targetProjects = new Set(['atlas:integration'])
+        for (const l of livraisons) if (l.zone?.country) targetProjects.add('atlas:pays:' + l.zone.country)
+        if (next?.zone?.country) targetProjects.add('atlas:pays:' + next.zone.country)
+        const rowsAfter = (await sql(db, 'SELECT id,label,statut FROM ville_hierarchie_projets').all().results || [])
+        const afterMap = new Map(rowsAfter.map(r => [r.id, r]))
+        for (const pid of targetProjects) {
+          const after = afterMap.get(pid)
+          if (!after || !['en_cours', 'termine'].includes(after.statut)) continue
+          const before = projetsAvant.get(pid) || null
+          if (before && ['en_cours', 'termine'].includes(before)) continue
+          await villeAutonomieLog(db, {
+            cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'ouvrir_projet',
+            cible: pid, cible_label: after.label, ref_projet: pid, ref_zone: nextKey, ref_tache: taskId,
+            motif: `Projet « ${after.label} » ${before ? 'débloqué' : 'ouvert'} par la tâche n°${taskId} : ${livraisons.length} livraison(s) réelle(s) · statut ${before || 'absent'} → ${after.statut}.`,
+            declencheur: { projet: pid, statutAvant: before, statutApres: after.statut, tache: taskId, zone: nextKey, livraisons: livraisons.map(l => l.id).slice(0, 8) },
+            avant: { statut: before }, apres: { statut: after.statut },
+          }).catch(() => {})
+        }
+      }
+    } catch {}
+    for (const r of resultats) {
+      if (!r?.ok || !Array.isArray(r.livraisons) || !r.livraisons.length) continue
+      const office = r.bureau || roleOfficeForCycle.get(r.role) || null
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: r.role, categorie: 'mesure', bureau: office, action: 'mesurer',
+        cible: nextKey, cible_label: label, ref_tache: taskId, ref_zone: nextKey, ref_livraison: r.livraisons[0] || null,
+        motif: `${r.titre || r.action} : ${String(r.texte || '').slice(0, 260)} · ${r.livraisons.length} livraison(s) réelle(s).`,
+        declencheur: { tache: taskId, role: r.role, zone: nextKey, livraisons: r.livraisons.length, ids: r.livraisons.slice(0, 6), mesuresManquantes: next?.missing?.length ?? null },
+      }).catch(() => {})
+    }
+    const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
+    if (rh.creations?.length) await villeHierarchyEnsure(db, { force: true }).catch(() => {})
+    const rhCount = rh.decisions?.length || 0
     const gardeRegion = next?.zone?.country === 'IT' && next?.zone?.region ? next.zone.region : (plan.rows[0]?.it_regione || '18')
     const garde = await villeEdictCycleGarde(db, env, gardeRegion).catch(() => null)
-    const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}`
-    await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.zone?.region || null, pays: next?.zone?.country || null, livraisons: livraisons.map(l => l.id), creation, garde })
+    const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}${rhCount ? ` Décisions autonomes : ${rhCount}.` : ''}`
+    const autonome = { decisions: rhCount, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: rh.creations?.length || 0, escalatees: reprise.escalades.length }
+    await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.zone?.region || null, pays: next?.zone?.country || null, livraisons: livraisons.map(l => l.id), creation, garde, rh: autonome })
     await syncWorkspaceState(db, { force: true }).catch(() => {})
-    await villeHierarchyEnsure(db, { force: true }).catch(() => {})
-    return { ok: true, tache: taskId, nothing: false, region: next ? { code: next.zone.region || next.zone.code || next.zone.country, name: next.zone.label, country: next.zone.country } : null, livraisons, creations: creation ? [creation] : [], resumed, garde, rapport }
+    await villeAutonomieCycleEnd(db, autoCycleId, { tache: taskId, statut: 'termine', resume: rapport, donnees: { nothing: false, region: nextKey, livraisons: livraisons.length, creation: creation?.type || null, reprise: { relances: reprise.relances.length, escalades: reprise.escalades.length }, rh: autonome } })
+    return { ok: true, tache: taskId, nothing: false, region: next ? { code: next.zone.region || next.zone.code || next.zone.country, name: next.zone.label, country: next.zone.country } : null, livraisons, creations: creation ? [creation] : [], resumed, garde, rapport, autonome }
   } catch (error) {
+    await villeAutonomieCycleEnd(db, autoCycleId, { statut: 'erreur', resume: String(error?.message || error).slice(0, 1000) }).catch(() => {})
     return { ok: false, error: String(error?.message || error).slice(0, 300) }
   } finally {
     globalThis.__villeEdictCycleBusy = false
