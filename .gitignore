@@ -16,3 +16,4 @@ dist/
 
 .gev/
 .starnet-workspace/
+data/outbox/
