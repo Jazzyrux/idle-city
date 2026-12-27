@@ -18,6 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-cer
  && npm cache clean --force && mkdir /data && chown node:node /data && ln -s /data/.gev /app/.gev && ln -s /data/.starnet-workspace /app/.starnet-workspace && echo '{"type":"module"}' > package.json
 COPY --from=build /app/dist/server/index.js dist/server/index.js
 COPY --from=build /app/dist/drizzle drizzle
+COPY --from=build --chown=node:node /app/public/data/italy-zones.json public/data/italy-zones.json
 COPY services services
 COPY data data
 COPY docs docs

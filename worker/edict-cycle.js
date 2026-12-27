@@ -223,7 +223,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
             const d = m.delivery
             const line = `${d.id} · ${d.record.value} ${d.record.unit} · ${d.record.zone.label} → ${d.file}`
             await villeEdictTrace(db, taskId, role, 'livraison', line, 1)
-            livraisons.push({ id: d.id, theme: d.record.theme, zone: d.record.zone, value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, agent: d.record.agent, task: d.record.task, fichier: d.file })
+            livraisons.push({ id: d.id, theme: d.record.theme, zone: villeAtlasSlimZone(d.record.zone), value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, agent: d.record.agent, task: d.record.task, fichier: d.file })
             await villeEdictCycleExec(db, role, role === 'libu_hr' ? 'ville_personnages' : 'ville_edict_robots', { tache: taskId, mesure: m.unit }, line, true, rStarted)
             await villeEdictTrace(db, taskId, role, 'execution', `${item.titre} — ${line}`, 1)
             resultats.push({ role, titre: item.titre, action: item.action, ok: true, texte: line, livraisons: [d.id] })
@@ -249,7 +249,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
           const z = d.record.zone || {}
           const line = `${d.id} · ${d.record.value} ${d.record.unit} · ${z.label || z.region || z.country} → ${d.file}`
           await villeEdictTrace(db, taskId, role, 'livraison', line, 1)
-          livraisons.push({ id: d.id, theme: d.record.theme, zone: d.record.zone, value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, agent: d.record.agent, task: d.record.task, fichier: d.file })
+          livraisons.push({ id: d.id, theme: d.record.theme, zone: villeAtlasSlimZone(d.record.zone), value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, agent: d.record.agent, task: d.record.task, fichier: d.file })
         }
         const summary = out.map(d => `${d.record.value} ${d.record.unit}`).join(' ; ')
         await villeEdictCycleExec(db, role, 'source', { tache: taskId, zone: next?.key || null }, `${item.titre} : ${summary}.`, true, rStarted)

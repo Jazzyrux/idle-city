@@ -32,6 +32,15 @@ function villeAtlasGeometryPoints(geometry) {
   return n
 }
 
+// Vue légère d'une zone (sans les coordonnées) pour la base et les API de la ville :
+// le contour complet reste dans le fichier de livraison et dans /data/italy-zones.json,
+// chargé à la demande.
+function villeAtlasSlimZone(zone) {
+  if (!zone || !zone.geometry) return zone
+  const { geometry, ...rest } = zone
+  return { ...rest, geometryPoints: villeAtlasGeometryPoints(geometry) }
+}
+
 // Une zone dont la source fournit un contour complet ne peut jamais être livrée en simple point.
 function villeAtlasCheckZoneGeometry(zone) {
   let expected = null
@@ -75,12 +84,12 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
   }
   const path = await import('node:path')
   const file = path.join(await villeAtlasDir(), id + '.json')
-  await villeWriteJson(file, record)
+  await villeWriteJson(file, JSON.stringify(record))
   await sql(db, `INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET theme=excluded.theme,zone=excluded.zone,
     valeur=excluded.valeur,unite=excluded.unite,mesure_le=excluded.mesure_le,source=excluded.source,
     bureau=excluded.bureau,agent=excluded.agent,tache=excluded.tache,fichier=excluded.fichier,at=excluded.at`,
-    id, theme, JSON.stringify(zone), value, unit, measuredAt, JSON.stringify(record.source),
+    id, theme, JSON.stringify(villeAtlasSlimZone(zone)), value, unit, measuredAt, JSON.stringify(record.source),
     record.bureau.id, agent.id, tache, file, Date.now()).run()
   const root = await villeRoot()
   return { id, file: file.startsWith(root) ? file.slice(root.length).replace(/^\/+/, '') : file, record }
@@ -131,13 +140,33 @@ function villeAtlasZoneTitle(entry) {
   return z.label || z.code || z.country || 'Zone'
 }
 
+// Le relevé italien non généralisé pèse ~80 Mo : il n'est pas embarqué dans le bundle.
+// Il est lu à la demande depuis public/data/italy-zones.json (disque), avec repli sur les fichiers embarqués.
+let __villeItalyZones = null
+function villeItalyZones() {
+  if (__villeItalyZones !== null) return __villeItalyZones
+  let raw = null
+  try { if (files['/data/italy-zones.json']) raw = files['/data/italy-zones.json'] } catch {}
+  if (!raw) {
+    try {
+      const fs = globalThis.process?.getBuiltinModule?.('node:fs')
+      const path = globalThis.process?.getBuiltinModule?.('node:path')
+      if (fs && path) {
+        const file = path.join(globalThis.process.cwd(), 'public', 'data', 'italy-zones.json')
+        if (fs.existsSync(file)) raw = fs.readFileSync(file, 'utf8')
+      }
+    } catch {}
+  }
+  __villeItalyZones = raw ? JSON.parse(raw) : null
+  return __villeItalyZones
+}
+
 let __villeAtlasCatalog = null
 function villeAtlasZoneCatalog() {
   if (__villeAtlasCatalog) return __villeAtlasCatalog
   const out = []
-  // Relevé italien ISTAT · Eurostat GISCO : géométries complètes, population, superficie, communes.
-  let italyZones = null
-  try { italyZones = JSON.parse(files['/data/italy-zones.json']) } catch {}
+  // Relevé italien ISTAT non généralisé : géométries complètes, population, superficie, communes.
+  const italyZones = villeItalyZones()
   const italyZonesAt = italyZones?.source?.fetchedAt && Number.isFinite(Date.parse(italyZones.source.fetchedAt)) ? new Date(italyZones.source.fetchedAt).toISOString() : null
   const italyZonesSource = italyZones && italyZonesAt ? {
     name: 'Idle City',
@@ -256,7 +285,7 @@ function villeAtlasZoneCatalog() {
       out.push({ key: `${code}:country`, countryName: info.name, zone, measuredAt: at, source, measures })
     }
   } catch {}
-  // 4. Provinces italiennes : lues dans le relevé ISTAT · Eurostat GISCO (géométrie NUTS 3 complète).
+  // 4. Provinces italiennes : lues dans le relevé ISTAT non généralisé (contour complet, codes officiels).
   if (italyZones && italyZonesSource) {
     const country = italyZones.country || { code: 'IT', name: 'Italia' }
     for (const p of italyZones.provinces || []) {
@@ -266,6 +295,7 @@ function villeAtlasZoneCatalog() {
       if (p.geometry) zone.geometry = p.geometry
       if (p.contourSource) zone.contourSource = p.contourSource
       if (p.contourBlockage) zone.contourBlockage = p.contourBlockage
+      if (p.nuts2) zone.nuts2 = p.nuts2
       if (p.nuts3) zone.nuts3 = p.nuts3
       const measures = []
       for (const [theme, unit, value] of [

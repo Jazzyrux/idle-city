@@ -235,12 +235,16 @@ test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population,
     const points = g => g.coordinates.reduce((n, poly) => n + poly.reduce((m, ring) => m + ring.length, 0), 0)
     assert.equal(source.country.code, 'IT')
     assert.ok(source.regions.length >= 20, 'régions italiennes : ' + source.regions.length)
-    assert.ok(source.provinces.length >= 107, 'provinces italiennes : ' + source.provinces.length)
+    assert.equal(source.provinces.length, 110, 'provinces italiennes : ' + source.provinces.length)
     for (const z of [...source.regions, ...source.provinces]) {
       if (z.geometry) {
         assert.equal(z.geometry.type, 'MultiPolygon')
-        assert.ok(z.contourSource?.points > 2 && z.contourSource.dataset && z.contourSource.url && z.contourSource.nuts?.length, 'contour dit en clair pour ' + z.nom)
+        assert.ok(z.contourSource?.points > 2 && z.contourSource.dataset && z.contourSource.url && z.contourSource.level && z.contourSource.file && z.contourSource.projection, 'contour dit en clair pour ' + z.nom)
+        assert.match(z.contourSource.dataset, /non generalizzati/i, 'contour ISTAT non généralisé pour ' + z.nom)
+        assert.match(z.contourSource.url, /Limiti\d+\.zip$/, 'archive ISTAT des confini pour ' + z.nom)
+        assert.match(z.contourSource.projection, /EPSG:32632.*EPSG:4326/, 'projection UTM32N vers WGS84 pour ' + z.nom)
         assert.equal(z.contourSource.points, points(z.geometry), 'tous les points de la source sont gardés pour ' + z.nom)
+        assert.ok(!z.contourBlockage, 'aucun blocage quand le contour existe pour ' + z.nom)
         assert.ok(z.population > 0 && z.superficie_km2 > 0 && z.communes > 0, 'population, superficie et communes pour ' + z.nom)
       } else {
         assert.ok(z.contourBlockage?.at && z.contourBlockage.raison, 'zone sans contour : blocage daté pour ' + z.nom)
@@ -249,7 +253,8 @@ test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population,
     for (const b of source.blockages) assert.ok(b.at && b.code && b.raison, 'blocage daté')
     const region = source.regions.find(r => r.geometry)
     assert.ok(region, 'la source fournit une région italienne avec contour')
-    assert.ok(region.nuts2.length >= 1 && region.contourSource.level === 'NUTS 2')
+    assert.ok(region.nuts2.length >= 1 && region.contourSource.level === 'regionale')
+    assert.match(region.contourSource.file, /(^|\/)Reg\d+_WGS84\.shp$/)
     const expectedPoints = points(region.geometry)
     const DB = openDB()
     const { model } = makeModel()
@@ -268,7 +273,9 @@ test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population,
       assert.equal(points(d.zone.geometry), expectedPoints)
       assert.equal(d.zone.contourSource.dataset, region.contourSource.dataset)
       assert.equal(d.zone.contourSource.url, region.contourSource.url)
-      assert.deepEqual(d.zone.contourSource.nuts, region.nuts2, 'contour dit en clair : unités NUTS 2 source')
+      assert.equal(d.zone.contourSource.file, region.contourSource.file)
+      assert.equal(d.zone.contourSource.points, expectedPoints)
+      assert.deepEqual(d.zone.nuts2, region.nuts2, 'codes NUTS 2 officiels de la région')
     }
     const area = zoneDeliveries.find(d => d.theme === 'territoire' && d.unit === 'km²')
     assert.ok(area && area.value === region.superficie_km2 && area.source.file === 'public/data/italy-zones.json')
@@ -276,7 +283,7 @@ test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population,
     assert.ok(pop && pop.value === region.population && pop.source.file === 'public/data/italy-zones.json')
     const communes = zoneDeliveries.find(d => d.theme === 'territoire' && d.unit === 'communes')
     assert.ok(communes && communes.value === region.communes)
-    // Une province italienne porte aussi son MultiPolygon NUTS 3 complet.
+    // Une province italienne porte aussi son MultiPolygon ISTAT complet.
     const province = source.provinces.find(p => p.geometry)
     assert.ok(province)
     const r2 = await (await request('/edict/ordre', { text: `Produire les données de la ville pour ATLAS pour province ${province.code} ${province.nom}.` })).json()
@@ -288,8 +295,11 @@ test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population,
     for (const d of provDeliveries) {
       assert.equal(d.zone.geometry.type, 'MultiPolygon')
       assert.deepEqual(d.zone.geometry, province.geometry)
-      assert.equal(d.zone.contourSource.level, 'NUTS 3')
-      assert.deepEqual(d.zone.contourSource.nuts, [province.nuts3])
+      assert.equal(d.zone.contourSource.level, 'provinciale')
+      assert.match(d.zone.contourSource.file, /(^|\/)ProvCM\d+_WGS84\.shp$/)
+      assert.deepEqual(d.zone.contourSource, province.contourSource, 'contour provincial dit en clair')
+      assert.deepEqual(d.zone.nuts2, province.nuts2)
+      assert.deepEqual(d.zone.nuts3, province.nuts3)
     }
   } finally {
     if (previous === undefined) delete process.env.IDLE_ATLAS_DIR

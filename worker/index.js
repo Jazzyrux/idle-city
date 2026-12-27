@@ -73,6 +73,10 @@ export default {workTick,atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(.
  if(p==='/api/bay'){const slot=url.searchParams.get('slot')==='new'?2:1;const db=env.DB;if(req.method==='GET')return Response.json(await db.prepare('SELECT * FROM bay WHERE id=?').bind(slot).first()??null,{headers:{'cache-control':'no-store'}});if(req.headers.get('x-city')!=='1')return new Response(null,{status:403});const {rev,body}=await req.json();if(typeof body!=='string'||body.length>150000)return new Response(null,{status:400});const w=await db.prepare('INSERT INTO bay VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rev=excluded.rev WHERE bay.rev=?').bind(slot,rev+1,body,rev).run();return new Response(null,{status:w.meta.changes?200:409})}
  if(p==='/api/radar')return radar(env.DB)
  if(p==='/api/city')return new Response(null,{status:410})
+ if(p==='/data/italy-zones.json'){
+  // Relevé ISTAT non généralisé (~80 Mo) : lu sur disque à la demande, hors bundle.
+  try{const fs=globalThis.process.getBuiltinModule('node:fs'),path=globalThis.process.getBuiltinModule('node:path');const file=path.join(globalThis.process.cwd(),'public','data','italy-zones.json');if(fs.existsSync(file))return new Response(fs.readFileSync(file),{headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-cache'}})}catch{}
+ }
  if(!Object.hasOwn(files,p))return new Response(null,{status:404})
  const type=p==='/'?'text/html':p.endsWith('.js')?'application/javascript':p.endsWith('.css')?'text/css':'application/json'
  return new Response(files[p],{headers:{'content-type':type+'; charset=utf-8','cache-control':'no-cache'}})

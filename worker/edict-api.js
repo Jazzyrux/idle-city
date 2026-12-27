@@ -64,7 +64,12 @@ async function edictApi(req, env, url) {
     const id = url.searchParams.get('id')
     return VILLE_JSON({ ok: true, taches: await villeEdictTachesList(db, id ? Number(id) : null) })
   }
-  if (req.method === 'GET' && pathname === '/livraisons') return VILLE_JSON({ ok: true, dossier: 'data/atlas/idle-it', livraisons: await villeAtlasReadDeliveries() })
+  if (req.method === 'GET' && pathname === '/livraisons') {
+    // Vue légère par défaut (contour dit en clair, sans coordonnées) ; `?geometry=1` sert le MultiPolygon complet à la demande.
+    const geometry = url.searchParams.get('geometry') === '1'
+    const list = await villeAtlasReadDeliveries()
+    return VILLE_JSON({ ok: true, dossier: 'data/atlas/idle-it', geometry, livraisons: geometry ? list : list.map(d => ({ ...d, zone: villeAtlasSlimZone(d.zone) })) })
+  }
   if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
   if (req.headers.get('x-city') !== '1' || !villeEdictOrigineOk(req, url)) return villeError('Origine refusée', 403)
   let body

@@ -3,7 +3,7 @@ import {writeEdictMigration} from './edict-sql.mjs';
 writeEdictMigration();
 const read=p=>readFileSync(p,'utf8')
 const files={'/':read('index.html'),'/manifest.json':read('public/manifest.json')}
-for(const dir of ['src','public/data']) for(const f of readdirSync(dir,{recursive:true})) if(/\.(js|css|json)$/.test(f)&&!/^openclaw\.(js|css)$/.test(f))files['/'+dir.replace('public/','')+'/'+f]=read(dir+'/'+f)
+for(const dir of ['src','public/data']) for(const f of readdirSync(dir,{recursive:true})) if(/\.(js|css|json)$/.test(f)&&!/^openclaw\.(js|css)$/.test(f)&&!(dir==='public/data'&&f==='italy-zones.json'))files['/'+dir.replace('public/','')+'/'+f]=read(dir+'/'+f)
 // Les rôles du pack Edict rejoignent l'organisation servie, depuis leur seul fichier public/data/ville/edict.json.
 {
  const org=JSON.parse(files['/data/ville/organisation.json']),pack=JSON.parse(files['/data/ville/edict.json'])

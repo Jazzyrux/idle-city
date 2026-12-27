@@ -527,7 +527,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
             for (const d of filesOut) {
               const z = d.record.zone || {}
               await villeEdictTrace(db, tacheId, role, 'livraison', `${d.id} · ${d.record.value} ${d.record.unit} · ${z.label || z.region || z.country} → ${d.file}`, 1)
-              livraisons.push({ id: d.id, theme: d.record.theme, zone: d.record.zone, value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, fichier: d.file })
+              livraisons.push({ id: d.id, theme: d.record.theme, zone: villeAtlasSlimZone(d.record.zone), value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, fichier: d.file })
             }
             if (livraisons.length) facts = [...facts, `Livraisons ATLAS écrites dans data/atlas/idle-it : ${livraisons.map(l => `${l.value} ${l.unit} (${l.zone?.label || l.zone?.country})`).join(' ; ')}.`]
           } catch (error) {
@@ -609,7 +609,7 @@ async function villeEdictOverview(db) {
   const spent = Object.fromEntries(spentRows.map(r => [r.bureau, Number(r.c)]))
   const budgets = org.bureaux.map(b => ({ bureau: b.id, label: b.label, budget: budgetsDefaut, depense: spent[b.id] || 0, restant: Math.max(0, budgetsDefaut - (spent[b.id] || 0)) }))
   const livraisons = (await sql(db, 'SELECT * FROM ville_livraisons ORDER BY at DESC, id LIMIT 80').all()).results
-    .map(l => ({ id: l.id, theme: l.theme, zone: JSON.parse(l.zone || '{}'), valeur: l.valeur, unite: l.unite, mesure_le: l.mesure_le, source: JSON.parse(l.source || '{}'), bureau: l.bureau, agent: l.agent, tache: l.tache, fichier: l.fichier, at: l.at }))
+    .map(l => ({ id: l.id, theme: l.theme, zone: villeAtlasSlimZone(JSON.parse(l.zone || '{}')), valeur: l.valeur, unite: l.unite, mesure_le: l.mesure_le, source: JSON.parse(l.source || '{}'), bureau: l.bureau, agent: l.agent, tache: l.tache, fichier: l.fichier, at: l.at }))
   const agentsCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
   const compteurs = {
     agents: agentsCount, robots: robots.length,
