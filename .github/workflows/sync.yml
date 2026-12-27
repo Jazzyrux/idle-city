@@ -1,0 +1,22 @@
+name: sync
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Reprise des anciennes livraisons italiennes
+        run: |
+          base64 -d sync-regen.b64 | xz -dc > /tmp/regen.patch
+          git apply /tmp/regen.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q sync-regen.b64
+          git add docs/ATLAS-LIVRAISONS.md scripts/db.mjs tests/atlas-deliver.test.mjs tests/edict.test.mjs worker/atlas-deliver.js worker/edict-cycle.js worker/index.js
+          git commit -m "ATLAS · reprise des anciennes livraisons italiennes : contour ISTAT complet, sauvegarde de la base avant"
+          git push origin HEAD:main
