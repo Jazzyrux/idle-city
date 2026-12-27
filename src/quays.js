@@ -1,8 +1,8 @@
-import {origin,venue} from './life.js'
+import {origin,venue,islandPlan} from './life.js'
 export function quays({city,people,box,add,tree,tower,round,ball,roof,glow,night,rand,setLot}){
  for(let i=0;i<city.land;i++){
   const [X,Z]=origin(i),local=people.filter(a=>a.zone===i),count=local.length
-  const v=venue(city,i),accent=[0xf27656,0x3689a5,0x18a58a,0xb579ae][i%4]
+  const v=venue(city,i),accent=[0xf27656,0x3689a5,0x18a58a,0xb579ae][i%4],plan=islandPlan(city,i)
   setLot(-i-2)
   function B(x,y,z,w,h,d,color,m){box(X+x,y,Z+z,w,h,d,color,m)}
   function R(x,y,z,w,h,d,color,m){add(round,X+x,y,Z+z,w,h,d,color,m)}
@@ -35,8 +35,32 @@ export function quays({city,people,box,add,tree,tower,round,ball,roof,glow,night
     B(3.39+n*.21,.06,-.23,.105,.015,.62,0xfff9da)
    }
   }
+  // Centre de données : les étages montent avec les livraisons réelles.
+  const towerH=Math.max(.62,plan.towerFloors*.205)
+  tower(X+4.71,Z-2.25,towerH,1.29,i+3,false)
+  // Bâtiments nés des livraisons et des thèmes livrés (données réelles, datées dans le journal).
+  const dataSpots=[[-4.78,-3.35],[4.78,-.95],[4.78,.95],[-4.72,2.6],[2.95,5.0],[4.15,5.0],[-2.55,5.0],[-3.85,5.0],[-4.78,-.1],[1.05,5.0],[-1.2,5.0],[4.78,2.7],[-4.78,.8],[.05,-4.98]]
+  const block=(x,z,k,seed,h)=>{
+   const w=.62+rand(seed)*.2,d=.56+rand(seed+3)*.22,hh=h??(.42+rand(seed+5)*.52),col=[0xe6dac5,0xcfdad6,0xdccdae,0xb9cdd2][k%4]
+   B(x,0,z,w,hh,d,col)
+   add(roof,X+x,hh,Z+z,w+.17,.17,d+.17,[0xd9654f,0x3f7a8e,0xcc9b52,0x557d68,0xb0567a][k%5])
+   for(let f=0;f<Math.floor(hh/.26);f++)B(x,.12+f*.26,z,w+.03,.07,d+.03,night?0xffd375:0x4d7488,night?glow:undefined)
+   B(x,0,z+d/2+.01,.15,.19,.04,0x5a4b49)
+  }
+  let bi=0
+  for(;bi<Math.min(plan.buildings,dataSpots.length);bi++){const [sx,sz]=dataSpots[bi];block(sx,sz,bi,i*31+bi)}
+  const themeCols=[0xd9654f,0x4d86b0,0xd7a04a,0x7f8f57,0x9b77b8,0x3f9c8b]
+  plan.themes.forEach((th,n)=>{
+   const [sx,sz]=dataSpots[Math.min(bi+n,dataSpots.length-1)]||dataSpots[0]
+   const k=[...String(th.key||'')].reduce((h,c)=>h+c.charCodeAt(0),0)%themeCols.length
+   const lvl=Math.min(3,1+Math.floor((th.count||0)/350)),h=.78+lvl*.2
+   B(sx,0,sz,.86,h,.82,themeCols[k])
+   add(roof,X+sx,h,Z+sz,1.02,.22,.98,themeCols[(k+2)%themeCols.length])
+   for(let f=0;f<Math.floor(h/.24);f++)B(sx,.12+f*.24,sz,.88,.07,.84,night?0xffd375:0x3f6474,night?glow:undefined)
+   add(ball,X+sx,h+.24,Z+sz,.2,.2,.2,themeCols[k],glow)
+  })
   if(!count){
-   for(let k=0;k<17;k++)T(rand(k+4)*8-4,rand(k+1)*3+.9,k)
+   for(let k=0;k<10;k++)T(rand(k+4)*7-3.5,rand(k+1)*2.2+1.5,k)
    continue
   }
   for(let k=0;k<Math.ceil(count/6);k++){
@@ -51,8 +75,7 @@ export function quays({city,people,box,add,tree,tower,round,ball,roof,glow,night
    B(x,0,-3.96,.27,.31,.06,0x5a4b49)
    T(x-.88,-4.08,k*31)
   }
-  // Work tower, library and a workshop with a sawtooth roof.
-  tower(X+4.71,Z-2.25,1.35+count*.09,1.29,i+3,false)
+  // Library and a workshop with a sawtooth roof.
   B(.17,0,-2.5,1.27,.65,1.05,0xf8e8c4)
   B(.17,.65,-2.5,1.45,.1,1.23,accent)
   for(let k=-2;k<=2;k++)B(.17+k*.22,0,-1.92,.08,.61,.11,0xfff5dd)

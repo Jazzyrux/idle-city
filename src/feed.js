@@ -14,7 +14,7 @@
    try{
     const v=await (await fetch('/api/ville/personnages',{cache:'no-store'})).json()
     if(v?.personnages?.length){
-     const real=v.personnages.map(c=>({characterId:c.id,name:c.name,office:c.bureau,profile:c.profile??c.i,shift:c.shift,building:c.building,room:c.room,status:c.status,role:c.role,glyph:c.glyph}))
+     const real=v.personnages.map(c=>({id:c.id,characterId:c.id,name:c.name,office:c.bureau,profile:c.profile??c.i,shift:c.shift,building:c.building,room:c.room,status:c.status,role:c.role,glyph:c.glyph,connectors:c.connectors||[],permissions:c.permissions||[]}))
      f.personnages=real
      // La carte compte les personnages réels de ville_personnages, jamais les agents simulés du staff.
      base.personnages=real

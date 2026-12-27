@@ -1,19 +1,26 @@
+import * as T from './three.js'
+import * as Life from './life.js'
+import {quays} from './quays.js'
+import {getProduction,refreshProduction,productionDown,cycleSummary,ageText} from './city.js'
 const $=id=>document.getElementById(id),C=document.querySelector('canvas'),rand=i=>Math.abs(Math.sin(i*736.11+2)*15467)%1
-
 const endpoint='/api/bay'
 let s={cash:18000,day:1},rev=0,ready=false,dirty=false,saving=false,night=false,err=''
-function message(msg){$('note').textContent=msg}
+let msgTimer
+function message(msg){const n=$('note');if(!n)return;n.textContent=msg||'';clearTimeout(msgTimer);if(msg)msgTimer=setTimeout(()=>{if(n.textContent===msg)n.textContent=''},6000)}
 function logCity(text){
  s.events??=[];s.events.unshift({day:s.day,text});s.events.length=Math.min(60,s.events.length)
 }
 async function save(){
  if(!ready||saving||!dirty||s.life?.count&&!citizens.length)return
  saving=true;dirty=false
+ const el=$('saveState');if(el)el.textContent='Enregistrement…'
  try{let r=await fetch(endpoint,{method:'POST',headers:{'x-city':'1'},body:JSON.stringify({rev,body:JSON.stringify(s)}),keepalive:JSON.stringify(s).length<45000})
- if(r.status===409){ready=false;err='Recharger';message('Partie modifiée ailleurs. Recharge la page.')}else if(!r.ok)throw Error();else{rev++;err=''}}
- catch{dirty=true;err='Hors ligne'}finally{saving=false}
-}
-import * as T from './three.js'
+ if(r.status===409){
+  // Le journal serveur (mission, ordre) a avancé la version : on reprend son numéro et on réenregistre l'état du joueur.
+  const g=await fetch(endpoint,{cache:'no-store'}),row=g.ok?await g.json():null
+  if(row){rev=row.rev;dirty=true;err=''}
+ }else if(!r.ok)throw Error();else{rev++;err=''}}
+ catch{dirty=true;err='Hors ligne'}finally{saving=false;const el2=$('saveState');if(el2)el2.textContent=saveLabel()}}
 const V=T.Vector3,scene=new T.Scene(),cam=new T.PerspectiveCamera(42,1,.08,160)
 function software(){
  const ctx=C.getContext('2d')
@@ -247,7 +254,7 @@ function enter(name,j=0){
 }
 function leave(){
  if(!building)return
- if(location.hash==='#italie')history.replaceState(null,'',location.pathname);building='';[angle,pitch,radius,target,night]=previous;document.body.classList.remove('inside');stamp=''
+ if(location.hash==='#italie')history.replaceState(null,'',location.pathname);building='';[angle,pitch,radius,target,night]=previous;document.body.classList.remove('inside');stamp='';renderHud()
 }
 function panel(){
  const dest=$('rooms'),data=building==='Centre Data',label=floors[building][room]
@@ -264,7 +271,7 @@ function panel(){
 
    }else{
    const people=(feed.personnages||[]).filter(p=>p.building===building)
-   section.innerHTML='<p>Jour '+s.day+' · '+citizens.length+' habitants · '+s.cash+' ₳ · Réseaux '+Math.round(Life.services(s,citizens).supply*100)+' %</p>'+(people.length?'<p><b>Personnages du bâtiment</b></p>'+people.map(p=>'<p style="margin:5px 0"><button data-parler="'+safe(p.characterId)+'">'+safe(p.glyph||'●')+' '+safe(p.name)+' · Parler</button> <small style="color:#b8ced6">'+safe(p.role)+'</small></p>').join(''):'')
+   section.innerHTML='<p>Jour '+s.day+' · '+citizens.length+' habitants · '+Math.round(s.cash).toLocaleString('fr-FR')+' ₳ · Réseaux '+Math.round(Life.services(s,citizens).supply*100)+' %</p>'+(people.length?'<p><b>Personnages du bâtiment</b></p>'+people.map(p=>'<p style="margin:5px 0"><button data-parler="'+safe(p.characterId)+'">'+safe(p.glyph||'●')+' '+safe(p.name)+' · Parler</button> <small style="color:#b8ced6">'+safe(p.role)+'</small></p>').join(''):'')
   }
 }
 let orderText='Mairie · lecture des mandats…'
@@ -291,13 +298,22 @@ function rebuild(){
  mesh.castShadow=m!==glow;mesh.receiveShadow=true;city.add(mesh)}
  renderer.shadowMap.needsUpdate=true
 }
-import * as Life from './life.js'
-import {quays} from './quays.js'
-
-let citizens=[],rosterCache,selected='',following=false,district=0,elapsed=0
+let citizens=[],rosterCache,selected='',following=false,district=0,elapsed=0,facts=null,lastTick=0,lastDay=0
+let tab='city',residentOpen=false,busy=false,hydrated=false
 const hour=()=>elapsed/Life.HOUR
 const peopleMesh=new T.InstancedMesh(cube,mat,4096)
 peopleMesh.frustumCulled=false;peopleMesh.count=0;scene.add(peopleMesh)
+const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const fmt=n=>typeof n==='number'&&Number.isFinite(n)?Math.round(n).toLocaleString('fr-FR'):'—'
+const signed=n=>(n>0?'+':'')+fmt(n||0)
+const clockH=()=>{const h=hour();return String(Math.floor(h)%24).padStart(2,'0')+':'+String(Math.floor(h*60)%60).padStart(2,'0')}
+const asDate=t=>{if(t==null)return null;const d=new Date(t);return Number.isFinite(d.getTime())?d:null}
+const logDate=t=>{const d=asDate(t);return d?d.toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—'}
+const logDay=t=>{const d=asDate(t);return d?d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}):'—'}
+function whenAgo(t){const d=asDate(t);return d?ageText(Date.now()-d.getTime())||'—':'—'}
+const LOG_TAGS={city:'Ville',theme:'Quartier',building:'Bâtiment',floor:'Étage',island:'Île',resident:'Habitant'}
+const saveLabel=()=>saving?'Enregistrement…':err?'Hors ligne · '+err:dirty?'Modifications en attente':'Sauvegardé en base'
+
 function syncPeople(){
  if(!s.life)return
  const roster=Life.population(feed.staff,rosterCache)
@@ -306,22 +322,19 @@ function syncPeople(){
  const identity=a=>[a.key,a.name,a.office,a.creator]
  const changed=JSON.stringify(list.map(identity))!==JSON.stringify(citizens.map(identity))
  if(!changed)return
- const before=s.life.land
  Life.settle(s,list);citizens=list
  s.life.count=list.length;s.life.load=Math.ceil(list.reduce((n,a)=>n+(a.robot?2:1),0)/6)
- if(before<s.life.land)logCity('Nouvelles terres · '+s.life.land+' îles pour '+list.length+' résidents')
+ if(facts)Life.grow(s,facts,citizens)
  if(!list.some(a=>a.key===selected))selected=list[0].key
  dirty=true;stamp=''
-
- if(ready){district=citizens.find(a=>a.key===selected)?.zone??0;paintLife()}
+ if(ready){district=citizens.find(a=>a.key===selected)?.zone??district;checkObjectives();renderHud()}
 }
 function advanceTown(){
  const stats=Life.services(s,citizens)
  Life.finishDay(s,citizens,stats)
  const maker=Life.manufacture(s,citizens,stats)
  if(maker){logCity(maker.name+' a assemblé Rivet '+s.life.machines.length+' · robot simulé · −220 ₳');syncPeople()}
-
- s.day++;dirty=true
+ s.day++;dirty=true;stamp=''
 }
 function portrait(a){
  const live=feed.staff?.live
@@ -369,84 +382,295 @@ function faceDistrict(){
  const [x,z]=Life.origin(district)
  target.set(x,.35,z);pitch=.83;angle=.42;radius=innerWidth<700?35:17
 }
-function openLife(i=0){
- if(!citizens.length)return message('Registre des habitants indisponible. Les bureaux ne sont pas modifiés.')
+function faceRegion(){
+ const c=s.life,land=c?.land||1
+ following=false
+ target.set(-8-Math.min(land-1,3)*7-(innerWidth>=700?6:0),0,6+7*Math.floor((land-1)/4))
+ radius=Math.min(142,Math.max(30,Math.min(4,land)*16,Math.ceil(land/4)*19)*(innerWidth<700?1.9:1));angle=.06;pitch=1.36
+}
+function faceStreet(){following=false;faceDistrict();radius=7;pitch=.31}
+function selectIsland(i,face=true){
+ const c=s.life
+ if(!Number.isInteger(i)||i<0||i>=c.land)return
  district=i;following=false
- document.body.classList.add('living')
- $('note').replaceChildren()
- if(!citizens.some(a=>a.key===selected&&a.zone===i))selected=citizens.find(a=>a.zone===i)?.key||''
- faceDistrict();paintLife()
+ const local=citizens.filter(a=>a.zone===i)
+ if(local.length&&!local.some(a=>a.key===selected))selected=local[0].key
+ if(face)faceDistrict()
+ stamp='';renderHud(0)
 }
-function paintLife(){
- const a=citizens.find(a=>a.key===selected),c=s.life
- const local=citizens.filter(a=>a.zone===district),robots=citizens.filter(a=>a.robot).length
- const board=$('neighborhood')
- const opened=['works','festival','addresses'].filter(k=>$(k)?.open)
+function checkObjectives(){
+ if(!ready)return false
+ const won=Life.claimObjectives(s,facts||{})
+ if(!won.length)return false
+ for(const w of won)logCity('Objectif atteint · '+w.label+' · +'+w.reward+' ₳')
+ const last=won[won.length-1]
+ message('Objectif atteint : '+last.label+' · +'+last.reward+' ₳')
+ dirty=true;stamp=''
+ return true
+}
+async function refreshFacts(){
+ try{const r=await fetch('/api/ville/city',{cache:'no-store'});if(r.ok){facts=await r.json();if(citizens.length)Life.grow(s,facts,citizens);dirty=true;stamp=''}}catch{}
+ checkObjectives()
+ if(ready)renderHud()
+}
 
- board.innerHTML=`<div class="row"><b>ATLAS　/　J${s.day}</b><button id="exitLife">Réduire</button></div>
- <div class="row"><strong id="civilTime"></strong><span id="phase"></span></div>
- <div class="quick"><button id="doors">Bâtiments</button><button id="develop">Aménager</button></div><div id="server" class="muted"></div>
- <select id="island" aria-label="Quartier">${Array.from({length:c.land},(_,k)=>'<option value="'+k+'">'+Life.islandName(k)+' · '+citizens.filter(a=>a.zone===k).length+' / 24</option>').join('')}</select>
- <div class="muted">${citizens.length-robots} agents · ${robots} robots${c.machines?.length?' dont '+c.machines.length+' simulés':''} · ${c.land} îles · ${s.cash} ₳</div>
- <div class="row"><button id="region">Région</button><button id="district">Île</button><button id="street">Rue</button></div>
- ${a?`<select id="resident" aria-label="Habitant">${local.map(x=>'<option value="'+x.slot+'">'+safe(x.name)+'</option>').join('')}</select>
- <div id="census"></div><div id="activity"></div><div class="muted" id="mood"></div>
- <div class="row"><button id="follow">${following?'Détacher':'Suivre'}</button>${a.charId?'<button id="talk">Parler</button>':Number.isInteger(a.i)&&!a.robot?'<button id="work">Poste ↗</button>':''}</div>`:'<p>Réserve pour les prochaines arrivées.</p>'}
- <details id="festival"><summary>${Life.event(s.day)} · J${Math.ceil(s.day/4)*4}</summary>
- <p>Réunir au moins la moitié des habitants et aménager sur une île habitée un espace de type <b>${['Prairie','Club nautique','Kiosque musical','Fabrique','Jardin partagé'][Math.floor((s.day-1)/4)%5]}</b>. Gain de 180 ₳.</p>
- <p>${c.report?'J'+c.report[0]+' · '+c.report[1]+' · '+(c.report[2]?'réussi':'manqué')+' · '+c.report[3]+' participants':'Premier rendez-vous à venir'}</p></details>
-
- <details id="addresses"><summary>Bâtiments et services</summary>
- ${Object.keys(floors).map((name,i)=>'<button data-door="'+i+'">'+name+'</button>').join(' ')}
- <p>Réseaux ${Math.round(Life.services(s,citizens).supply*100)} % · Solde du dernier jour ${c.net??0} ₳</p>
- <button id="grid">Étendre les réseaux · 300 ₳</button></details>
- <details id="works"><summary>Aménager · ${Life.projects[Life.venue(c,district)][0]}</summary>
- <p>Un équipement par île. La fabrique permet aux agents de créer un compagnon simulé tous les 3 jours pour 220 ₳ si les ressources le permettent. Un seul par créateur.</p>
- ${Object.entries(Life.projects).map(([key,[name,price,rent]])=>'<button data-plan="'+key+'" '+(s.cash<price||key===Life.venue(c,district)?'disabled':'')+'>'+name+' · '+price+' ₳ · '+rent+'/j</button>').join('')}</details>`
- for(const k of opened)$(k).open=true
- $('doors').onclick=()=>reveal('addresses');$('develop').onclick=()=>reveal('works')
- $('neighborhood').scrollTop=0;$('island').value=district;$('island').onchange=e=>openLife(+e.target.value)
-
- const compact=()=>{$('exitLife').textContent=document.body.classList.contains('compact')?'Ouvrir':'Réduire'}
- compact();$('exitLife').onclick=()=>{document.body.classList.toggle('compact');compact()}
- for(const btn of board.querySelectorAll('[data-door]'))btn.onclick=()=>enter(Object.keys(floors)[btn.dataset.door])
- $('grid').onclick=()=>{
-  if(!ready||s.cash<300)return message('Budget ou sauvegarde indisponible')
-  s.cash-=300;c.extensions=(c.extensions||0)+1;dirty=true;paintLife();save()
- }
- $('region').onclick=()=>{following=false;target.set(-8-Math.min(c.land-1,3)*7-(innerWidth>=700?6:0),0,6+7*Math.floor((c.land-1)/4));radius=Math.min(142,Math.max(30,Math.min(4,c.land)*16,Math.ceil(c.land/4)*19)*(innerWidth<700?1.9:1));angle=.06;pitch=1.36;paintLife()}
- $('district').onclick=()=>{following=false;faceDistrict();paintLife()}
- $('street').onclick=()=>{following=false;faceDistrict();radius=7;pitch=.31;paintLife()}
- if(a){
-  $('resident').value=a.slot
-  $('resident').onchange=e=>{selected=local.find(x=>x.slot===+e.target.value).key;following=true;radius=5;pitch=.5;paintLife()}
-  $('follow').onclick=()=>{following=!following;if(following){radius=5;pitch=.5}paintLife()}
-  if($('work'))$('work').onclick=()=>window.dispatchEvent(new CustomEvent('open-desk',{detail:a.i}))
-  if($('talk'))$('talk').onclick=()=>window.dispatchEvent(new CustomEvent('open-ville',{detail:{personnage:a.charId}}))
- }
- for(const btn of board.querySelectorAll('[data-plan]'))btn.onclick=()=>{
-  if(ready&&Life.build(s,district,btn.dataset.plan)){
-   logCity(Life.islandName(district)+' · '+Life.projects[btn.dataset.plan][0]);dirty=true;stamp='';paintLife();save()
+// ── Panneau unique : 5 onglets, chacun mène à une action ou une lecture réelle ──
+const TABS=[['city','Ville','⌂'],['people','Habitants','☺'],['buildings','Bâtiments','▦'],['data','Données','▤'],['settings','Réglages','⚙']]
+const titleOf=id=>(TABS.find(t=>t[0]===id)||TABS[0])[1]
+function cityTab(c,happy){
+ const g=c.growth||{},net=Life.dailyIncome(s,citizens)
+ const objs=Life.objectives(s,facts||{}),current=objs.find(o=>!o.done),done=objs.filter(o=>o.done).length
+ const goal=Life.partyGoal(s.day),goalName=Life.projects[goal][0]
+ const zones=[...new Set(citizens.map(x=>x.zone))]
+ const hasGoalZone=zones.some(z=>Life.venue(c,z)===goal)
+ const partyDone=c.partyDay===s.day
+ const partyNote=partyDone?'Fête faite aujourd’hui.':hasGoalZone?`Coût ${Life.PARTY_COST} ₳ · gain 180 ₳.`:`Il manque un espace « ${goalName} » sur une île habitée.`
+ return `
+ <div class="cards">
+  <div class="card"><small>Habitants</small><b>${citizens.length}</b></div>
+  <div class="card"><small>Bonheur</small><b>${happy} %</b></div>
+  <div class="card"><small>Revenu / jour</small><b>${signed(net)} ₳</b></div>
+ </div>
+ <p><b>${g.land||c.land||1} île${(g.land||c.land||1)>1?'s':''} · ${fmt(g.buildings||0)} bâtiments · Centre de données ${g.floors||1} étage${(g.floors||1)>1?'s':''}</b><br><span class="muted">Dernière livraison réelle : ${whenAgo(facts?.lastDeliveredAt)} · ${fmt(facts?.deliveries)} livraisons</span></p>
+ ${current?`<div class="goal"><small>Objectif ${done+1} sur ${objs.length}</small><b>${esc(current.label)}</b><progress value="${current.value}" max="${current.target}" aria-label="Progression de l’objectif"></progress><small>${fmt(current.value)} / ${fmt(current.target)} · récompense ${current.reward} ₳</small></div>`:`<div class="goal"><b>Tous les objectifs sont atteints</b><small>La ville continue de grandir avec chaque livraison réelle.</small></div>`}
+ <div class="event"><b>${esc(Life.event(s.day))}</b><small>Aujourd'hui : réunir les habitants autour d'un espace « ${esc(goalName)} ». ${partyNote}</small><div class="row"><button class="warm" data-act="party" ${partyDone||!hasGoalZone||s.cash<Life.PARTY_COST?'disabled':''}>${partyDone?'Fête faite':'Organiser la fête · +180 ₳'}</button></div></div>
+ <h3>Îles · ${g.land||c.land||1}</h3>
+ <div class="chips">${Array.from({length:c.land||1},(_,i)=>`<button data-island="${i}" aria-pressed="${district===i}">${esc(Life.islandName(i))} · ${citizens.filter(x=>x.zone===i).length} hab.</button>`).join('')}</div>
+ <h3>La ville grandit</h3>
+ <ol class="log">${(c.log||[]).slice(0,8).map(e=>`<li><time>${esc(logDate(e.at))}</time><span>${esc(e.text)}</span><span class="tag">${LOG_TAGS[e.kind]||'Ville'}</span></li>`).join('')||'<li><span>La croissance apparaîtra dès la première livraison lue.</span></li>'}</ol>`
+}
+function peopleTab(c,robots){
+ const sorted=citizens.slice().sort((a,b)=>(a.zone-b.zone)||a.slot-b.slot)
+ return `
+ <p class="muted">${citizens.length-robots} agents · ${robots} robots${c.machines?.length?' dont '+c.machines.length+' simulés':''} · ${c.land} îles · ${fmt(s.cash)} ₳</p>
+ <p>Choisis un habitant pour le suivre, lui parler ou l’envoyer en mission réelle.</p>
+ <div class="list">${sorted.map(x=>`<button data-resident="${esc(x.key)}"><span>${x.robot?'🤖':'●'} ${esc(x.name)}</span><small>${esc(x.role||x.office||'')} · ${esc(Life.islandName(x.zone))}</small></button>`).join('')||'<p class="empty">Aucun habitant enregistré.</p>'}</div>`
+}
+function residentSheet(a,c){
+ const r=c.records?.[a.key]||[70,80,0,'',0]
+ const p=portrait(a),w=Life.wish(a,s)
+ const person=(feed.personnages||[]).find(x=>x.id===a.charId)
+ const connectors=(person?.connectors||a.connectors||[]).filter(Boolean)
+ const canMission=!a.robot&&connectors.length&&((person?.permissions||a.permissions||[]).includes('mission'))
+ const missionBtns=canMission?connectors.map(k=>`<button data-mission="${esc(k)}" data-who="${esc(a.key)}" ${busy||s.cash<Life.MISSION_COST?'disabled':''}>Mission ${esc(k)} · ${Life.MISSION_COST} ₳</button>`).join(''):`<small>${a.robot?'Un robot ne part pas en mission.':'Ce rôle n’a pas de mission réelle configurée.'}</small>`
+ const on=following&&selected===a.key
+ return `
+ <button class="small" data-act="backPeople">← Tous les habitants</button>
+ <div class="cards two">
+  <div class="card"><small>${esc(a.name)} · ${a.robot?'robot':'agent'}</small><b>${esc(a.role||a.office||'')}</b><small id="hudActivity">${esc(Life.islandName(a.zone))} · ${esc(p.activity)}</small></div>
+  <div class="card"><small>État</small><b>${r[0]} % moral</b><small>${r[1]} % énergie · ${r[2]} rencontre${r[2]>1?'s':''}</small></div>
+ </div>
+ <p><b>Envie :</b> ${esc(w.label)}${w.hint?' · '+esc(w.hint):''}</p>
+ <div class="row wide">
+  <button data-act="follow" class="${on?'primary':''}">${on?'Détacher la caméra':'Suivre'}</button>
+  ${a.charId?`<button data-act="talk" class="primary">Parler</button>`:''}
+  ${Number.isInteger(a.i)&&!a.robot&&a.charId?`<button data-act="post">Poste et journal</button>`:''}
+ </div>
+ <div class="row wide"><button data-act="gift" ${s.cash<Life.GIFT_COST?'disabled':''}>Offrir une pause · ${Life.GIFT_COST} ₳</button></div>
+ <h3>Mission réelle · ${Life.MISSION_COST} ₳</h3>
+ <p>L'agent lit une vraie source, livre une mesure et fait grandir la ville.</p>
+ <div class="row wide">${missionBtns}</div>`
+}
+function buildingsTab(c){
+ const i=district,local=citizens.filter(a=>a.zone===i),v=Life.venue(c,i),lvl=c.levels?.[i]||0
+ const up=Life.upgradeCost(s,i),supply=Math.round((Life.services(s,citizens).supply||0)*100)
+ const plans=Object.entries(Life.projects).map(([k,[name,price,rent]])=>{
+  const cur=k===v
+  return `<button data-build="${k}" ${cur||s.cash<price?'disabled':''}><span>${esc(name)}${cur?' · actuel':''}</span><small>${price?price+' ₳ · ':''}+${Math.round(rent*(1+lvl*.5))} ₳/j</small></button>`
+ }).join('')
+ return `
+ <div class="row between"><button data-act="prevIsland" aria-label="Île précédente">‹</button><b>Île ${i+1} · ${esc(Life.islandName(i))}</b><button data-act="nextIsland" aria-label="Île suivante">›</button></div>
+ <small>${local.length} habitant${local.length>1?'s':''} · équipement : ${esc(Life.projects[v][0])}${lvl?' · niveau '+(lvl+1):''}</small>
+ <h3>Aménager cette île</h3>
+ <div class="stack">${plans}</div>
+ ${up?`<div class="row wide"><button class="primary" data-act="upgrade" ${s.cash<up.cost?'disabled':''}>Améliorer l’équipement · ${up.cost} ₳</button><small>Niveau ${up.next+1} · +50 % de recette et de moral</small></div>`:`<p class="muted">Équipement au niveau maximum.</p>`}
+ <h3>Réseaux · ${supply} %</h3>
+ <p>${c.extensions||0} extension${(c.extensions||0)>1?'s':''} payée${(c.extensions||0)>1?'s':''} · ${citizens.reduce((n,a)=>n+(a.robot?2:1),0)} / ${fmt(c.capacity||0)} parts utilisées.</p>
+ <div class="row wide"><button data-act="network" ${s.cash<300?'disabled':''}>Étendre les réseaux · 300 ₳</button></div>
+ <h3>Bâtiments de la ville</h3>
+ <p>Entre dans un bâtiment réel pour voir ses pièces et les personnages.</p>
+ <div class="stack">${Object.keys(floors).map(name=>`<button data-door="${esc(name)}"><span>${esc(name)}</span><small>Visiter →</small></button>`).join('')}</div>`
+}
+function dataTab(c){
+ const p=getProduction(),cyc=cycleSummary(p),g=c.growth||{},f=facts
+ const themes=g.themes||[],land=Math.max(1,g.land||c.land||1)
+ const recent=f?.recent||p?.recent||[]
+ return `
+ <div class="cards">
+  <div class="card"><small>Livraisons réelles</small><b>${fmt(f?.deliveries??p?.total)}</b></div>
+  <div class="card"><small>Zones</small><b>${fmt(f?.counts?.zones??p?.counts?.zones)}</b></div>
+  <div class="card"><small>Sources</small><b>${fmt(f?.counts?.sources??p?.counts?.sources)}</b></div>
+ </div>
+ <div class="cards">
+  <div class="card"><small>Îles</small><b>${g.land||c.land||1}</b></div>
+  <div class="card"><small>Bâtiments</small><b>${fmt(g.buildings||0)}</b></div>
+  <div class="card"><small>Étages de données</small><b>${g.floors||1}</b></div>
+ </div>
+ <p><span class="muted">Dernière livraison : ${whenAgo(f?.lastDeliveredAt)} · ${fmt(f?.counts?.tasks??p?.counts?.tasks)} tâches</span></p>
+ ${cyc?`<div class="goal"><small>ATLAS · ${cyc.id!=null?'Cycle n°'+cyc.id:'Production'}${cyc.time?' · '+esc(cyc.time):''}${cyc.incidents?' · '+cyc.incidents+' incident'+(cyc.incidents>1?'s':'')+' réel'+(cyc.incidents>1?'s':''):''}</small><b title="${esc(cyc.utcTitle)}">${esc(cyc.metric)}</b>${cyc.at?`<small>Heure locale ${esc(cyc.full)} · UTC ${esc(cyc.utc)}</small>`:''}</div>`:productionDown()?'<p class="bad">Production momentanément indisponible.</p>':'<p class="muted">Lecture du dernier cycle…</p>'}
+ <h3>Quartiers de données · ${themes.length} thèmes</h3>
+ <div class="stack">${themes.map((t,k)=>`<button data-theme="${esc(t.key)}"><span>${esc(t.label)} · ${fmt(t.count)} mesure${t.count>1?'s':''}</span><small>${esc(Life.islandName(k%land))}${t.firstAt?' · depuis le '+esc(logDay(t.firstAt)):''}</small></button>`).join('')||'<p class="empty">Aucun thème livré pour le moment.</p>'}</div>
+ <h3>Dernières livraisons</h3>
+ ${recent.slice(0,6).map(r=>`<div class="delivery"><b>${esc(r.zone?.title||r.zone?.label||r.zone||'—')} · ${esc(fmt(r.value))} ${esc(r.unit||'')}</b><small>${esc(Life.themeLabel(r.theme))} · ${esc(r.agent?.name||r.agent||'—')} · ${whenAgo(r.at||r.writtenAt)}</small></div>`).join('')||'<p class="empty">Aucune livraison lue.</p>'}
+ <div class="footlinks"><a class="btn" href="/productions">Toutes les productions ↗</a><a class="btn" href="/travaux">Analyses ↗</a></div>`
+}
+function settingsTab(){
+ return `
+ <h3>Vitesse du temps</h3>
+ <div class="row wide">
+  <button data-act="pause" class="${s.life.paused?'primary':''}">Pause</button>
+  <button data-act="normal" class="${!s.life.paused&&!s.life.fast?'primary':''}">×1</button>
+  <button data-act="fast" class="${s.life.fast?'primary':''}">×2</button>
+ </div>
+ <small>Un jour de ville dure 12 minutes réelles. La nuit, les habitants se reposent.</small>
+ <h3>Caméra</h3>
+ <div class="row wide">
+  <button data-act="overview">Vue d’ensemble</button>
+  <button data-act="islandview">Voir l’île ${district+1}</button>
+  <button data-act="closeup">Rue</button>
+ </div>
+ <h3>Sauvegarde</h3>
+ <p id="saveState">${esc(saveLabel())}</p>
+ <h3>Outils</h3>
+ <div class="row wide">
+  <button data-act="observatory">Observatoire</button>
+  <button data-act="talkAll">Discuter avec les personnages</button>
+  <button data-act="offices">Postes et outils</button>
+ </div>
+ <h3>Comment jouer</h3>
+ <p>Les livraisons réelles d'ATLAS font monter les étages et pousser les bâtiments. Aménage tes îles avec des ₳, organise la fête du jour, envoie tes agents en mission et étends les réseaux : chaque action change la ville tout de suite.</p>`
+}
+function sheetHtml(a,c,robots,happy){
+ const head=`<div class="sheethead"><b>${titleOf(tab)}</b><button class="small" data-act="toggleSheet" aria-label="Réduire le panneau">Réduire ▽</button></div>`
+ return head+(tab==='city'?cityTab(c,happy):tab==='people'?(residentOpen&&a?residentSheet(a,c):peopleTab(c,robots)):tab==='buildings'?buildingsTab(c):tab==='data'?dataTab(c):settingsTab())
+}
+function renderHud(scrollTop){
+ if(!hydrated)return
+ const root=$('hud'),c=s.life,a=citizens.find(x=>x.key===selected)
+ const h=hour(),rate=s.life.paused?0:(s.life.fast?2:1)
+ const robots=citizens.filter(x=>x.robot).length
+ const happy=Math.round(Life.services(s,citizens).happy||0)
+ const old=root.querySelector('.sheet'),keep=typeof scrollTop==='number'?scrollTop:(old?old.scrollTop:0)
+ root.innerHTML=`
+ <header class="hudtop">
+  <div class="brand"><small>Idle City</small><b id="hudDay">Jour ${s.day}</b></div>
+  <div class="clock"><b id="hudClock">${clockH()}</b><small id="hudPhase">${Life.phase(h)}</small></div>
+  <div class="purse"><small>Budget</small><b id="hudCash">${fmt(s.cash)} ₳</b></div>
+  <button class="speed ${rate?'':'paused'}" data-act="speed" aria-label="Vitesse du temps">${s.life.paused?'▶':s.life.fast?'×2':'×1'}</button>
+ </header>
+ <section class="sheet">${sheetHtml(a,c,robots,happy)}</section>
+ <button class="peek" data-act="toggleSheet">${titleOf(tab)} · Ouvrir △</button>
+ <nav class="tabs" role="tablist" aria-label="Sections de la ville">${TABS.map(([id,label,icon])=>`<button role="tab" data-tab="${id}" aria-selected="${tab===id}"><i>${icon}</i>${label}</button>`).join('')}</nav>`
+ const sheet=root.querySelector('.sheet');if(sheet)sheet.scrollTop=keep
+}
+function paintTop(){
+ if(!ready)return
+ const set=(id,v)=>{const el=$(id);if(el&&el.textContent!==v)el.textContent=v}
+ const h=hour()
+ set('hudDay','Jour '+s.day);set('hudClock',clockH());set('hudPhase',Life.phase(h));set('hudCash',fmt(s.cash)+' ₳')
+ const live=$('hudActivity')
+ if(live){const a=citizens.find(x=>x.key===selected);if(a)live.textContent=Life.islandName(a.zone)+' · '+portrait(a).activity}
+ const sp=document.querySelector('.hudtop .speed')
+ if(sp){const rate=s.life.paused?0:(s.life.fast?2:1);const txt=s.life.paused?'▶':s.life.fast?'×2':'×1';if(sp.textContent!==txt)sp.textContent=txt;sp.classList.toggle('paused',!rate)}
+}
+function markChanged(text){
+ dirty=true;stamp=''
+ if(text)message(text)
+ checkObjectives()
+ renderHud()
+}
+async function buildVenue(key){
+ if(!ready||busy)return
+ const c=s.life,p=Life.projects[key]
+ if(!p)return
+ if(Life.build(s,district,key)){
+  logCity(Life.islandName(district)+' · '+p[0]+' · −'+p[1]+' ₳')
+  markChanged(p[0]+' construit sur '+Life.islandName(district)+' · −'+p[1]+' ₳')
+  save()
+ }else message(s.cash<p[1]?`Budget insuffisant : ${p[1]} ₳ nécessaires.`:'Impossible sur cette île.')
+}
+async function sendMission(key,connector){
+ const a=citizens.find(x=>x.key===key)
+ if(!a||!a.charId||busy)return
+ const who=a.charId
+ if(s.cash<Life.MISSION_COST)return message('Budget insuffisant pour la mission.')
+ busy=true
+ s.cash-=Life.MISSION_COST;dirty=true;renderHud()
+ const paid=s.cash
+ try{
+  const r=await fetch('/api/ville/mission',{method:'POST',headers:{'x-city':'1','content-type':'application/json'},body:JSON.stringify({personnage:who,connector,query:connector==='istat'?'18':''})})
+  const data=await r.json().catch(()=>({}))
+  if(!r.ok||!data.ok){s.cash=paid+Life.MISSION_COST;dirty=true;message(data.error||'Mission impossible. Budget remboursé.')}
+  else{
+   const bonus=60
+   s.cash+=bonus;s.missions??={count:0};s.missions.count++
+   logCity(`${a.name} · mission ${connector} accomplie · ${data.output?.rows||0} ligne(s) · +${bonus} ₳`)
+   dirty=true
+   message(`${a.name} revient de mission ${connector} · +${bonus} ₳`)
+   refreshFacts()
+   refreshProduction(true)
   }
+ }catch{s.cash=paid+Life.MISSION_COST;dirty=true;message('Mission impossible : serveur injoignable. Budget remboursé.')}
+ finally{busy=false;dirty=true;stamp='';checkObjectives();renderHud();save()}
+}
+$('hud').addEventListener('click',e=>{
+ const t=e.target.closest('button');if(!t)return
+ if(t.dataset.tab){tab=t.dataset.tab;residentOpen=false;document.body.classList.remove('collapsed');renderHud(0);return}
+ const c=s.life
+ if(t.dataset.island!=null){selectIsland(+t.dataset.island,true);return}
+ if(t.dataset.resident){selected=t.dataset.resident;residentOpen=true;const a=citizens.find(x=>x.key===selected);if(a){district=a.zone;if(!following)faceDistrict()}renderHud(0);return}
+ if(t.dataset.build){buildVenue(t.dataset.build);return}
+ if(t.dataset.mission){sendMission(t.dataset.who,t.dataset.mission);return}
+ if(t.dataset.door){enter(t.dataset.door);return}
+ if(t.dataset.theme){
+  const g=c.growth||{},k=(g.themes||[]).findIndex(x=>x.key===t.dataset.theme)
+  if(k>=0){district=k%Math.max(1,g.land||c.land||1);tab='buildings';residentOpen=false;faceDistrict();renderHud(0)}
+  return
  }
- refreshLife()
-}
-function refreshLife(){
- const a=citizens.find(a=>a.key===selected)
- $('civilTime').textContent=String(Math.floor(hour())).padStart(2,'0')+' h '+String(Math.floor(hour()*60)%60).padStart(2,'0')
-
- $('phase').textContent=hour()<6||hour()>=21?'Nuit · aube à 6 h':'Jour · nuit à 21 h'
- $('server').textContent=err||''
- if(!a)return
- const local=citizens.filter(x=>x.zone===district)
- const groups=new Map()
- for(const x of local){const label=portrait(x).activity;groups.set(label,1+(groups.get(label)||0))}
- $('census').textContent='Vie simulée · '+[...groups].map(([k,n])=>n+' '+k.toLowerCase()).join(' · ')
- const m=s.life.records[a.key],friend=citizens.find(b=>b.key===m[3])
- $('activity').textContent=a.name+' · '+portrait(a).activity+' · '+a.office
- $('mood').textContent='Moral '+m[0]+' · Énergie '+m[1]+(friend?' · Dernière rencontre avec '+friend.name:'')+' · '+m[2]+' rencontres'+(m[5]>1?' · '+m[5]+' jours de suite':'')+(a.creator!=null?' · Création de '+(citizens.find(p=>p.i===a.creator)?.name??a.creator):'')
-}
-
+ const act=t.dataset.act,a=citizens.find(x=>x.key===selected)
+ if(act==='toggleSheet'){document.body.classList.toggle('collapsed');stamp='';renderHud(0)}
+ else if(act==='speed'){
+  if(c.paused){c.paused=false;c.fast=false}else if(!c.fast)c.fast=true;else{c.fast=false;c.paused=true}
+  dirty=true;renderHud()
+ }
+ else if(act==='pause'||act==='normal'||act==='fast'){c.paused=act==='pause';c.fast=act==='fast';dirty=true;renderHud()}
+ else if(act==='party'){
+  const r=Life.party(s,citizens,Life.services(s,citizens))
+  if(r.ok){logCity(`Fête réussie sur ${Life.islandName(r.zone)} · ${r.participants} habitants · +${r.reward} ₳`);markChanged('Fête réussie : '+r.participants+' habitants réunis · +180 ₳');save()}
+  else message(r.reason)
+ }
+ else if(act==='prevIsland')selectIsland((district-1+c.land)%c.land,true)
+ else if(act==='nextIsland')selectIsland((district+1)%c.land,true)
+ else if(act==='upgrade'){
+  const up=Life.upgradeCost(s,district)
+  if(up&&Life.upgrade(s,district)){logCity(`${Life.islandName(district)} · ${Life.projects[Life.venue(c,district)][0]} niveau ${up.next+1} · −${up.cost} ₳`);markChanged('Équipement amélioré · −'+up.cost+' ₳');save()}
+  else message('Budget insuffisant ou niveau maximum.')
+ }
+ else if(act==='network'){
+  if(s.cash>=300){s.cash-=300;c.extensions=(c.extensions||0)+1;logCity('Réseaux étendus · +24 parts · −300 ₳');markChanged('Réseaux étendus · +24 parts');save()}
+  else message('Budget insuffisant : 300 ₳ nécessaires.')
+ }
+ else if(act==='follow'){
+  if(!a)return
+  following=!(following&&selected===a.key);selected=a.key
+  if(following){radius=5;pitch=.5}
+  stamp='';renderHud()
+ }
+ else if(act==='talk'){if(a?.charId)window.dispatchEvent(new CustomEvent('open-ville',{detail:{personnage:a.charId}}))}
+ else if(act==='post'){if(a&&Number.isInteger(a.i))window.dispatchEvent(new CustomEvent('open-desk',{detail:a.i}))}
+ else if(act==='gift'){
+  if(a&&Life.gift(s,a.key)){markChanged(a.name+' profite d’une pause · −'+Life.GIFT_COST+' ₳');save()}
+  else message('Budget insuffisant.')
+ }
+ else if(act==='backPeople'){residentOpen=false;renderHud(0)}
+ else if(act==='overview'){faceRegion();stamp='';renderHud()}
+ else if(act==='islandview'){faceDistrict();stamp='';renderHud()}
+ else if(act==='closeup'){faceStreet();stamp='';renderHud()}
+ else if(act==='observatory')$('desk').click()
+ else if(act==='talkAll')$('parler').click()
+ else if(act==='offices')$('control').click()
+})
+window.addEventListener('city-production',()=>{if(ready&&tab==='data')renderHud()})
 const traffic=new T.InstancedMesh(cube,mat,4096);traffic.frustumCulled=false;scene.add(traffic)
 function move(t){
  let n=0
@@ -528,7 +752,7 @@ function draw(now){
  }
  scene.fog.density=radius>35?.004:.018
 
- let version=building?building+room:[district,s.day,s.cash,night,citizens.length].join('|')
+ let version=building?building+room:[district,s.day,Math.round(s.cash),night,citizens.length,s.life?.land,s.life?.growth?.buildings,s.life?.growth?.floors,s.life?.growth?.themes?.length].join('|')
  if(version!==stamp){
  stamp=version;scene.background.set(building?0x152130:night?0x11203e:0xbce4f7);scene.fog.color.copy(scene.background)
  light.target.position.set(!building?target.x:14,0,!building?target.z:14)
@@ -543,7 +767,7 @@ function draw(now){
   scene.fog.color.copy(scene.background)
   sea.material.color.set(0x123359).lerp(new T.Color(0x2a9fb4),sun)
  }
- if(!building&&innerWidth<700)cam.setViewOffset(innerWidth,innerHeight,0,Math.floor(innerHeight*.085),innerWidth,innerHeight)
+ if(!building&&innerWidth<700)cam.setViewOffset(innerWidth,innerHeight,0,Math.floor(innerHeight*(document.body.classList.contains('collapsed')?.085:.15)),innerWidth,innerHeight)
  else if(cam.view?.enabled)cam.clearViewOffset()
  cam.position.copy(target).add(new V(Math.sin(angle)*Math.cos(pitch),Math.sin(pitch),Math.cos(angle)*Math.cos(pitch)).multiplyScalar(radius))
  cam.lookAt(target);if(!building){move(clock);animatePeople()};renderer.render(scene,cam);placePins()
@@ -578,7 +802,7 @@ C.onpointerup=e=>{
  const person=!building&&ray.intersectObject(peopleMesh,false)[0]
  if(person&&(!hit||person.distance<hit.distance)){
   const a=peopleMesh.userData.people[person.instanceId]
-  selected=a.key;openLife(a.zone);following=true;radius=5;pitch=.51;paintLife();return
+  selected=a.key;district=a.zone;residentOpen=true;tab='people';following=true;radius=5;pitch=.51;stamp='';renderHud(0);return
  }
  const screen=ray.intersectObjects(screens.children,false)[0]
  if(screen&&(!hit||screen.distance<=hit.distance+.03))return window.dispatchEvent(new CustomEvent('open-desk',{detail:screen.object.userData.agent}))
@@ -586,29 +810,34 @@ C.onpointerup=e=>{
   const zone=-idx-2,[x,z]=Life.origin(zone),dx=hit.point.x-x,dz=hit.point.z-z
   if(zone===district&&radius<(innerWidth<700?43:26)&&citizens.some(a=>a.zone===zone)){
    if(dx>3.9&&Math.abs(dz+2.25)<1)return enter('Centre Data')
-   if(dx>3.9&&Math.abs(dz-2.15)<1.2)return reveal('works')
+   if(dx>3.9&&Math.abs(dz-2.15)<1.2){tab='buildings';residentOpen=false;renderHud(0);return}
    if(Math.abs(dx-.17)<.85&&Math.abs(dz+2.5)<.76)return enter('Université',2)
    if(Math.abs(dz+4.55)<.8&&Math.abs(dx)<4.5)return enter('Habitation')
   }
-  return openLife(zone)
+  return selectIsland(zone,true)
  }if(idx>=1000)enter(building,idx-1000);}
 }
-C.onwheel=e=>zoom(Math.exp(e.deltaY*.001))
 $('orbit').onclick=()=>{rotating=!rotating;$('orbit').classList.toggle('active',rotating);message(rotating?'Glisse horizontalement pour tourner, verticalement pour incliner.':'Déplacement de la carte activé.')}
-$('plus').onclick=()=>zoom(.78);$('minus').onclick=()=>zoom(1.28);$('home').onclick=()=>openLife(district)
-$('plan').onclick=()=>{pitch=pitch>1.4?.6:1.51}
+$('plus').onclick=()=>zoom(.78);$('minus').onclick=()=>zoom(1.28);$('plan').onclick=()=>{pitch=pitch>1.4?.6:1.51}
+$('home').onclick=()=>selectIsland(district,true)
 
 function tick(){
  if(!ready)return
  const now=Date.now()
+ const dt=Math.min(120000,now-(lastTick||now));lastTick=now
+ const rate=s.life.paused?0:(s.life.fast?2:1)
+ if(rate!==1)s.life.midnight+=dt*(rate-1)
  const time=Life.catchup(s,now)
- elapsed=time.elapsed
  if(time.days){
   for(let n=0;n<time.days;n++)advanceTown()
-  s.life.midnight=now-elapsed
-  paintLife()
+  s.life.midnight=now-time.elapsed
+  dirty=true;stamp=''
  }
- refreshLife()
+ elapsed=time.elapsed
+ const won=checkObjectives()
+ if(s.day!==lastDay){lastDay=s.day;renderHud()}
+ else if(won)renderHud()
+ paintTop()
  if(dirty)save()
 }
 async function start(){
@@ -617,21 +846,32 @@ async function start(){
  const row=await res.json()
  if(row){s=JSON.parse(row.body);rev=row.rev}
  Life.settle(s,[])
- if(!Number.isFinite(s.life.midnight)){
-  s.life.midnight=Date.now()-8*Life.HOUR
-  dirty=true
+ const now=Date.now()
+ if(!Number.isFinite(s.life.midnight)){s.life.midnight=now-8*Life.HOUR;dirty=true}
+ if(s.life.clock!==Life.CLOCK){
+  const h=(Math.max(0,now-s.life.midnight)/3600000)%24
+  s.life.midnight=now-h*Life.HOUR;s.life.clock=Life.CLOCK;dirty=true
  }
  try{rosterCache=await (await fetch('/api/staff/runtime')).json()}catch{}
+ try{const fr=await fetch('/api/ville/city',{cache:'no-store'});if(fr.ok)facts=await fr.json()}catch{}
  syncPeople()
  if(!citizens.length){
   message('Registre indisponible. Nouvelle lecture dans 15 secondes.')
   setTimeout(()=>start().catch(failed),15000);return
  }
- ready=true
+ if(facts)Life.grow(s,facts,citizens)
+ ready=true;hydrated=true
+ document.body.classList.add('living')
  window.addEventListener('italia',syncPeople)
- openLife(0);tick()
+ lastTick=now;lastDay=s.day
+ if(!citizens.some(a=>a.key===selected))selected=citizens[0]?.key||''
+ district=citizens.find(a=>a.key===selected)?.zone??0
+ checkObjectives()
+ faceDistrict();renderHud();tick()
+ refreshProduction(true)
  if(location.hash==='#italie')enter('Centre Data')
  setInterval(tick,1000)
+ setInterval(()=>{refreshFacts()},15000)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})
  addEventListener('pagehide',save)
  requestAnimationFrame(draw)
@@ -639,26 +879,19 @@ async function start(){
 function failed(e){console.error(e);message('Lecture de la ville impossible. Sauvegarde conservée.')}
 start().catch(failed)
 
-function reveal(id){
- document.body.classList.remove('compact')
- $('exitLife').textContent='Réduire'
- const box=$(id)
- box.open=true
- box.scrollIntoView({block:'nearest'})
-}
 const pins=[],point=new V()
 function placePins(){
  const wide=innerWidth>700,overview=radius>=(wide?26:43)
  let n=0
  const taken=[]
+ const topEl=document.querySelector('.hudtop')?.getBoundingClientRect().bottom||70
+ const sheetEl=document.body.classList.contains('collapsed')?null:document.querySelector('.sheet')
+ const botLimit=sheetEl&&sheetEl.offsetHeight?sheetEl.getBoundingClientRect().top:innerHeight-(document.querySelector('.tabs')?.getBoundingClientRect().height||70)-12
  function pin(x,y,z,label,action){
   point.set(x,y,z).project(cam)
-  let u=Math.round((1+point.x)*innerWidth/2),v=Math.round((1-point.y)*innerHeight/2)-6
-  if(!wide&&label==="Centre Data"&&u<innerWidth&&v>140)u=Math.min(u,innerWidth-94)
-  if(point.z>1||point.z< -1||u<60||v<(wide?38:151)||u>innerWidth-62||v>innerHeight*(wide?.96:.60))return
-  if(!wide&&u>innerWidth-82&&v>innerHeight*.24)return
-  if(wide&&((u<345&&!document.body.classList.contains('compact'))||(u>innerWidth-340&&(v<176||v>innerHeight-92))))return
-  if(taken.some(([x,y])=>Math.abs(x-u)<116&&Math.abs(y-v)<40))return
+  const u=Math.round((1+point.x)*innerWidth/2),v=Math.round((1-point.y)*innerHeight/2)-6
+  if(point.z>1||point.z< -1||u<52||u>innerWidth-52||v<topEl+22||v>botLimit-22)return
+  if(taken.some(([x,y])=>Math.abs(x-u)<126&&Math.abs(y-v)<38))return
   taken.push([u,v])
   if(!pins[n]){
    const b=document.createElement('button')
@@ -671,20 +904,17 @@ function placePins(){
   b.style.transform='translate3d('+u+'px,'+v+'px,0) translate(-50%,-100%)'
   b.onclick=action
  }
- if(!building&&!following){
+ if(!building&&!following&&s.life){
   if(overview){
    for(let i=0;i<s.life.land;i++){
     const [x,z]=Life.origin(i)
-    pin(x,1,z,Life.islandName(i)+' · '+citizens.filter(a=>a.zone===i).length,()=>openLife(i))
+    pin(x,1,z,Life.islandName(i)+' · '+citizens.filter(a=>a.zone===i).length,()=>selectIsland(i,true))
    }
-  }else if(radius>9&&citizens.some(a=>a.zone===district)){
+  }else if(radius>9){
    const [x,z]=Life.origin(district)
-   pin(x+4.71,2.2,z-2.25,'Centre Data',()=>enter('Centre Data'))
-   pin(x+.3,.25,z+3.58,Life.projects[Life.venue(s.life,district)][0],()=>reveal('works'))
-   pin(x-2.3,1.9,z-4.55,'Logements',()=>enter('Habitation'))
-   pin(x+4.7,.9,z+2.15,'Atelier',()=>reveal('works'))
-   pin(x+.17,.85,z-2.5,'Bibliothèque',()=>enter('Université',2))
-   pin(x-3.85,.4,z+3.4,'Fête · J'+Math.ceil(s.day/4)*4,()=>reveal('festival'))
+   pin(x+4.71,2.2,z-2.25,'Centre de données',()=>enter('Centre Data'))
+   pin(x+.3,.3,z+3.58,Life.projects[Life.venue(s.life,district)][0],()=>{tab='buildings';residentOpen=false;renderHud(0)})
+   if(citizens.some(a=>a.zone===district))pin(x-2.3,1.9,z-4.55,'Logements',()=>enter('Habitation'))
   }
  }
  for(let j=n;j<pins.length;j++)pins[j].hidden=true

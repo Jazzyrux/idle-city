@@ -450,7 +450,7 @@ async function villeApi(req, env, url) {
     return villeError('Route inconnue', 404)
   }
   if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
-  if (req.headers.get('x-city') !== '1' || (req.headers.has('origin') && req.headers.get('origin') !== url.origin)) return villeError('Origine refusée', 403)
+  if (req.headers.get('x-city') !== '1' || !villeEdictOrigineOk(req, url)) return villeError('Origine refusée', 403)
   let body
   try { body = JSON.parse((await req.text()) || '{}') } catch { return villeError('Corps JSON illisible') }
 

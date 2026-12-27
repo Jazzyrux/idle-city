@@ -26,6 +26,50 @@ function villeSlug(text) {
   return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) || 'role'
 }
 
+// Faits réels de la ville pour le jeu : livraisons, thèmes datés, zones, sources, dernier cycle.
+// Lus dans la base ville (ville_livraisons, ville_edict_taches), jamais inventés.
+async function villeCityFacts(db) {
+  const head = await sql(db, 'SELECT COUNT(*) n, MAX(at) lastAt FROM ville_livraisons').first()
+  const counts = await sql(db, 'SELECT COUNT(DISTINCT zone) zones, COUNT(DISTINCT source) sources, COUNT(DISTINCT tache) tasks, COUNT(DISTINCT bureau) bureaux, COUNT(DISTINCT agent) agents FROM ville_livraisons').first()
+  const themeRows = (await sql(db, 'SELECT theme, COUNT(*) n, MIN(at) firstAt, MAX(at) lastAt FROM ville_livraisons GROUP BY theme ORDER BY n DESC, theme').all()).results
+  const recentRows = (await sql(db, 'SELECT id,theme,zone,valeur,unite,mesure_le,source,agent,bureau,tache,at FROM ville_livraisons ORDER BY at DESC, id DESC LIMIT 6').all()).results
+  const names = new Map()
+  try { for (const row of (await sql(db, 'SELECT id,data FROM ville_personnages').all()).results) { try { names.set(row.id, JSON.parse(row.data || '{}').name || row.id) } catch {} } } catch {}
+  const recent = recentRows.map(r => {
+    let z = {}; try { z = JSON.parse(r.zone || '{}') } catch {}
+    return {
+      id: r.id, theme: r.theme, value: r.valeur, unit: r.unite, measuredAt: r.mesure_le,
+      zone: { key: [z.country || 'ZZ', z.type || z.scope || 'zone', z.code ?? z.region ?? ''].join(':'), title: z.title || z.label || z.code || z.country || '', type: z.type || z.scope || 'zone', code: z.code ?? '', country: z.country || '' },
+      agent: { id: r.agent, name: names.get(r.agent) || r.agent }, bureau: r.bureau, at: r.at,
+    }
+  })
+  let cycle = null
+  try {
+    const t = await sql(db, "SELECT id,titre,etat,maj,cree,resultats FROM ville_edict_taches WHERE auteur='autonome' ORDER BY id DESC LIMIT 1").first()
+    if (t) {
+      let res = []; try { res = JSON.parse(t.resultats || '[]') } catch {}
+      const failed = Array.isArray(res) ? res.filter(r => r && r.ok === false).length : 0
+      const del = await sql(db, 'SELECT COUNT(*) n FROM ville_livraisons WHERE tache=?', t.id).first()
+      cycle = {
+        id: t.id, titre: t.titre || '', etat: t.etat || '', at: t.maj || t.cree || null,
+        deliveries: Number(del?.n || 0),
+        incidents: Math.max(failed, ['bloquee', 'rejetee'].includes(t.etat) ? 1 : 0),
+      }
+    }
+  } catch {}
+  return {
+    ok: true, at: Date.now(),
+    deliveries: Number(head?.n || 0), lastDeliveredAt: head?.lastAt || null,
+    counts: {
+      zones: Number(counts?.zones || 0), sources: Number(counts?.sources || 0),
+      tasks: Number(counts?.tasks || 0), bureaux: Number(counts?.bureaux || 0), agents: Number(counts?.agents || 0),
+    },
+    themes: themeRows.map(t => ({ key: t.theme, count: Number(t.n || 0), firstAt: t.firstAt || null, lastAt: t.lastAt || null })),
+    recent,
+    cycle,
+  }
+}
+
 async function ensureVille(db) {
   const org = villeOrg()
   const now = Date.now()
