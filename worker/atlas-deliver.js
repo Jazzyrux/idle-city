@@ -120,12 +120,14 @@ async function villeAtlasPruneLegacyUnits(db) {
 // Catalogue des zones et thèmes réellement présents dans les sources datées.
 // Aucune liste de pays ni de régions n'est écrite ici : tout vient des fichiers et de leurs champs.
 // - it-release.json : régions italiennes (it_regione, name, observed_layers, catalogue_entries) ;
+// - italy-zones.json : zones italiennes officielles (régions, provinces, géométrie complète, codes) ;
 // - france-zones.json : zones administratives françaises officielles (régions, départements, codes) ;
 // - starnet-catalog.json : pays des registres et sources sans clé.
 function villeAtlasZoneTitle(entry) {
   const z = entry?.zone || {}
   if (z.type === 'region') return `Région ${z.region || z.code} ${z.label}`
   if (z.type === 'departement') return `Département ${z.code} ${z.label}`
+  if (z.type === 'province') return `Province ${z.code} ${z.label}`
   return z.label || z.code || z.country || 'Zone'
 }
 
@@ -133,6 +135,17 @@ let __villeAtlasCatalog = null
 function villeAtlasZoneCatalog() {
   if (__villeAtlasCatalog) return __villeAtlasCatalog
   const out = []
+  // Relevé italien ISTAT · Eurostat GISCO : géométries complètes, population, superficie, communes.
+  let italyZones = null
+  try { italyZones = JSON.parse(files['/data/italy-zones.json']) } catch {}
+  const italyZonesAt = italyZones?.source?.fetchedAt && Number.isFinite(Date.parse(italyZones.source.fetchedAt)) ? new Date(italyZones.source.fetchedAt).toISOString() : null
+  const italyZonesSource = italyZones && italyZonesAt ? {
+    name: 'Idle City',
+    dataset: `${italyZones.source?.name || 'source'} · ${italyZones.source?.dataset || 'zones administratives italiennes'}${italyZones.source?.contour?.dataset ? ' · ' + italyZones.source.contour.dataset : ''}`,
+    url: italyZones.source?.url, licence: italyZones.source?.licence, file: 'public/data/italy-zones.json',
+    releve: italyZonesAt.slice(0, 10),
+  } : null
+  const italyRegionByCode = new Map((italyZones?.regions || []).map(r => [String(r.code || ''), r]))
   // 1. Régions italiennes : santé, territoire et jeux de données du relevé.
   try {
     const release = JSON.parse(files['/data/it-release.json'])
@@ -146,6 +159,11 @@ function villeAtlasZoneCatalog() {
       const label = row.name || code
       if (!code) continue
       const zone = { country: 'IT', type: 'region', region: code, code, label }
+      const admin = italyRegionByCode.get(code)
+      if (admin?.geometry) zone.geometry = admin.geometry
+      if (admin?.contourSource) zone.contourSource = admin.contourSource
+      if (admin?.contourBlockage) zone.contourBlockage = admin.contourBlockage
+      if (admin?.nuts2) zone.nuts2 = admin.nuts2
       const measures = [
         { role: 'hubu', theme: 'sante', unit: 'pharmacies', office: 'analyses', measure: 'it-health', field: 'pharmacies', sourceKind: 'hubu' },
         { role: 'hubu', theme: 'sante', unit: 'parapharmacies', office: 'analyses', measure: 'it-health', field: 'parapharmacies', sourceKind: 'hubu' },
@@ -158,7 +176,16 @@ function villeAtlasZoneCatalog() {
       }
       const datasets = Number(row.catalogue_entries)
       if (Number.isFinite(datasets) && datasets > 0) measures.push({ role: 'libu', theme: 'donnees', unit: 'jeux de données', office: 'source', value: datasets })
-      out.push({ key: `IT:region:${code}`, countryName: 'Italia', zone, measuredAt: at, source: baseSource, sources: { hubu: hubuSource, bingbu: bingbuSource }, measures })
+      if (admin && italyZonesSource) {
+        for (const [theme, unit, value] of [
+          ['population', 'habitants', admin.population], ['territoire', 'km²', admin.superficie_km2],
+          ['territoire', 'communes', admin.communes], ['territoire', 'provinces', admin.provinces],
+        ]) {
+          const n = Number(value)
+          if (Number.isFinite(n) && n > 0) measures.push({ role: 'libu', theme, unit, office: 'source', value: n, sourceKind: 'zones', measuredAt: italyZonesAt })
+        }
+      }
+      out.push({ key: `IT:region:${code}`, countryName: 'Italia', zone, measuredAt: at, source: baseSource, sources: { hubu: hubuSource, bingbu: bingbuSource, ...(italyZonesSource ? { zones: italyZonesSource } : {}) }, measures })
     }
   } catch {}
   // 2. Zones administratives françaises : lues dans le relevé de la source publique geo.api.gouv.fr.
@@ -229,12 +256,33 @@ function villeAtlasZoneCatalog() {
       out.push({ key: `${code}:country`, countryName: info.name, zone, measuredAt: at, source, measures })
     }
   } catch {}
+  // 4. Provinces italiennes : lues dans le relevé ISTAT · Eurostat GISCO (géométrie NUTS 3 complète).
+  if (italyZones && italyZonesSource) {
+    const country = italyZones.country || { code: 'IT', name: 'Italia' }
+    for (const p of italyZones.provinces || []) {
+      const code = String(p.code || '')
+      if (!code) continue
+      const zone = { country: country.code, type: 'province', region: code, code, label: p.nom || code, regionParent: p.codeRegion || null }
+      if (p.geometry) zone.geometry = p.geometry
+      if (p.contourSource) zone.contourSource = p.contourSource
+      if (p.contourBlockage) zone.contourBlockage = p.contourBlockage
+      if (p.nuts3) zone.nuts3 = p.nuts3
+      const measures = []
+      for (const [theme, unit, value] of [
+        ['population', 'habitants', p.population], ['territoire', 'km²', p.superficie_km2], ['territoire', 'communes', p.communes],
+      ]) {
+        const n = Number(value)
+        if (Number.isFinite(n) && n > 0) measures.push({ role: 'libu', theme, unit, office: 'source', value: n, sourceKind: 'zones' })
+      }
+      if (measures.length) out.push({ key: `${country.code}:province:${code}`, countryName: country.name || country.code, zone, measuredAt: italyZonesAt, source: italyZonesSource, measures })
+    }
+  }
   __villeAtlasCatalog = out
   return out
 }
 
 function villeAtlasMeasureId(entry, measure) {
-  return villeAtlasDeliveryId(measure.office, measure.unit, entry.zone, entry.measuredAt)
+  return villeAtlasDeliveryId(measure.office, measure.unit, entry.zone, measure.measuredAt || entry.measuredAt)
 }
 
 function villeAtlasFiles(entry) {
@@ -282,8 +330,8 @@ function villeAtlasMatchZone(text, catalog) {
       if (country && padded.includes(` ${country} `)) { add(entry, 'pays'); continue }
     }
     const code = String(z.code || z.region || '')
-    if (code && (z.type === 'region' || z.type === 'departement')) {
-      const word = z.type === 'departement' ? '(?:departement|departements|dept|dpt)' : 'region'
+    if (code && (z.type === 'region' || z.type === 'departement' || z.type === 'province')) {
+      const word = z.type === 'departement' ? '(?:departement|departements|dept|dpt)' : z.type === 'province' ? '(?:province|provincia)' : 'region'
       const clean = code.replace(/[^a-zA-Z0-9]/g, '')
       const re = new RegExp(`\\b${word}\\s*(?:n\\s*°?\\s*|n°\\s*|numero\\s*)?0*${clean}\\b`, 'i')
       if (re.test(norm)) { add(entry, 'code'); continue }
@@ -395,7 +443,7 @@ async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', rol
     if (!Number.isFinite(value)) throw Error(`valeur absente pour ${entry.zone.label} · ${m.unit}`)
     const source = m.sourceKind && entry.sources?.[m.sourceKind] ? entry.sources[m.sourceKind] : entry.source
     const bureau = m.office === 'analyses' ? 'analyses' : m.office === 'bases' ? 'bases' : m.office === 'mairie' ? 'mairie' : 'source'
-    await write({ theme: m.theme, zone: entry.zone, value, unit: m.unit, measuredAt: entry.measuredAt, source, bureau }, m.office)
+    await write({ theme: m.theme, zone: entry.zone, value, unit: m.unit, measuredAt: m.measuredAt || entry.measuredAt, source, bureau }, m.office)
   }
   return out
 }
