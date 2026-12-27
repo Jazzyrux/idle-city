@@ -53,7 +53,7 @@ Champs obligatoires :
 | --- | --- | --- |
 | `hubu` | analyses | ISTAT : pharmacies, parapharmacies, communes par région (relevé du 16 décembre 2026) |
 | `bingbu` | bases | recalcul indépendant : communes sans pharmacie par région |
-| `libu` | source | thème `territoire` par région (adresses, stations-service, parcelles, arrêts, équipements), thème `donnees` (jeux de données du relevé), zones françaises (`population`, `territoire` : habitants, km², communes, départements) et pays des registres (`economie`, `numerique`) |
+| `libu` | source | thème `territoire` par région (adresses, stations-service, parcelles, arrêts, équipements), thème `donnees` (jeux de données du relevé), zones françaises (`population`, `territoire` : habitants, km², communes, départements), zones italiennes depuis `italy-zones.json` (régions et provinces : habitants, km², communes, provinces) et pays des registres (`economie`, `numerique`) |
 | `libu_hr` | mairie | effectifs réels de la ville (`ville_personnages`) |
 | `gongbu` | bases | robots réels actifs (`ville_edict_robots`) |
 
@@ -62,6 +62,7 @@ Champs obligatoires :
 Aucune liste de pays ni de régions n'est écrite en dur. Le catalogue de zones lit les fichiers de source :
 
 - `public/data/it-release.json` : régions italiennes (`it_regione`, `name`), couches `observed_layers` et `catalogue_entries` ;
+- `public/data/italy-zones.json` : zones administratives italiennes officielles relevées par `scripts/build-italy-zones.mjs` : codes ISTAT (régions, unités territoriales sovracomunali, sigles, NUTS 2024) et nombre de communes lus dans `Elenco-comuni-italiani.csv`, géométrie `MultiPolygon` complète de chaque région (NUTS 2) et de chaque province (NUTS 3) depuis Eurostat GISCO NUTS 2024 (GeoJSON `01M`, `EPSG:4326`, sans clé) reprise entière, sans simplification, arrondi ni plafond de points, population et superficie depuis l'API Eurostat sans clé. Chaque zone porte son `contourSource` (jeu, niveau, échelle, URL, unités NUTS, nombre de points) repris en clair dans la fiche de livraison (`zone.contourSource`). Si une zone n'a aucune géométrie disponible, un `contourBlockage` daté est écrit dans le fichier (`blockages`) et dans la fiche, jamais présenté comme une limite acceptée. Une livraison de zone italienne sans `MultiPolygon` complet est refusée ;
 - `public/data/france-zones.json` : zones administratives françaises officielles (régions et départements avec leur code officiel, population, superficie, nombre de communes et `geometry` `MultiPolygon` complet), relevées par `scripts/build-france-zones.mjs` depuis `geo.api.gouv.fr`. Le champ `contour` n'étant pas rendu par l'API pour les régions et départements, la géométrie vient du jeu officiel « Contours administratifs » (Etalab / data.gouv.fr, niveau `100m`) sans aucune simplification, arrondi ni plafond de points ; chaque zone porte un `contourBlockage` daté et la fiche de livraison le reprend dans `zone.contourBlockage`. Si une zone n'a aucun contour, le blocage daté est écrit dans le fichier (`blockages`) et dans la fiche, jamais présenté comme une limite acceptée. Une livraison de zone sans `MultiPolygon` complet est refusée quand la source en fournit un ;
 - `public/data/starnet-catalog.json` : pays présents dans les registres et sources sans clé.
 
