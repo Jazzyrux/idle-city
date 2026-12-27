@@ -252,7 +252,12 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
   try {
     const { DB, getJson } = fixture()
     const post = path => worker.fetch(new Request('https://local/api/ville' + path, { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: '{}' }), { DB, VILLE_MODEL: async () => ({ text: 'ok', model: 'mock' }) })
+    // Ancienne livraison fautive (unité avec nom de région) : le cycle la retire.
+    const { writeFileSync } = await import('node:fs')
+    const legacy = 'idle-source-equipements-lombardie-it-01-20261216.json'
+    writeFileSync(join(dir, legacy), '{}')
     const c1 = await (await post('/edict/cycle')).json()
+    assert.equal(readdirSync(dir).includes(legacy), false, 'ancienne livraison fautive retirée')
     assert.equal(c1.ok, true)
     assert.equal(c1.nothing, false)
     assert.equal(c1.region.code, '01', 'première région réelle hors Calabre')
@@ -260,6 +265,13 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
     assert.ok(c1.livraisons.some(l => l.theme === 'sante' && l.zone.region === '01'))
     assert.ok(c1.livraisons.some(l => l.theme === 'territoire' && l.zone.region === '01'), 'nouveau thème territoire')
     assert.ok(c1.livraisons.every(l => l.agent && l.source?.name && l.measuredAt && l.fichier))
+    // L'unité suit la zone réelle : aucun nom de région dans l'unité, thème territoire réel.
+    const equip = c1.livraisons.find(l => l.unit === 'équipements')
+    assert.ok(equip, 'livraison équipements')
+    assert.equal(equip.theme, 'territoire')
+    assert.equal(equip.zone.label, 'Piemonte')
+    assert.ok(c1.livraisons.every(l => !/lombard/i.test(String(l.unit || ''))), 'unité sans nom de région')
+    assert.ok(c1.livraisons.every(l => !/lombard/i.test(String(l.id || ''))), 'identifiant sans nom de région dans l’unité')
     assert.ok(c1.creations.length === 1 && c1.creations[0].type === 'robot')
     const c2 = await (await post('/edict/cycle')).json()
     assert.equal(c2.ok, true)

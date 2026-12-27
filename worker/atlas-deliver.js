@@ -56,7 +56,36 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
   return { id, file: file.startsWith(root) ? file.slice(root.length).replace(/^\/+/, '') : file, record }
 }
 
-const ATLAS_TERRITOIRE_UNITS = [['addresses', 'adresses'], ['fuel', 'stations-service'], ['parcels', 'parcelles'], ['stops', 'arrêts'], ['lombardia', 'équipements-lombardie']]
+// Chaque couche du relevé porte son thème et son unité réels. Le nom de la zone
+// vient toujours de la ligne mesurée (zone.label), jamais du nom de la couche.
+const ATLAS_TERRITOIRE_UNITS = [
+  { key: 'addresses', unit: 'adresses', theme: 'territoire' },
+  { key: 'fuel', unit: 'stations-service', theme: 'territoire' },
+  { key: 'parcels', unit: 'parcelles', theme: 'territoire' },
+  { key: 'stops', unit: 'arrêts', theme: 'territoire' },
+  { key: 'lombardia', unit: 'équipements', theme: 'territoire' },
+]
+
+// Retire les anciennes livraisons dont l'unité portait un nom de région au lieu
+// de suivre la zone réelle. Le cycle suivant les réécrit avec la bonne unité.
+async function villeAtlasPruneLegacyUnits(db) {
+  const fs = await villeFs()
+  const path = await import('node:path')
+  const dir = await villeAtlasDir()
+  const rows = (await sql(db, "SELECT id,fichier FROM ville_livraisons WHERE unite='équipements-lombardie'").all()).results
+  for (const row of rows) {
+    await sql(db, 'DELETE FROM ville_livraisons WHERE id=?', row.id).run()
+    try { if (row.fichier && fs.existsSync(row.fichier)) fs.unlinkSync(row.fichier) } catch {}
+  }
+  let files = 0
+  if (fs.existsSync(dir)) {
+    for (const name of fs.readdirSync(dir)) {
+      if (!/^idle-source-equipements-lombardie-.*\.json$/.test(name)) continue
+      try { fs.unlinkSync(path.join(dir, name)); files++ } catch {}
+    }
+  }
+  return rows.length + files
+}
 
 // Région suivante non encore livrée pour le thème santé. La Calabre d'abord pour
 // les ordres ATLAS historiques, puis les autres régions réelles du relevé ISTAT.
@@ -117,10 +146,10 @@ async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', rol
     const measuredAt = releaseAt()
     const zone = { country: 'IT', region: code, label: row.name || code }
     const source = { name: 'Idle City', dataset: 'Relevé ATLAS · it-release.json', file: 'public/data/it-release.json', releve: '2026-12-16' }
-    for (const [key, unit] of ATLAS_TERRITOIRE_UNITS) {
+    for (const { key, unit, theme } of ATLAS_TERRITOIRE_UNITS) {
       const value = Number(row.observed_layers?.[key])
       if (!Number.isFinite(value) || value <= 0) continue
-      await write({ theme: 'territoire', zone, value, unit, measuredAt, source, bureau: 'source' })
+      await write({ theme, zone, value, unit, measuredAt, source, bureau: 'source' })
     }
   }
   if (role === 'libu_hr') {

@@ -38,11 +38,11 @@ async function villeEdictPlanMissing(db) {
     ].map(([office, unit]) => villeAtlasDeliveryId(office, unit, { country: 'IT', region: code }, at))
     const sante = santeIds.some(id => !delivered.has(id))
     const territoire = []
-    for (const [key, unit] of ATLAS_TERRITOIRE_UNITS) {
+    for (const { key, unit, theme } of ATLAS_TERRITOIRE_UNITS) {
       const value = Number(row.observed_layers?.[key])
       if (!Number.isFinite(value) || value <= 0) continue
       const id = villeAtlasDeliveryId('source', unit, { country: 'IT', region: code }, at)
-      if (!delivered.has(id)) territoire.push({ key, unit, value, id })
+      if (!delivered.has(id)) territoire.push({ key, unit, theme, value, id })
     }
     if (sante || territoire.length) pending.push({ code, name, sante, territoire })
   }
@@ -135,6 +135,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
   const running = globalThis.__villeEdictEnCours ||= new Set()
   try {
     await ensureVille(db)
+    await villeAtlasPruneLegacyUnits(db).catch(() => 0)
     const resumed = []
     // 1. Taizi regarde la file des tâches ouvertes et relance celles qui sont restées bloquées.
     const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id").all()).results
