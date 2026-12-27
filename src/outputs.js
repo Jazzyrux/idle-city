@@ -344,6 +344,36 @@ function flattenDetails(details) {
     .map(([k, v]) => k.replaceAll('_', ' ') + ' : ' + v).join(' · ')
 }
 
+function outboxSize(n) {
+  if (!fin(n)) return DASH
+  if (n < 1024) return n.toLocaleString('fr-FR') + ' o'
+  if (n < 1024 * 1024) return (n / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' Ko'
+  return (n / 1024 / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' Mo'
+}
+function outboxFileCard(o, compact = false) {
+  if (!o) return ''
+  return `<article class="fact outboxCard"><small>Fichier OUTBOX réel${o.bureau_label ? ' · ' + esc(o.bureau_label) : ''}</small><b>${esc(dash(o.nom))}</b><span>${esc(outboxSize(o.taille))} · ${esc(dash(o.type))} · ${esc(whenDash(o.at))}${o.agent_nom ? ' · ' + esc(o.agent_nom) : ''}${o.tache != null ? ' · tâche n°' + esc(o.tache) : ''}</span><small class="mono">SHA-256 ${esc(dash(o.empreinte))}${o.existe === false ? ' · absent du disque' : ''}</small>
+    <div class="bar"><button type="button" class="btn small" data-outbox-open="${esc(o.id)}">Ouvrir le fichier OUTBOX</button><a class="btn small ghost" href="${esc(o.download_url || ('/api/ville/outbox/fichier?id=' + o.id + '&download=1'))}" download>Télécharger</a></div></article>`
+}
+function outboxBlock(outbox, limit = 8) {
+  const items = Array.isArray(outbox?.items) ? outbox.items : (Array.isArray(outbox) ? outbox : [])
+  if (!items.length) return `<p class="muted">${esc(outbox?.message || 'Aucun fichier OUTBOX pour le moment.')}</p>`
+  return `<div class="prodList">${items.slice(0, limit).map(o => outboxFileCard(o)).join('')}</div>`
+}
+function droitsPiecesBlock(droits) {
+  if (!droits) return ''
+  const pieces = Array.isArray(droits.pieces) ? droits.pieces : []
+  const agents = Array.isArray(droits.agents) ? droits.agents : []
+  if (!pieces.length && !agents.length) return ''
+  return `<h3>Droits réels, postes et équipements</h3>
+    <div class="prodList">${pieces.map(p => `<article class="fact"><small>Pièce · ${esc(dash(p.building))} / ${esc(dash(p.room))}</small><b>${esc(dash(p.label))}</b>
+      <span>${(p.capacites || []).length ? p.capacites.map(c => `<span class="tag">${esc(c.label || c.outil)}</span>`).join(' ') : '<span class="muted">Aucun droit accordé</span>'}</span>
+      <span>Objets porteurs : ${esc((p.objets || []).map(o => `${o.label || o.type} (${o.outil || DASH})`).join(' · ') || DASH)}</span>
+      <span>Postes occupés : ${esc((p.postes || []).map(x => `${x.agent_nom || x.agent} (${x.poste || DASH})`).join(' · ') || DASH)}</span>
+      <div class="bar"><button type="button" class="btn small ghost" data-open-pieces="${esc(p.id)}">Ouvrir la pièce, ses objets et son OUTBOX</button></div></article>`).join('')}</div>
+    ${agents.length ? `<p class="muted">Agents du bureau : ${esc(agents.map(a => `${a.name} — ${a.poste ? (a.piece_label || a.piece) + ' · ' + ((a.droits || []).join(', ') || 'aucun droit') : 'sans poste (aucune exécution)'}`).join(' · '))}</p>` : ''}`
+}
+
 function ficheDelivery(d, atlasData) {
   const x = d.delivery || {}
   const v = deliveryView(x)
@@ -364,6 +394,7 @@ function ficheDelivery(d, atlasData) {
       ${x.agent?.id ? `<button type="button" class="btn small" data-open-ville-agent="${esc(x.agent.id)}">Ouvrir le fil de ${esc(x.agent.name || x.agent.id)}</button>` : ''}
       ${x.bureau?.id ? `<button type="button" class="btn small ghost" data-visit-bureau="${esc(x.bureau.id)}">Visiter le bureau en ville</button>` : ''}
     </div>
+    ${outboxFileCard(x.outbox)}
     ${atlasBlock(x, atlasData || {})}`
 }
 
@@ -371,11 +402,15 @@ function ficheAgent(d) {
   const a = d.agent || {}
   return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Agent · ${esc(dash(a.name))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
     <article class="fact"><small>Rôle</small><b>${esc(dash(a.role))}</b><span>${esc(dash(a.bureau?.label))} · ${esc(prodStateLabels[a.status] || dash(a.status))} · ${esc(dash(a.lastAction))}${a.lastAt ? ' · ' + esc(whenDash(a.lastAt)) : ''}</span>${a.lastResult ? `<small>Dernier résultat : ${esc(a.lastResult)}</small>` : ''}</article>
+    ${d.droits ? `<article class="fact"><small>Poste et droits réels</small><b>${esc(d.droits.poste ? (d.droits.piece_label || d.droits.piece) + (d.droits.poste.label ? ' · ' + d.droits.poste.label : '') : 'Sans poste')}</b><span>${d.droits.poste ? 'Outils autorisés : ' + esc((d.droits.droits || []).join(', ') || 'aucun') : 'Aucun poste : aucune exécution autorisée'}</span></article>` : ''}
     <div class="bar">
       ${a.bureau?.id ? `<button type="button" class="btn small" data-fiche="bureau:${esc(a.bureau.id)}">Bureau ${esc(a.bureau.label || a.bureau.id)}</button>` : ''}
       ${a.id ? `<button type="button" class="btn small ghost" data-open-ville-agent="${esc(a.id)}">Ouvrir son fil</button>` : ''}
       ${a.id ? `<button type="button" class="btn small ghost" data-focus-agent="${esc(a.id)}">Voir dans la ville</button>` : ''}
     </div>
+    ${d.droits ? `<h3>Droits de la pièce</h3>${droitsPiecesBlock({ pieces: d.droits.piece ? [{ label: d.droits.piece_label || d.droits.piece, building: '', room: '', capacites: (d.droits.droits || []).map(o => ({ outil: o, label: o })), objets: [], postes: [] }] : [] })}` : ''}
+    <h3>Fichiers OUTBOX de l'agent</h3>
+    ${outboxBlock(d.outbox, 6)}
     <h3>Livraisons produites · ${esc(countDash(d.count))}</h3>
     <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : '<p class="muted">Aucune livraison ATLAS pour cet agent.</p>'}</div>`
 }
@@ -384,7 +419,10 @@ function ficheBureau(d) {
   const b = d.bureau || {}
   return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Bureau · ${esc(dash(b.label))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
     <article class="fact"><small>Lieu</small><b>${esc(dash(b.building))}${b.room ? ' · ' + esc(b.room) : ''}</b><span>${esc(dash(b.mission))}</span><small>${esc(dash(b.id))}</small></article>
-    <div class="bar">${b.id ? `<button type="button" class="btn small" data-visit-bureau="${esc(b.id)}">Visiter le bureau en ville</button>` : ''}</div>
+    <div class="bar">${b.id ? `<button type="button" class="btn small" data-visit-bureau="${esc(b.id)}">Visiter le bureau en ville</button>` : ''}<button type="button" class="btn small ghost" data-open-pieces="">Pièces, postes et OUTBOX</button></div>
+    ${droitsPiecesBlock(d.droits)}
+    <h3>OUTBOX du bureau</h3>
+    ${outboxBlock(d.outbox, 8)}
     <h3>Agents du bureau · ${esc(countDash((d.agents || []).length))}</h3>
     <div class="prodChips">${(d.agents || []).map(a => `<button type="button" class="chip prodCount" data-fiche="agent:${esc(a.id)}"><b>${esc(countDash(a.count))}</b> ${esc(dash(a.name))}<small>${esc(dash(a.role))}</small></button>`).join('') || '<span class="muted">Aucun agent producteur.</span>'}</div>
     <h3>Livraisons produites · ${esc(countDash(d.count))}</h3>
@@ -575,7 +613,8 @@ function renderProductionBody() {
   html += `<section class="cards" aria-label="Chiffres du moment">${renderCards(p)}</section>
     <section class="block" aria-label="Travail en cours"><h2>En ce moment</h2>${renderWork(p)}</section>
     <section class="block" aria-label="Agents et bureaux"><h2>Agents et bureaux</h2>${renderAgents(p)}</section>
-    <section class="block" aria-label="Dernières livraisons"><div class="blockHead"><h2>Dernières livraisons</h2><span class="muted">${(p.recent || []).length} dernières sur ${esc(numDash(p.total))} livraison(s)</span></div><div class="feed">${(p.recent || []).length ? p.recent.map(rowHtml).join('') : '<p class="muted">Aucune livraison pour le moment.</p>'}</div></section>`
+    <section class="block" aria-label="Dernières livraisons"><div class="blockHead"><h2>Dernières livraisons</h2><span class="muted">${(p.recent || []).length} dernières sur ${esc(numDash(p.total))} livraison(s)</span></div><div class="feed">${(p.recent || []).length ? p.recent.map(rowHtml).join('') : '<p class="muted">Aucune livraison pour le moment.</p>'}</div></section>
+    <section class="block" aria-label="OUTBOX des bureaux"><div class="blockHead"><h2>OUTBOX des bureaux</h2><span class="muted">${esc(countDash(p.outbox?.total))} fichier(s) réel(s) sur disque</span></div>${outboxBlock(p.outbox, 8)}<div class="bar"><button type="button" class="btn small ghost" data-open-pieces="">Toutes les pièces et l'OUTBOX</button></div></section>`
   return html
 }
 function ensureProduction() {
@@ -647,7 +686,9 @@ export function productionSummaryHtml(p) {
   ${tasks.map(t => `<article class="prodWork"><button type="button" class="chip" data-fiche="task:${esc(t.id)}">Tâche n°${esc(t.id)} · ${esc(dash(t.titre))}</button><small>${esc(etatLabels[t.etat] || dash(t.etat))}${t.zone ? ' · ' + esc(zoneName(t.zone)) : ''}</small>${(t.roles || []).slice(0, 3).map(r => `<small>${r.bureau?.id ? `<button type="button" class="chip" data-fiche="bureau:${esc(r.bureau.id)}">${esc(dash(r.bureau.label))}</button>` : ''} ${esc(dash(r.titre))}${r.latest ? ' — ' + esc(String(r.latest.detail || r.latest.action || DASH).slice(0, 120)) : ' — en attente'}</small>`).join('')}</article>`).join('')}
   ${agents.slice(0, 6).map(a => `<article class="prodWork"><div class="taskHead"><button type="button" class="chip" data-fiche="agent:${esc(a.agent?.id)}">${esc(dash(a.agent?.name))}</button><span class="tag">${esc(prodStateLabels[a.status] || dash(a.status))}</span></div><small>${esc(dash(a.bureau?.label))} · ${esc(dash(a.action))}${a.at ? ' · ' + esc(clockDash(a.at)) : ''}</small><p>${esc(dash(a.detail))}</p><div class="prodInline">${a.task ? `<button type="button" class="chip" data-fiche="task:${esc(a.task.id)}">Tâche n°${esc(a.task.id)} · ${esc(dash(a.task.titre))}</button>` : ''}${a.zone ? `<button type="button" class="chip" data-fiche="zone:${esc(a.zone.key)}">${esc(zoneName(a.zone))}</button>` : ''}${a.lastDelivery ? `<button type="button" class="chip" data-fiche="delivery:${esc(a.lastDelivery.id)}">Dernière : ${esc(valueDash(a.lastDelivery.value, a.lastDelivery.unit))}</button>` : ''}</div></article>`).join('') || (tasks.length ? '' : '<p class="muted">Aucun agent actif sur les 2 dernières minutes.</p>')}
   <h3>Dernières livraisons · ${recent.length}</h3>
-  <div class="stack">${recent.slice(0, 8).map(liveDeliveryButton).join('') || '<p class="muted">Aucune livraison pour le moment.</p>'}</div>`
+  <div class="stack">${recent.slice(0, 8).map(liveDeliveryButton).join('') || '<p class="muted">Aucune livraison pour le moment.</p>'}</div>
+  <h3>OUTBOX des bureaux · ${esc(countDash(p.outbox?.total))} fichier(s)</h3>
+  ${outboxBlock(p.outbox, 6)}`
 }
 
 function tickAges() {
