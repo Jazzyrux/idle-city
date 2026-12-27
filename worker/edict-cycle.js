@@ -157,6 +157,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       const garde = await villeEdictCycleGarde(db, env, plan.rows[0]?.it_regione || '18').catch(() => null)
       const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) : ${msg}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}`
       await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, nothing: true, source: plan.source, releve: plan.source.releve, garde })
+      await villeHierarchyEnsure(db, { force: true }).catch(() => {})
       return { ok: true, nothing: true, message: msg, source: plan.source, date: plan.source.releve, resumed, garde }
     }
 
@@ -325,6 +326,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}`
     await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.zone?.region || null, pays: next?.zone?.country || null, livraisons: livraisons.map(l => l.id), creation, garde })
     await syncWorkspaceState(db, { force: true }).catch(() => {})
+    await villeHierarchyEnsure(db, { force: true }).catch(() => {})
     return { ok: true, tache: taskId, nothing: false, region: next ? { code: next.zone.region || next.zone.code || next.zone.country, name: next.zone.label, country: next.zone.country } : null, livraisons, creations: creation ? [creation] : [], resumed, garde, rapport }
   } catch (error) {
     return { ok: false, error: String(error?.message || error).slice(0, 300) }

@@ -60,6 +60,7 @@ async function edictApi(req, env, url) {
   } catch {}
   const pathname = url.pathname.replace(/^\/api\/ville\/edict/, '').replace(/\/+$/, '') || '/'
   if (req.method === 'GET' && pathname === '/') return VILLE_JSON(await villeEdictOverview(db))
+  if (req.method === 'GET' && pathname === '/hierarchie') return VILLE_JSON(await villeHierarchyView(db))
   if (req.method === 'GET' && pathname === '/taches') {
     const id = url.searchParams.get('id')
     return VILLE_JSON({ ok: true, taches: await villeEdictTachesList(db, id ? Number(id) : null) })

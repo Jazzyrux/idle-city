@@ -581,6 +581,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
     kind: 'rapport', meta: { edict: { tache: tacheId, etat }, tools: [] },
   }).catch(() => {})
   await syncWorkspaceState(db, { force: true }).catch(() => {})
+  await villeHierarchyEnsure(db, { force: true }).catch(() => {})
   return { id: tacheId, etat, rapport, resultats, plan }
 }
 

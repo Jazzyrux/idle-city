@@ -923,7 +923,7 @@ async function villeAtlasProdContext(db, env, requestUrl, headers) {
       })
     }
   } catch {}
-  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl, headers) }
+  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl, headers), hier: await villeHierarchyMaps(db) }
 }
 
 function villeAtlasLinkedDelivery(row, ctx) {
@@ -946,7 +946,7 @@ function villeAtlasLinkedDelivery(row, ctx) {
   })
   const base = ctx.pipeline || ''
   const label = z.label || code || z.country || ''
-  return {
+  const linked = {
     id: row.id, theme: row.theme, value: row.valeur, unit: row.unite,
     measuredAt: row.mesure_le, writtenAt: new Date(Number(row.at)).toISOString(),
     zone: {
@@ -972,6 +972,8 @@ function villeAtlasLinkedDelivery(row, ctx) {
       geometryUrl: base + '/api/pipeline/deliveries/geometry?zone=' + encodeURIComponent(label),
     },
   }
+  linked.hierarchie = villeHierarchyForDelivery(linked, ctx)
+  return linked
 }
 
 async function villeAtlasProdRows(db) {
@@ -1042,6 +1044,7 @@ async function villeAtlasWorking(db, ctx) {
 }
 
 async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
+  await villeHierarchyEnsure(db).catch(() => {})
   const ctx = await villeAtlasProdContext(db, env, requestUrl, headers)
   const rows = await villeAtlasProdRows(db)
   const deliveries = rows.map(r => villeAtlasLinkedDelivery(r, ctx))
@@ -1173,12 +1176,14 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
       tasks: tasksOut.length,
     },
     linked, themes, working, lastCycle, rate,
+    hierarchie: villeHierarchySummary(ctx.hier),
     recent: deliveries.slice(0, 30),
     agents: agentsOut, bureaux: bureauxOut, zones: zonesOut, sources: sourcesOut, tasks: tasksOut,
   }
 }
 
 async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers) {
+  await villeHierarchyEnsure(db).catch(() => {})
   const ctx = await villeAtlasProdContext(db, env, requestUrl, headers)
   const cleanId = String(id || '')
   if (!cleanId) return { ok: false, status: 400, error: 'identifiant manquant' }
@@ -1189,6 +1194,10 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
   }
   const all = await villeAtlasProdRows(db)
   const deliveries = all.map(r => villeAtlasLinkedDelivery(r, ctx))
+  if (['goal', 'project', 'subproject', 'mission', 'objective', 'subtask'].includes(kind)) {
+    const hierarchy = await villeHierarchyDetail(ctx, kind, cleanId, deliveries)
+    if (hierarchy) return hierarchy
+  }
   if (kind === 'agent') {
     const ch = ctx.agents.get(cleanId)
     if (!ch) return { ok: false, status: 404, error: 'Agent inconnu : ' + cleanId }
@@ -1232,13 +1241,30 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
     return { ok: true, kind, count: list.length, source: { ...list[0].source, themes, zones: new Set(list.map(d => d.zone.key)).size }, deliveries: list }
   }
   if (kind === 'task') {
-    const t = await sql(db, 'SELECT id,titre,etat,auteur,cree,maj,rapport,revue FROM ville_edict_taches WHERE id=?', Number(cleanId)).first()
+    const t = await sql(db, 'SELECT id,titre,etat,auteur,cree,maj,rapport,revue,plan,resultats FROM ville_edict_taches WHERE id=?', Number(cleanId)).first()
     if (!t) return { ok: false, status: 404, error: 'Tâche inconnue : ' + cleanId }
     const list = deliveries.filter(d => d.task && d.task.id === Number(cleanId))
+    const hier = ctx.hier
+    const tNum = Number(cleanId)
+    const mission = hier?.missionByTache?.get(tNum) || null
+    const objective = mission ? (hier.objectiveByMission.get(mission.id) || [])[0] || null : null
+    const project = mission ? hier.projects.get(mission.projet) || null : null
+    const parent = project?.parent ? hier.projects.get(project.parent) : null
+    const rootProject = project?.kind === 'sous-projet' && parent ? parent : project
+    const subtasks = [...(hier?.works?.values() || [])].filter(w => w.parent === `tache:${cleanId}` && w.kind === 'sous-tache')
+    const hierarchie = {
+      goal: hier?.goal ? { id: hier.goal.id, label: hier.goal.label } : null,
+      project: rootProject ? { id: rootProject.id, label: rootProject.label } : null,
+      subproject: project?.kind === 'sous-projet' ? { id: project.id, label: project.label } : null,
+      mission: mission ? { id: mission.id, label: mission.label } : null,
+      objective: objective ? { id: objective.id, label: objective.label } : null,
+      task: { id: `tache:${tNum}`, tache: tNum, label: `Tâche n°${tNum} · ${t.titre || ''}`.trim() },
+    }
     return {
       ok: true, kind, count: list.length,
-      task: { id: t.id, titre: t.titre || '', etat: t.etat || '', auteur: t.auteur || '', cree: t.cree, maj: t.maj, revue: t.revue || '', rapport: t.rapport || '' },
-      deliveries: list, message: list.length ? '' : 'Aucune livraison pour cette tâche.',
+      task: { id: t.id, titre: t.titre || '', etat: t.etat || '', auteur: t.auteur || '', cree: t.cree, maj: t.maj, revue: t.revue || '', rapport: t.rapport || '', plan: (() => { try { return JSON.parse(t.plan || '[]') } catch { return [] } })(), resultats: (() => { try { return JSON.parse(t.resultats || '[]') } catch { return [] } })() },
+      deliveries: list, subtasks, hierarchie, breadcrumbs: villeHierarchyCrumbs(hier || { goal: null, projects: new Map(), missions: new Map(), workByTache: new Map() }, mission?.projet, mission?.id, tNum),
+      message: list.length ? '' : 'Aucune livraison pour cette tâche.',
     }
   }
   return { ok: false, status: 400, error: 'Type de lien inconnu : ' + kind }
