@@ -127,7 +127,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
   const running = globalThis.__villeEdictEnCours ||= new Set()
   try {
     await ensureVille(db)
-    await villeAtlasRegenItalyZones(db).catch(() => null)
+    await villeAtlasRegenZoneContours(db).catch(() => null)
     await villeAtlasPruneLegacyUnits(db).catch(() => 0)
     const resumed = []
     // 1. Taizi regarde la file des tâches ouvertes et relance celles qui sont restées bloquées.

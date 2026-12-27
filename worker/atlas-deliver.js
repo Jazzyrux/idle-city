@@ -141,40 +141,54 @@ async function villeAtlasBackupDb(db, label) {
   } catch { return null }
 }
 
-// Régénère les anciennes livraisons de régions italiennes (zone sans contour complet, donc
-// contour géocodé simplifié côté carte) depuis le relevé ISTAT public/data/italy-zones.json :
-// même identifiant, même mesure, même source, même date, avec l'écrivain unique et le
-// MultiPolygon complet + contourSource ISTAT. La base est sauvegardée avant toute réécriture.
-async function villeAtlasRegenItalyZones(db) {
+// Zone du catalogue qui porte un contour relevé (géométrie + contourSource), retrouvée
+// depuis une zone de fiche : par son type et son code, ou par son code de région quand le
+// type manque (anciennes fiches). Aucun pays ni aucune zone n'est écrit en dur.
+function villeAtlasZoneWithContour(catalog, z) {
+  if (!z?.country) return null
+  const code = String(z.code ?? '')
+  const types = z.type ? [z.type] : ['region', 'departement', 'province']
+  for (const type of types) {
+    const id = String(code || z.region || '')
+    if (!id) continue
+    const entry = catalog.find(e => e.zone?.country === z.country && e.zone?.type === type &&
+      String(e.zone.code || e.zone.region || '') === id && e.zone?.geometry && e.zone?.contourSource)
+    if (entry) return entry.zone
+  }
+  return null
+}
+
+// Régénère les anciennes livraisons de zones (régions italiennes, départements français…)
+// dont la fiche n'a pas le contour complet du relevé (zone sans géométrie, donc contour
+// géocodé simplifié côté carte) : même identifiant, même mesure, même source, même date,
+// avec l'écrivain unique, le MultiPolygon complet et le contourSource du relevé en clair.
+// La base est sauvegardée avant toute réécriture ; la reprise est idempotente.
+async function villeAtlasRegenZoneContours(db) {
   const fs = await villeFs()
   const path = await import('node:path')
   const dir = await villeAtlasDir()
   const catalog = villeAtlasZoneCatalog()
-  const regionByCode = new Map(catalog
-    .filter(e => e.zone?.country === 'IT' && e.zone?.type === 'region' && e.zone?.region && e.zone?.geometry && e.zone?.contourSource)
-    .map(e => [String(e.zone.region), e.zone]))
   const rows = (await sql(db, 'SELECT id, zone FROM ville_livraisons').all()).results
-  const legacy = []
+  const legacy = new Map()
   for (const row of rows) {
     let z = {}
     try { z = JSON.parse(row.zone || '{}') } catch {}
-    if (z.country !== 'IT' || !z.region || z.type === 'province') continue
-    const zone = regionByCode.get(String(z.region))
+    const zone = villeAtlasZoneWithContour(catalog, z)
     if (!zone) continue
-    const complete = z.type === 'region' && String(z.code) === String(zone.code) &&
+    const complete = z.type === zone.type && String(z.code) === String(zone.code) &&
       z.contourSource?.dataset === zone.contourSource.dataset && z.contourSource?.points === zone.contourSource.points &&
       Number(z.geometryPoints) >= zone.contourSource.points
-    if (!complete) legacy.push(row.id)
+    if (!complete) legacy.set(row.id, zone)
   }
-  if (!legacy.length) return { rewritten: 0, backup: null, skipped: [] }
-  const backup = await villeAtlasBackupDb(db, 'city-avant-reprise-it')
-  if (!backup) return { rewritten: 0, backup: null, error: 'sauvegarde de la base impossible : aucune réécriture', skipped: legacy }
+  if (!legacy.size) return { rewritten: 0, backup: null, skipped: [] }
+  const backup = await villeAtlasBackupDb(db, 'city-avant-reprise-contours')
+  if (!backup) return { rewritten: 0, backup: null, error: 'sauvegarde de la base impossible : aucune réécriture', skipped: [...legacy.keys()] }
   let rewritten = 0
   const skipped = []
-  for (const id of legacy) {
+  for (const [id, fallbackZone] of legacy) {
     let d = null
     try { d = JSON.parse(fs.readFileSync(path.join(dir, id + '.json'), 'utf8')) } catch {}
-    const zone = d?.zone?.region ? regionByCode.get(String(d.zone.region)) : null
+    const zone = villeAtlasZoneWithContour(catalog, d?.zone || {}) || fallbackZone
     const agent = d?.agent?.id ? await getPersonnage(db, d.agent.id) : null
     if (!d || d.schema !== ATLAS_DELIVERY_SCHEMA || !zone || !agent || villeAtlasDeliveryId(agent.office, d.unit, zone, d.measuredAt) !== id) {
       skipped.push(id)
@@ -391,7 +405,12 @@ function villeAtlasFiles(entry) {
 }
 
 // Zones et thèmes découverts dont au moins une mesure manque encore en base ou sur disque.
-// Les zones jamais touchées passent avant les zones dont seul un nouveau thème manque.
+// Ordre de priorité découvert depuis les données, sans liste de pays ni de zones en dur :
+// 1. zone à contour relevé qui a déjà une fiche (il ne manque qu'un thème ou une mesure) ;
+// 2. zone à contour relevé jamais touchée (le contour complet est prêt à être livré) ;
+// 3. zone sans contour relevé qui a déjà une fiche ;
+// 4. zone sans contour relevé jamais touchée.
+// À rang égal, l'ordre du catalogue décide.
 async function villeAtlasPendingZones(db, delivered = null) {
   const set = delivered || new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
   const catalog = villeAtlasZoneCatalog()
@@ -400,8 +419,13 @@ async function villeAtlasPendingZones(db, delivered = null) {
     const missing = entry.measures.filter(m => !set.has(villeAtlasMeasureId(entry, m)))
     if (missing.length) pending.push({ ...entry, missing, _index: index })
   })
-  const untouched = z => z.missing.length === z.measures.length ? 0 : 1
-  return pending.sort((a, b) => untouched(a) - untouched(b) || a._index - b._index).map(({ _index, ...z }) => z)
+  const rank = z => {
+    const contour = Boolean(z.zone?.geometry && z.zone?.contourSource)
+    const touched = z.missing.length < z.measures.length
+    if (contour) return touched ? 0 : 1
+    return touched ? 2 : 3
+  }
+  return pending.sort((a, b) => rank(a) - rank(b) || a._index - b._index).map(({ _index, ...z }) => z)
 }
 
 function villeAtlasNormText(value) {

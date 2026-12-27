@@ -308,7 +308,7 @@ test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population,
   }
 })
 
-test('ATLAS · les anciennes livraisons italiennes sont régénérées depuis le relevé ISTAT, même identifiant, sauvegarde de la base avant', async () => {
+test('ATLAS · les anciennes livraisons de zones (régions italiennes, départements français) sont régénérées depuis leur relevé, même identifiant, sauvegarde de la base avant', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'idle-regen-'))
   const backupDir = mkdtempSync(join(tmpdir(), 'idle-regen-backup-'))
   const previous = process.env.IDLE_ATLAS_DIR
@@ -318,6 +318,9 @@ test('ATLAS · les anciennes livraisons italiennes sont régénérées depuis le
   try {
     const source = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
     const region = source.regions.find(r => r.code === '02')
+    const frSource = JSON.parse(readFileSync('public/data/france-zones.json', 'utf8'))
+    const dept = frSource.departements.find(d => d.code === '05')
+    assert.ok(dept?.geometry && dept?.contourSource, 'département Hautes-Alpes avec contour Etalab')
     const points = g => g.coordinates.reduce((n, poly) => n + poly.reduce((m, ring) => m + ring.length, 0), 0)
     const DB = openDB()
     const env = { DB, VILLE_MODEL: async () => ({ text: 'ok', model: 'mock' }) }
@@ -330,16 +333,27 @@ test('ATLAS · les anciennes livraisons italiennes sont régénérées depuis le
       { id: 'idle-analyses-communes-it-02-20261216', theme: 'sante', unit: 'communes', value: 39, agent: { id: 'hubu', name: 'Hubu', role: 'Ministère des données' }, bureau: { id: 'analyses', label: 'Bureau des analyses et des cartes' }, source: { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve: '2026-12-16' }, task: { id: 8, titre: 'Cycle autonome · Région 02' } },
       { id: 'idle-source-stations-service-it-02-20261216', theme: 'territoire', unit: 'stations-service', value: 92, agent: { id: 'libu', name: 'Libu', role: 'Ministère des sources' }, bureau: { id: 'source', label: 'Bureau des sources' }, source: { name: 'Idle City', dataset: 'Relevé ATLAS · it-release.json', file: 'public/data/it-release.json', licence: 'non précisée', releve: '2026-12-16' }, task: { id: 9, titre: 'Cycle autonome · Région 02' } },
     ]
-    for (const o of old) {
-      const record = { schema: 'atlas-delivery/1', id: o.id, theme: o.theme, zone: { country: 'IT', region: '02', label: region.nom }, value: o.value, unit: o.unit, measuredAt, writtenAt: '2026-12-26T23:56:54.571Z', source: o.source, bureau: o.bureau, agent: o.agent, task: o.task }
+    // Deux anciennes livraisons réelles d'un département français (zone type departement, code 05,
+    // sans geometryPoints ni contourSource dans la base : contour géocodé simplifié côté carte).
+    const frMeasuredAt = '2026-12-27T01:20:00.000Z'
+    const frOld = [
+      { id: 'idle-analyses-habitants-fr-05-20261227', theme: 'population', unit: 'habitants', value: 143467, agent: { id: 'hubu', name: 'Hubu', role: 'Ministère des données' }, bureau: { id: 'analyses', label: 'Bureau des analyses et des cartes' }, source: { name: 'Idle City', dataset: 'geo.api.gouv.fr · Découpage administratif · régions, départements et communes', url: 'https://geo.api.gouv.fr/regions ; https://geo.api.gouv.fr/departements ; https://geo.api.gouv.fr/communes', file: 'public/data/france-zones.json', licence: 'Licence Ouverte 2.0', releve: '2026-12-27' }, task: { id: 120, titre: 'Cycle autonome · Département 05 Hautes-Alpes' } },
+      { id: 'idle-source-km-fr-05-20261227', theme: 'territoire', unit: 'km²', value: 5690.39, agent: { id: 'libu', name: 'Libu', role: 'Ministère des sources' }, bureau: { id: 'source', label: 'Bureau des sources' }, source: { name: 'Idle City', dataset: 'geo.api.gouv.fr · Découpage administratif · régions, départements et communes', url: 'https://geo.api.gouv.fr/regions ; https://geo.api.gouv.fr/departements ; https://geo.api.gouv.fr/communes', file: 'public/data/france-zones.json', licence: 'Licence Ouverte 2.0', releve: '2026-12-27' }, task: { id: 120, titre: 'Cycle autonome · Département 05 Hautes-Alpes' } },
+    ]
+    const oldRecords = [
+      ...old.map(o => ({ ...o, measuredAt, zone: { country: 'IT', region: '02', label: region.nom } })),
+      ...frOld.map(o => ({ ...o, measuredAt: frMeasuredAt, zone: { country: 'FR', type: 'departement', region: '05', code: '05', label: dept.nom, regionParent: '93' } })),
+    ]
+    for (const o of oldRecords) {
+      const record = { schema: 'atlas-delivery/1', id: o.id, theme: o.theme, zone: o.zone, value: o.value, unit: o.unit, measuredAt: o.measuredAt, writtenAt: '2026-12-26T23:56:54.571Z', source: o.source, bureau: o.bureau, agent: o.agent, task: o.task }
       writeFileSync(join(dir, o.id + '.json'), JSON.stringify(record))
       DB.prepare('INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(o.id, o.theme, JSON.stringify(record.zone), o.value, o.unit, measuredAt, JSON.stringify(o.source), o.bureau.id, o.agent.id, o.task.id, join(dir, o.id + '.json'), Date.now()).run()
+        .bind(o.id, o.theme, JSON.stringify(record.zone), o.value, o.unit, o.measuredAt, JSON.stringify(o.source), o.bureau.id, o.agent.id, o.task.id, join(dir, o.id + '.json'), Date.now()).run()
     }
     // Le cycle autonome commence par la reprise : sauvegarde de la base, puis réécriture avec l'écrivain unique.
     const c = await (await request('/edict/cycle', {})).json()
     assert.equal(c.ok, true)
-    const backups = readdirSync(backupDir).filter(n => /^city-avant-reprise-it-.*\.sqlite$/.test(n))
+    const backups = readdirSync(backupDir).filter(n => /^city-avant-reprise-contours-.*\.sqlite$/.test(n))
     assert.equal(backups.length, 1, 'une sauvegarde de la base avant la reprise')
     assert.equal(readFileSync(join(backupDir, backups[0])).subarray(0, 15).toString(), 'SQLite format 3', 'sauvegarde SQLite valide')
     for (const o of old) {
@@ -366,8 +380,36 @@ test('ATLAS · les anciennes livraisons italiennes sont régénérées depuis le
       assert.equal(z.geometryPoints, points(region.geometry))
       assert.equal(z.geometry, undefined, 'base légère sans coordonnées')
     }
+    // Les anciennes livraisons du département français reçoivent le MultiPolygon Etalab complet
+    // et leur contourSource en clair, avec le même identifiant et la même mesure.
+    assert.equal(points(dept.geometry), dept.contourSource.points)
+    for (const o of frOld) {
+      const d = JSON.parse(readFileSync(join(dir, o.id + '.json'), 'utf8'))
+      assert.equal(d.id, o.id, 'même identifiant')
+      assert.equal(d.zone.country, 'FR')
+      assert.equal(d.zone.type, 'departement')
+      assert.equal(d.zone.code, '05')
+      assert.equal(d.zone.label, dept.nom)
+      assert.equal(d.zone.regionParent, '93')
+      assert.equal(d.zone.geometry.type, 'MultiPolygon')
+      assert.deepEqual(d.zone.geometry, dept.geometry, 'MultiPolygon Etalab complet, sans simplification')
+      assert.equal(points(d.zone.geometry), dept.contourSource.points)
+      assert.deepEqual(d.zone.contourSource, dept.contourSource, 'contour Etalab dit en clair')
+      assert.equal(d.value, o.value)
+      assert.equal(d.unit, o.unit)
+      assert.equal(d.theme, o.theme)
+      assert.equal(d.measuredAt, frMeasuredAt)
+      assert.equal(d.source.file, o.source.file)
+      assert.equal(d.agent.id, o.agent.id)
+      assert.equal(d.task.id, o.task.id)
+      const row = DB.prepare('SELECT zone FROM ville_livraisons WHERE id=?').bind(o.id).first()
+      const z = JSON.parse(row.zone)
+      assert.equal(z.geometryPoints, dept.contourSource.points)
+      assert.equal(z.contourSource.dataset, dept.contourSource.dataset)
+      assert.equal(z.geometry, undefined, 'base légère sans coordonnées')
+    }
     // Une seconde reprise ne réécrit rien et ne refait pas de sauvegarde.
-    const again = await worker.atlasRegenItalyZones(DB)
+    const again = await worker.atlasRegenZoneContours(DB)
     assert.equal(again.rewritten, 0)
     assert.equal(again.backup, null)
     assert.equal(readdirSync(backupDir).filter(n => /\.sqlite$/.test(n)).length, 1)
@@ -378,6 +420,44 @@ test('ATLAS · les anciennes livraisons italiennes sont régénérées depuis le
     else process.env.IDLE_BACKUP_DIR = previousBackup
     rmSync(dir, { recursive: true, force: true })
     rmSync(backupDir, { recursive: true, force: true })
+  }
+})
+
+test('ATLAS · ordre de priorité découvert depuis les données : contour relevé avec fiche en premier, puis contour relevé seul, puis zones sans contour', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-order-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  try {
+    const DB = openDB()
+    const env = { DB, VILLE_MODEL: async () => ({ text: 'ok', model: 'mock' }) }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+    assert.equal((await request('/edict')).status, 200, 'schéma de la base prêt')
+    const hasContour = z => Boolean(z.zone?.geometry && z.zone?.contourSource)
+    // Base vide : une zone à contour relevé (jamais touchée) passe avant les zones sans contour relevé.
+    const fresh = await worker.atlasPendingZones(DB)
+    assert.ok(fresh.length > 0)
+    assert.ok(hasContour(fresh[0]), 'première zone en attente : contour relevé')
+    const firstNoContour = fresh.findIndex(z => !hasContour(z))
+    assert.ok(firstNoContour > 0 && fresh.slice(firstNoContour).every(z => !hasContour(z)), 'toutes les zones à contour relevé passent avant les zones sans contour')
+    // Les provinces italiennes (contour relevé, jamais touchées) passent avant les pays (sans contour), sans liste en dur.
+    const firstCountry = fresh.findIndex(z => z.zone?.scope === 'country' && !hasContour(z))
+    const provinceIndexes = fresh.map((z, i) => hasContour(z) && z.zone?.type === 'province' ? i : -1).filter(i => i >= 0)
+    assert.equal(provinceIndexes.length, 110, '110 provinces italiennes en attente')
+    assert.ok(firstCountry > Math.max(...provinceIndexes), 'aucun pays ne passe avant une province italienne')
+    // Une zone à contour relevé qui a déjà une fiche passe avant une zone à contour relevé jamais touchée.
+    const target = fresh.find(z => hasContour(z) && z.zone?.type === 'region' && z.zone?.country === 'IT')
+    const measure = target.measures.find(m => m.office === 'source')
+    assert.ok(target && measure, 'région italienne avec une mesure de bureau source')
+    await worker.atlasWriteDelivery(DB, { theme: measure.theme, zone: target.zone, value: measure.value, unit: measure.unit, measuredAt: measure.measuredAt || target.measuredAt, source: target.sources?.[measure.sourceKind] || target.source, bureau: 'source', agentId: 'libu' })
+    const after = await worker.atlasPendingZones(DB)
+    assert.equal(after[0].key, target.key, 'zone à contour relevé avec fiche : première de la file')
+    assert.ok(after[0].missing.length < after[0].measures.length, 'il ne manque qu\'une partie des mesures')
+    assert.equal(after.filter(z => z.zone?.scope === 'country').length, fresh.filter(z => z.zone?.scope === 'country').length, 'les pays restent en attente')
+    assert.ok(after.findIndex(z => z.zone?.scope === 'country') > after.findIndex(z => hasContour(z) && z.zone?.type === 'province' && z.key !== after[0].key), 'les provinces restent avant les pays')
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
