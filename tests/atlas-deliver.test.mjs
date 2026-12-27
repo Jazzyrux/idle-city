@@ -226,10 +226,85 @@ test('ATLAS · une zone française porte son MultiPolygon complet, sa superficie
   }
 })
 
+test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population, sa superficie et son contour dit en clair', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-atlas-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  try {
+    const source = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
+    const points = g => g.coordinates.reduce((n, poly) => n + poly.reduce((m, ring) => m + ring.length, 0), 0)
+    assert.equal(source.country.code, 'IT')
+    assert.ok(source.regions.length >= 20, 'régions italiennes : ' + source.regions.length)
+    assert.ok(source.provinces.length >= 107, 'provinces italiennes : ' + source.provinces.length)
+    for (const z of [...source.regions, ...source.provinces]) {
+      if (z.geometry) {
+        assert.equal(z.geometry.type, 'MultiPolygon')
+        assert.ok(z.contourSource?.points > 2 && z.contourSource.dataset && z.contourSource.url && z.contourSource.nuts?.length, 'contour dit en clair pour ' + z.nom)
+        assert.equal(z.contourSource.points, points(z.geometry), 'tous les points de la source sont gardés pour ' + z.nom)
+        assert.ok(z.population > 0 && z.superficie_km2 > 0 && z.communes > 0, 'population, superficie et communes pour ' + z.nom)
+      } else {
+        assert.ok(z.contourBlockage?.at && z.contourBlockage.raison, 'zone sans contour : blocage daté pour ' + z.nom)
+      }
+    }
+    for (const b of source.blockages) assert.ok(b.at && b.code && b.raison, 'blocage daté')
+    const region = source.regions.find(r => r.geometry)
+    assert.ok(region, 'la source fournit une région italienne avec contour')
+    assert.ok(region.nuts2.length >= 1 && region.contourSource.level === 'NUTS 2')
+    const expectedPoints = points(region.geometry)
+    const DB = openDB()
+    const { model } = makeModel()
+    const env = { DB, VILLE_MODEL: model }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+    const getJson = async path => (await request(path)).json()
+    const r = await (await request('/edict/ordre', { text: `Produire les données de la ville pour ATLAS pour ${region.nom}.` })).json()
+    const t = await waitTask(getJson, r.tache)
+    assert.equal(t.etat, 'terminee')
+    const deliveries = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+    const zoneDeliveries = deliveries.filter(d => d.zone.country === 'IT' && d.zone.type === 'region' && d.zone.code === region.code)
+    assert.ok(zoneDeliveries.length >= 4, 'livraisons de la région italienne : ' + zoneDeliveries.length)
+    for (const d of zoneDeliveries) {
+      assert.equal(d.zone.geometry.type, 'MultiPolygon')
+      assert.deepEqual(d.zone.geometry, region.geometry, 'MultiPolygon complet, sans simplification')
+      assert.equal(points(d.zone.geometry), expectedPoints)
+      assert.equal(d.zone.contourSource.dataset, region.contourSource.dataset)
+      assert.equal(d.zone.contourSource.url, region.contourSource.url)
+      assert.deepEqual(d.zone.contourSource.nuts, region.nuts2, 'contour dit en clair : unités NUTS 2 source')
+    }
+    const area = zoneDeliveries.find(d => d.theme === 'territoire' && d.unit === 'km²')
+    assert.ok(area && area.value === region.superficie_km2 && area.source.file === 'public/data/italy-zones.json')
+    const pop = zoneDeliveries.find(d => d.theme === 'population' && d.unit === 'habitants')
+    assert.ok(pop && pop.value === region.population && pop.source.file === 'public/data/italy-zones.json')
+    const communes = zoneDeliveries.find(d => d.theme === 'territoire' && d.unit === 'communes')
+    assert.ok(communes && communes.value === region.communes)
+    // Une province italienne porte aussi son MultiPolygon NUTS 3 complet.
+    const province = source.provinces.find(p => p.geometry)
+    assert.ok(province)
+    const r2 = await (await request('/edict/ordre', { text: `Produire les données de la ville pour ATLAS pour province ${province.code} ${province.nom}.` })).json()
+    const t2 = await waitTask(getJson, r2.tache)
+    assert.equal(t2.etat, 'terminee')
+    const deliveries2 = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+    const provDeliveries = deliveries2.filter(d => d.zone.country === 'IT' && d.zone.type === 'province' && d.zone.code === province.code)
+    assert.ok(provDeliveries.length >= 3, 'livraisons de la province italienne : ' + provDeliveries.length)
+    for (const d of provDeliveries) {
+      assert.equal(d.zone.geometry.type, 'MultiPolygon')
+      assert.deepEqual(d.zone.geometry, province.geometry)
+      assert.equal(d.zone.contourSource.level, 'NUTS 3')
+      assert.deepEqual(d.zone.contourSource.nuts, [province.nuts3])
+    }
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('ATLAS · refuse une livraison de zone sans géométrie ou tronquée quand la source fournit un contour', async () => {
   const source = JSON.parse(readFileSync('public/data/france-zones.json', 'utf8'))
   const region = source.regions.find(r => r.geometry)
   assert.ok(region)
+  const italy = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
+  const itRegion = italy.regions.find(r => r.geometry)
+  assert.ok(itRegion)
   const DB = openDB()
   const measuredAt = '2026-12-27T00:00:00.000Z'
   const base = {
@@ -242,6 +317,14 @@ test('ATLAS · refuse une livraison de zone sans géométrie ou tronquée quand 
   await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: { ...bare, geometry: truncated } }), /géométrie incomplète/)
   const single = { type: 'Point', coordinates: [2.35, 48.85] }
   await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: { ...bare, geometry: single } }), /géométrie absente/)
+  // Même refus pour une région et une province italiennes dont la source fournit le contour complet.
+  const itBare = { country: italy.country.code, type: 'region', code: itRegion.code, region: itRegion.code, label: itRegion.nom }
+  await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: itBare }), /géométrie absente/)
+  const itTruncated = { ...itRegion.geometry, coordinates: itRegion.geometry.coordinates.map(poly => poly.map(ring => ring.slice(0, 1))) }
+  await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: { ...itBare, geometry: itTruncated } }), /géométrie incomplète/)
+  const itProvince = italy.provinces.find(p => p.geometry)
+  const provBare = { country: italy.country.code, type: 'province', code: itProvince.code, region: itProvince.code, label: itProvince.nom }
+  await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: provBare }), /géométrie absente/)
 })
 
 test('ATLAS · un plan vide rejeté par menxia n’écrit aucune livraison', async () => {
