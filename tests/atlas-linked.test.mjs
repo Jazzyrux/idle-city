@@ -63,6 +63,10 @@ test('Production · une livraison relie agent, bureau, tâche, zone, source et m
     const p = await getJson('/edict/production')
     assert.equal(p.ok, true)
     assert.equal(p.total, dbRows.length)
+    // Découverte depuis les schémas : des thèmes et zones restent à produire, comptés.
+    assert.ok(p.discovery.pendingZones > 0 && p.discovery.pendingMeasures > 0 && p.discovery.pendingThemes > 0)
+    assert.ok(p.discovery.catalogThemes.includes('entreprises') && p.discovery.catalogThemes.includes('mobilite'), 'thèmes trouvés dans les sources : ' + p.discovery.catalogThemes.join(','))
+    assert.ok(p.discovery.themes.some(t => t.theme === 'entreprises') && p.discovery.themes.some(t => t.theme === 'sante'))
     for (const key of ['agent', 'bureau', 'task', 'zone', 'source', 'sourceUrl', 'measure']) {
       assert.equal(p.linked[key], p.total, 'toutes les livraisons liées : ' + key)
     }
@@ -146,6 +150,37 @@ test('Production · une livraison relie agent, bureau, tâche, zone, source et m
     assert.equal(active.bureau.id, 'analyses')
     assert.equal(active.zone.key, 'FR:departement:11')
     assert.equal(active.task.id, tid)
+    // Un ordre sur une province livre les mesures découvertes dans le schéma de la table de santé.
+    const raw = JSON.parse(readFileSync('public/data/it-health.json', 'utf8'))
+    const provRows = raw.filter(r => Array.isArray(r) && [0, 1].includes(r[0]) && r[1] === '01' && typeof r[2] === 'string' && r[2].startsWith('002'))
+    assert.ok(provRows.length > 0)
+    const expected = {
+      'pharmacies': provRows.filter(r => r[0] === 0).length,
+      'parapharmacies': provRows.filter(r => r[0] === 1).length,
+      'communes avec pharmacie': new Set(provRows.filter(r => r[0] === 0).map(r => r[2])).size,
+      'communes avec parapharmacie': new Set(provRows.filter(r => r[0] === 1).map(r => r[2])).size,
+      'communes sans pharmacie': new Set(provRows.map(r => r[2])).size - new Set(provRows.filter(r => r[0] === 0).map(r => r[2])).size,
+      'communes sans parapharmacie': new Set(provRows.map(r => r[2])).size - new Set(provRows.filter(r => r[0] === 1).map(r => r[2])).size,
+    }
+    const ro = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS pour Vercelli.' })).json()
+    assert.ok(ro.tache, 'tâche réelle pour la province')
+    const rt = await waitTask(getJson, ro.tache)
+    assert.equal(rt.etat, 'terminee')
+    const list2 = (await getJson('/edict/livraisons')).livraisons.filter(d => d.zone?.type === 'province' && String(d.zone.code) === '002')
+    const health = list2.filter(d => Object.hasOwn(expected, d.unit))
+    assert.equal(health.length, 6, 'six mesures de santé découvertes pour la province : ' + list2.map(d => d.unit).join(','))
+    assert.equal(list2.length, 9, 'mesures historiques de la province + mesures découvertes')
+    for (const d of health) {
+      assert.equal(d.theme, 'sante')
+      assert.equal(d.zone.label, 'Vercelli')
+      assert.equal(d.zone.contourSource?.points > 2, true, 'contour complet de la province')
+      assert.equal(d.value, expected[d.unit], 'valeur réelle ' + d.unit)
+      assert.ok(d.source?.url && d.task?.id, 'liens source et tâche')
+    }
+    const p3 = await getJson('/edict/production')
+    assert.equal(p3.linked.agent, p3.total)
+    assert.equal(p3.linked.measure, p3.total)
+    assert.ok(p3.discovery.pendingMeasures < p.discovery.pendingMeasures, 'la file de découverte diminue')
   } finally {
     cleanup()
   }

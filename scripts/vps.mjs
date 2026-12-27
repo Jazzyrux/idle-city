@@ -82,15 +82,22 @@ setInterval(async()=>{
  try{await request('/api/ville/wake',{method:'POST',headers:{'x-city':'1'}})}catch{}finally{waking=false}
 },60000)
 // Cycle autonome Édict dans le processus de la ville : les agents travaillent seuls, en continu.
-let cycling=false
+// Après un cycle qui a livré du travail neuf (zone/thème découvert), le suivant part plus tôt
+// (15 s au plus vite) pour que le flux reste lisible sans attendre une minute par livraison ;
+// un cycle sans rien de neuf garde le rythme normal.
+let cycling=false,cycleTimer=null
+const cycleMs=Math.max(15000,Number(process.env.EDICT_CYCLE_MS)||60000)
 async function edictCycle(){
  if(cycling)return
  cycling=true
- try{await request('/api/ville/edict/cycle',{method:'POST',headers:{'x-city':'1','content-type':'application/json'},body:'{}'})}catch{}finally{cycling=false}
+ let nextMs=cycleMs
+ try{
+  const r=await request('/api/ville/edict/cycle',{method:'POST',headers:{'x-city':'1','content-type':'application/json'},body:'{}'})
+  const out=await r.json().catch(()=>null)
+  if(out&&out.nothing===false&&(out.livraisons?.length||0)>0)nextMs=Math.min(cycleMs,15000)
+ }catch{}finally{cycling=false;clearTimeout(cycleTimer);cycleTimer=setTimeout(edictCycle,nextMs)}
 }
-const cycleMs=Math.max(15000,Number(process.env.EDICT_CYCLE_MS)||60000)
-setTimeout(edictCycle,Math.min(8000,cycleMs))
-setInterval(edictCycle,cycleMs)
+cycleTimer=setTimeout(edictCycle,Math.min(8000,cycleMs))
 let running=false
 if(process.env.ATLAS_AUTO==='1')setInterval(async()=>{
  if(running)return

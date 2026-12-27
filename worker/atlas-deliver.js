@@ -450,6 +450,16 @@ function villeAtlasZoneCatalog() {
       const keyless = (cat.keyless || []).filter(k => k.scope === code).length
       const measures = [{ role: 'libu', theme: 'economie', unit: 'registres', office: 'source', value: info.registers }]
       if (keyless > 0) measures.push({ role: 'libu', theme: 'numerique', unit: 'sources sans clé', office: 'source', value: keyless })
+      // Schéma du registre du pays : champs réellement décrits, mode d'accès et clé requise.
+      const regs = (cat.registers || []).filter(r => r.country === code)
+      const champs = new Set(regs.flatMap(r => Array.isArray(r.fields) ? r.fields : []))
+      if (champs.size > 0) measures.push({ role: 'libu', theme: 'entreprises', unit: 'champs de registre', office: 'source', value: champs.size })
+      for (const access of [...new Set(regs.map(r => r.access).filter(Boolean))]) {
+        const n = regs.filter(r => r.access === access).length
+        if (n > 0) measures.push({ role: 'libu', theme: 'entreprises', unit: 'registres ' + access, office: 'source', value: n })
+      }
+      const withKey = regs.filter(r => r.key).length
+      if (withKey > 0) measures.push({ role: 'libu', theme: 'entreprises', unit: 'registres avec clé', office: 'source', value: withKey })
       out.push({ key: `${code}:country`, countryName: info.name, zone, measuredAt: at, source, measures })
     }
   } catch {}
@@ -460,6 +470,8 @@ function villeAtlasZoneCatalog() {
       const code = String(p.code || '')
       if (!code) continue
       const zone = { country: country.code, type: 'province', region: code, code, label: p.nom || code, regionParent: p.codeRegion || null }
+      // Code historique de la province (préfixe des codes commune) quand le relevé le donne.
+      if (p.codeProvince) zone.codeProvince = String(p.codeProvince)
       if (p.geometry) zone.geometry = p.geometry
       if (p.contourSource) zone.contourSource = p.contourSource
       if (p.contourBlockage) zone.contourBlockage = p.contourBlockage
@@ -475,8 +487,104 @@ function villeAtlasZoneCatalog() {
       if (measures.length) out.push({ key: `${country.code}:province:${code}`, countryName: country.name || country.code, zone, measuredAt: italyZonesAt, source: italyZonesSource, measures })
     }
   }
+  // 5. Mesures découvertes dans les schémas des sources déjà branchées.
+  try { villeAtlasDiscoverSchemaMeasures(out) } catch {}
   __villeAtlasCatalog = out
   return out
+}
+
+// Ajoute une mesure à une entrée du catalogue si son identifiant de livraison n'existe pas déjà.
+function villeAtlasAddMeasure(entry, measure) {
+  if (!entry || !measure || !measure.unit) return false
+  const value = Number(measure.value)
+  if (!Number.isFinite(value)) return false
+  const m = { ...measure, value }
+  if (entry.measures.some(x => villeAtlasMeasureId(entry, x) === villeAtlasMeasureId(entry, m))) return false
+  entry.measures.push(m)
+  return true
+}
+
+// Découverte dynamique de nouveaux champs de travail depuis les schémas des sources :
+// - la table de santé (lignes [type, région, commune]) agrégée au niveau administratif plus
+//   fin dont le code est le préfixe du code commune (province, etc.) et par type de service ;
+// - les compteurs numériques du relevé (report.results) : thème = clé de section du relevé,
+//   indicateur = clé du champ, attribués au pays dont les régions portent les noms du relevé.
+// Aucune liste de zones, de pays ni de thèmes n'est écrite ici : tout vient des fichiers.
+function villeAtlasDiscoverSchemaMeasures(out) {
+  let release, raw
+  try { release = JSON.parse(files['/data/it-release.json']); raw = JSON.parse(files['/data/it-health.json']) } catch { return }
+  const releaseAt = release?.report?.at && Number.isFinite(Date.parse(release.report.at)) ? new Date(release.report.at).toISOString() : null
+  if (!releaseAt || !Array.isArray(raw)) return
+  const releve = releaseAt.slice(0, 10)
+  const rows = raw.filter(r => Array.isArray(r) && r.length >= 3 && Number.isInteger(r[0]) && /^\d{2}$/.test(r[1]) && /^\d{6}$/.test(r[2]))
+  const names = new Set((release.rows || []).map(r => villeAtlasNormText(r.name)).filter(Boolean))
+  // Pays du relevé : ceux dont les régions du catalogue portent les libellés du relevé.
+  const hits = new Map()
+  for (const e of out) if (e.zone?.type === 'region' && names.has(villeAtlasNormText(e.zone.label))) hits.set(e.zone.country, (hits.get(e.zone.country) || 0) + 1)
+  const countries = new Set([...hits].filter(([, n]) => n >= Math.max(1, names.size / 2)).map(([c]) => c))
+  if (!countries.size) return
+  // Libellés des valeurs de la colonne `type` de la table de santé (déjà utilisés par la ville).
+  const unitByKind = { 0: 'pharmacies', 1: 'parapharmacies' }
+  const kinds = [...new Set(rows.map(r => r[0]))].sort((a, b) => a - b)
+  const healthSource = role => ({
+    name: 'Idle City', dataset: role === 'bingbu' ? 'Ministero della Salute · ISTAT (recalcul indépendant)' : 'Ministero della Salute · ISTAT',
+    file: 'public/data/it-health.json', licence: 'IODL 2.0', releve,
+  })
+  const sante = (role, unit, value) => ({ role, theme: 'sante', unit, office: role === 'bingbu' ? 'bases' : 'analyses', value, measuredAt: releaseAt, sourceKind: role })
+  // 5a. Zones du relevé au niveau région : communes servies et non servies, par type.
+  const regionRows = new Map()
+  for (const r of rows) { if (!regionRows.has(r[1])) regionRows.set(r[1], []); regionRows.get(r[1]).push(r) }
+  for (const e of out) {
+    if (e.zone?.type !== 'region' || !countries.has(e.zone.country)) continue
+    const code = String(e.zone.code ?? e.zone.region ?? '')
+    const list = regionRows.get(code) || []
+    const towns = new Set(list.map(r => r[2])).size
+    if (!towns) continue
+    e.sources = { ...(e.sources || {}), health: healthSource('bingbu') }
+    for (const k of kinds) {
+      const label = unitByKind[k] || `type ${k}`
+      const sing = label.replace(/s$/, '')
+      const withKind = new Set(list.filter(r => r[0] === k).map(r => r[2])).size
+      const mk = role => role === 'bingbu' ? { ...sante(role, `communes sans ${sing}`, towns - withKind), sourceKind: 'health' } : sante(role, `communes avec ${sing}`, withKind)
+      villeAtlasAddMeasure(e, mk('hubu'))
+      villeAtlasAddMeasure(e, mk('bingbu'))
+    }
+  }
+  // 5b. Zones administratives plus fines : code de la zone = préfixe du code commune.
+  for (const e of out) {
+    if (!countries.has(e.zone?.country) || e.zone?.type === 'region' || e.zone?.scope === 'country') continue
+    const code = String(e.zone.codeProvince || e.zone.code || '')
+    if (!code) continue
+    const list = rows.filter(r => r[2].startsWith(code) && (!e.zone.regionParent || r[1] === String(e.zone.regionParent)))
+    if (!list.length) continue
+    const towns = new Set(list.map(r => r[2])).size
+    e.sources = { ...(e.sources || {}), hubu: healthSource('hubu'), bingbu: healthSource('bingbu') }
+    for (const k of kinds) {
+      const label = unitByKind[k] || `type ${k}`
+      const sing = label.replace(/s$/, '')
+      const count = list.filter(r => r[0] === k).length
+      const withKind = new Set(list.filter(r => r[0] === k).map(r => r[2])).size
+      villeAtlasAddMeasure(e, sante('hubu', label, count))
+      villeAtlasAddMeasure(e, sante('hubu', `communes avec ${sing}`, withKind))
+      villeAtlasAddMeasure(e, sante('bingbu', `communes sans ${sing}`, towns - withKind))
+    }
+  }
+  // 5c. Compteurs numériques du relevé : thème = section, unité = section + champ.
+  const countryCode = [...countries][0]
+  const countryEntry = out.find(e => e.zone?.country === countryCode && e.zone?.scope === 'country')
+  if (!countryEntry) return
+  const relSource = { name: 'Idle City', dataset: 'Relevé ATLAS · it-release.json', file: 'public/data/it-release.json', licence: 'non précisée', releve }
+  countryEntry.sources = { ...(countryEntry.sources || {}), release: relSource }
+  const leaves = (obj, theme, path) => {
+    for (const [k, v] of Object.entries(obj || {})) {
+      if (typeof v === 'number' && Number.isFinite(v)) villeAtlasAddMeasure(countryEntry, { role: 'libu', theme, unit: `${theme} · ${[...path, k].join(' · ')}`, office: 'source', value: v, measuredAt: releaseAt, sourceKind: 'release' })
+      else if (v && typeof v === 'object' && !Array.isArray(v)) leaves(v, theme, [...path, k])
+    }
+  }
+  for (const [theme, section] of Object.entries(release.report?.results || {})) {
+    if (typeof section === 'number' && Number.isFinite(section)) villeAtlasAddMeasure(countryEntry, { role: 'libu', theme, unit: theme, office: 'source', value: section, measuredAt: releaseAt, sourceKind: 'release' })
+    else if (section && typeof section === 'object' && !Array.isArray(section)) leaves(section, theme, [])
+  }
 }
 
 function villeAtlasMeasureId(entry, measure) {
@@ -911,8 +1019,30 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
     .sort((a, b) => b.count - a.count || String(a.key).localeCompare(String(b.key)))
   const tasksOut = [...taskMap.values()].sort((a, b) => b.count - a.count || b.id - a.id)
   const working = await villeAtlasWorking(db, ctx)
+  // Découverte : ce que les sources offrent encore et qui n'est pas livré (zones, thèmes, mesures).
+  const deliveredIds = new Set(rows.map(r => r.id))
+  const pendingList = await villeAtlasPendingZones(db, deliveredIds)
+  const catalogAll = villeAtlasZoneCatalog()
+  const catalogThemes = [...new Set(catalogAll.flatMap(e => e.measures.map(m => m.theme)).filter(Boolean))].sort()
+  const pendingThemeMap = new Map()
+  for (const z of pendingList) for (const m of z.missing) {
+    const t = pendingThemeMap.get(m.theme) || { theme: m.theme, measures: 0, zones: new Set() }
+    t.measures++; t.zones.add(z.key); pendingThemeMap.set(m.theme, t)
+  }
+  const discovery = {
+    pendingZones: pendingList.length,
+    pendingMeasures: pendingList.reduce((n, z) => n + z.missing.length, 0),
+    pendingThemes: pendingThemeMap.size,
+    catalogThemes,
+    themes: [...pendingThemeMap.values()].map(t => ({ theme: t.theme, measures: t.measures, zones: t.zones.size })).sort((a, b) => b.measures - a.measures || a.theme.localeCompare(b.theme)),
+    next: pendingList[0] ? {
+      key: pendingList[0].key, title: villeAtlasZoneTitle(pendingList[0]),
+      type: pendingList[0].zone.type || pendingList[0].zone.scope || 'zone', country: pendingList[0].zone.country,
+      missing: pendingList[0].missing.map(m => m.unit),
+    } : null,
+  }
   return {
-    ok: true, at: Date.now(), pipeline: ctx.pipeline || '',
+    ok: true, at: Date.now(), pipeline: ctx.pipeline || '', discovery,
     total: deliveries.length,
     lastDeliveredAt: deliveries[0]?.writtenAt || null,
     counts: {

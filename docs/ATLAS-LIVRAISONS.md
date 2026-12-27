@@ -88,6 +88,16 @@ Côté ATLAS, le service `pipeline` lit ce dossier comme un dossier de livraison
 (`GEV_DELIVERIES_DIR`) et publie une couche unique sur la carte, vérifiable par
 `GET /api/pipeline/deliveries/layer` (chaque fiche porte agent, source et date).
 
+## Découverte de nouveaux champs de travail
+
+Quand toutes les mesures connues d'une zone sont livrées, le cycle ne s'arrête pas : il relit les schémas des sources déjà branchées et en tire de nouvelles mesures réelles, sans liste de zones, de pays ni de thèmes écrite dans le code. Chaque nouvelle mesure passe par le même écrivain `villeAtlasWriteDelivery` (contour complet exigé, aucun contour simplifié) et garde tous les liens (agent, bureau, tâche, zone et type, source et URL, mesure, date).
+
+- Table de santé `public/data/it-health.json` (lignes `[type, région, commune]`) : pour chaque zone administrative dont le code est le préfixe du code commune (province via `codeProvince`, région), le cycle compte les lignes par type de service et les communes servies ou non. Le thème `sante` et les libellés de type viennent des mesures déjà livrées ; aucune zone n'est nommée.
+- Relevé `public/data/it-release.json` : chaque compteur numérique de `report.results` devient une mesure du pays dont les régions portent les noms du relevé ; le thème est la clé de section du relevé (`entreprises`, `mobilite`, `environnement`, `catalogues`, `integration`…), l'unité est `section · champ`.
+- Catalogue `public/data/starnet-catalog.json` : pour chaque pays, le schéma de son registre donne le nombre de champs décrits, le mode d'accès (`registres <access>`) et la clé requise (`registres avec clé`) dans le thème `entreprises`.
+
+Une seule zone est traitée par tâche, dans l'ordre de priorité des zones (contour déjà commencé, contour jamais touché, puis sans contour). L'écran `Production` affiche la file restante : zones à découvrir, thèmes à découvrir, mesures à découvrir, thèmes disponibles, prochain travail et détail par thème (`GET /api/ville/edict/production`, champ `discovery`). Après un cycle qui a livré du travail neuf, le processus de la ville enchaîne le suivant au plus vite après 15 s ; un cycle sans rien de neuf garde le rythme normal d'une minute.
+
 ## Écran unique de production et liens réels
 
 L'écran `Production` (onglet du panneau Personnages, bouton `Production` sur la carte, API

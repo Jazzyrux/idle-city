@@ -455,9 +455,15 @@ function productionView() {
       ${(a.task || a.zone) ? `<div class="prodInline">${a.task ? `<button type="button" class="chip" data-prod-open="task:${esc(a.task.id)}">Tâche n°${a.task.id} · ${esc(a.task.titre || '')}</button>` : ''}${a.zone ? prodZoneChip(a.zone) : ''}</div>` : ''}
     </article>`).join('')
   const zonesWithout = (p.zones || []).filter(z => !z.hasMeasure).length
+  const dsc = p.discovery || { pendingZones: 0, pendingMeasures: 0, pendingThemes: 0, catalogThemes: [], themes: [], next: null }
+  const discoveryHtml = `<h3>Découverte · ce qui reste à produire</h3>
+    <div class="cards">${card(dsc.pendingZones, 'zones à découvrir')}${card(dsc.pendingThemes, 'thèmes à découvrir')}${card(dsc.pendingMeasures, 'mesures à découvrir')}${card((dsc.catalogThemes || []).length, 'thèmes disponibles')}</div>
+    <p class="muted">${dsc.next ? `Prochain travail : ${esc(dsc.next.title)} · ${esc((dsc.next.missing || []).join(', '))}` : 'Toutes les zones et tous les thèmes découverts dans les sources sont livrés.'}${(dsc.catalogThemes || []).length ? ' Thèmes disponibles : ' + esc(dsc.catalogThemes.join(', ')) + '.' : ''}</p>
+    ${(dsc.themes || []).length ? `<div class="prodChips">${dsc.themes.map(t => `<span class="chip prodCount"><b>${t.measures}</b> ${esc(t.theme)}<small>${t.zones} zone(s)</small></span>`).join('')}</div>` : ''}`
   return `<header class="threadTop"><div><b>Production ATLAS · ce que les agents livrent</b><small>Chiffres lus dans la base ville_livraisons. Chaque livraison relie agent, bureau, tâche, zone, source et mesure, jusqu'au calque ATLAS.</small></div><button type="button" class="mini" data-prod-refresh>Actualiser</button></header>
     <div class="cards">${card(p.total, 'livraisons')}${card(p.counts.agents, 'agents producteurs')}${card(p.counts.bureaux, 'bureaux')}${card(p.counts.zones, 'zones livrées')}${card(p.counts.sources, 'sources')}${card(p.counts.tasks, 'tâches')}</div>
     <p class="muted">Dernière livraison ${esc(when(p.lastDeliveredAt))} · liens réels : agent ${p.linked.agent}/${p.total}, bureau ${p.linked.bureau}/${p.total}, tâche ${p.linked.task}/${p.total}, zone ${p.linked.zone}/${p.total}, source ${p.linked.source}/${p.total}, URL de source ${p.linked.sourceUrl}/${p.total}, mesure ${p.linked.measure}/${p.total}.</p>
+    ${discoveryHtml}
     <h3>En ce moment · ${openTasks.length + active.length}</h3>
     ${openHtml}${activeHtml || `<p class="muted">Aucun agent actif sur les 2 dernières minutes.${w.lastCycleAt ? ' Dernier cycle autonome : ' + esc(when(w.lastCycleAt)) + '.' : ''}</p>`}
     <h3>Vient d'être livré · ${p.recent.length} dernières sur ${numFr(p.total)}</h3>

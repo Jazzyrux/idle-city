@@ -66,7 +66,9 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
       assert.ok(d.bureau?.id && d.agent?.id && d.task?.id === r.tache)
     }
     const hubu = deliveries.filter(d => d.agent.id === 'hubu')
-    assert.deepEqual(hubu.map(d => d.unit).sort(), ['communes', 'parapharmacies', 'pharmacies'])
+    // Mesures historiques + mesures découvertes dans le schéma de la table de santé.
+    assert.deepEqual(hubu.map(d => d.unit).sort(), ['communes', 'communes avec parapharmacie', 'communes avec pharmacie', 'parapharmacies', 'pharmacies'])
+    assert.ok(hubu.filter(d => /^communes avec /.test(d.unit)).every(d => Number.isInteger(d.value) && d.value > 0 && d.theme === 'sante'))
     for (const d of hubu) {
       assert.equal(d.zone.region, '01')
       assert.equal(d.zone.label, 'Piemonte')
