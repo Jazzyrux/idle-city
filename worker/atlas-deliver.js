@@ -959,6 +959,15 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
   const ctx = await villeAtlasProdContext(db, env, requestUrl, headers)
   const rows = await villeAtlasProdRows(db)
   const deliveries = rows.map(r => villeAtlasLinkedDelivery(r, ctx))
+  // Dernière livraison compacte de chaque agent : zone, thème, mesure, valeur, source.
+  const compactDelivery = d => ({
+    id: d.id, theme: d.theme, value: d.value, unit: d.unit, measuredAt: d.measuredAt, writtenAt: d.writtenAt,
+    zone: { key: d.zone.key, label: d.zone.label, title: d.zone.title, type: d.zone.type, code: d.zone.code, country: d.zone.country, hasContour: d.zone.hasContour },
+    source: { key: d.source.key, name: d.source.name, dataset: d.source.dataset, url: d.source.url },
+    agent: d.agent, bureau: d.bureau, task: d.task,
+  })
+  const lastDeliveryByAgent = new Map()
+  for (const d of deliveries) if (!lastDeliveryByAgent.has(d.agent.id)) lastDeliveryByAgent.set(d.agent.id, compactDelivery(d))
   const themes = {}
   const agentCount = new Map(), bureauCount = new Map(), zoneMap = new Map(), sourceMap = new Map(), taskMap = new Map()
   const linked = { total: deliveries.length, agent: 0, bureau: 0, task: 0, zone: 0, source: 0, sourceUrl: 0, measure: 0 }
@@ -1000,10 +1009,10 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
   for (const c of ctx.agents.values()) {
     const a = agentCount.get(c.id)
     const b = ctx.bureaux.get(c.office)
-    agentsOut.push({ id: c.id, name: c.name, role: c.role || '', bureau: b ? { id: b.id, label: b.label } : { id: c.office || '', label: c.office || '' }, count: a?.count || 0, lastAt: a?.lastAt || null, status: c.status || 'ready' })
+    agentsOut.push({ id: c.id, name: c.name, role: c.role || '', bureau: b ? { id: b.id, label: b.label } : { id: c.office || '', label: c.office || '' }, count: a?.count || 0, lastAt: a?.lastAt || null, status: c.status || 'ready', lastDelivery: lastDeliveryByAgent.get(c.id) || null })
     seenAgents.add(c.id)
   }
-  for (const [id, a] of agentCount) if (!seenAgents.has(id)) agentsOut.push({ ...a, status: 'unknown' })
+  for (const [id, a] of agentCount) if (!seenAgents.has(id)) agentsOut.push({ ...a, status: 'unknown', lastDelivery: lastDeliveryByAgent.get(id) || null })
   agentsOut.sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)))
   const bureauxOut = [...ctx.bureaux.values()].map(b => ({
     id: b.id, label: b.label, mission: b.mission || '', building: b.building || '', room: b.room || '',
@@ -1019,6 +1028,30 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
     .sort((a, b) => b.count - a.count || String(a.key).localeCompare(String(b.key)))
   const tasksOut = [...taskMap.values()].sort((a, b) => b.count - a.count || b.id - a.id)
   const working = await villeAtlasWorking(db, ctx)
+  for (const a of working.agents) a.lastDelivery = lastDeliveryByAgent.get(a.agent.id) || null
+  // Dernier cycle autonome : tâche réelle, livraisons écrites, incidents enregistrés.
+  const lastTask = await sql(db, "SELECT id,titre,etat,cree,maj,resultats FROM ville_edict_taches WHERE auteur='autonome' ORDER BY id DESC LIMIT 1").first()
+  let lastCycle = null
+  if (lastTask) {
+    let resultats = []
+    try { resultats = JSON.parse(lastTask.resultats || '[]') } catch {}
+    const failed = Array.isArray(resultats) ? resultats.filter(r => r && r.ok === false).length : 0
+    lastCycle = {
+      id: lastTask.id, titre: lastTask.titre || '', etat: lastTask.etat || '',
+      at: lastTask.maj || lastTask.cree || null, cree: lastTask.cree || null,
+      deliveries: deliveries.filter(d => d.task && Number(d.task.id) === Number(lastTask.id)).length,
+      incidents: Math.max(failed, ['bloquee', 'rejetee'].includes(lastTask.etat) ? 1 : 0),
+    }
+  }
+  // Débit réel : livraisons écrites dans les 5 dernières minutes, rapportées au temps écoulé.
+  const now = Date.now()
+  const windowMs = 5 * 60 * 1000
+  const recentWrites = rows.map(r => Number(r.at)).filter(at => Number.isFinite(at) && now - at <= windowMs)
+  let rate = null
+  if (recentWrites.length) {
+    const elapsedMin = (now - Math.min(...recentWrites)) / 60000
+    if (elapsedMin >= 0.5) rate = { perMinute: Math.round(recentWrites.length / elapsedMin * 10) / 10, deliveries: recentWrites.length, minutes: Math.round(elapsedMin * 10) / 10, windowMinutes: 5, measuredAt: now }
+  }
   // Découverte : ce que les sources offrent encore et qui n'est pas livré (zones, thèmes, mesures).
   const deliveredIds = new Set(rows.map(r => r.id))
   const pendingList = await villeAtlasPendingZones(db, deliveredIds)
@@ -1053,7 +1086,7 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
       sources: sourcesOut.length,
       tasks: tasksOut.length,
     },
-    linked, themes, working,
+    linked, themes, working, lastCycle, rate,
     recent: deliveries.slice(0, 30),
     agents: agentsOut, bureaux: bureauxOut, zones: zonesOut, sources: sourcesOut, tasks: tasksOut,
   }

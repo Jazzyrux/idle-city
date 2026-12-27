@@ -82,6 +82,12 @@ test('Production · une livraison relie agent, bureau, tâche, zone, source et m
     }
     assert.equal(p.recent.length, Math.min(30, p.total))
     assert.ok(p.recent.every(d => d.agent?.id && d.bureau?.id && d.zone?.key && d.source?.url && d.task?.id && typeof d.value === 'number'))
+    // Dernier cycle et débit : des champs réels ou null, jamais de valeur inventée.
+    assert.ok(p.lastCycle === null || (Number.isInteger(p.lastCycle.id) && Number.isInteger(p.lastCycle.deliveries) && Number.isInteger(p.lastCycle.incidents)))
+    assert.ok(p.rate === null || (typeof p.rate.perMinute === 'number' && p.rate.perMinute > 0 && p.rate.deliveries > 0))
+    // Chaque agent reçoit sa dernière livraison réelle (zone, thème, mesure, valeur, source).
+    const lastHubu = p.agents.find(a => a.id === 'hubu')?.lastDelivery
+    assert.ok(lastHubu && lastHubu.id && lastHubu.zone?.key && lastHubu.theme && typeof lastHubu.value === 'number' && lastHubu.unit && lastHubu.source?.name)
     // Une zone du catalogue sans mesure affiche qu'elle n'en a pas encore.
     const emptyZone = p.zones.find(z => z.count === 0)
     assert.ok(emptyZone, 'une zone du catalogue reste sans mesure après un seul ordre')
@@ -150,6 +156,11 @@ test('Production · une livraison relie agent, bureau, tâche, zone, source et m
     assert.equal(active.bureau.id, 'analyses')
     assert.equal(active.zone.key, 'FR:departement:11')
     assert.equal(active.task.id, tid)
+    assert.equal(p2.lastCycle?.id, tid)
+    assert.equal(p2.lastCycle?.etat, 'en_cours')
+    assert.equal(typeof p2.lastCycle?.deliveries, 'number')
+    assert.equal(typeof p2.lastCycle?.incidents, 'number')
+    assert.ok(active.lastDelivery?.id, 'la dernière livraison de l’agent actif est jointe')
     // Un ordre sur une province livre les mesures découvertes dans le schéma de la table de santé.
     const raw = JSON.parse(readFileSync('public/data/it-health.json', 'utf8'))
     const provRows = raw.filter(r => Array.isArray(r) && [0, 1].includes(r[0]) && r[1] === '01' && typeof r[2] === 'string' && r[2].startsWith('002'))
@@ -184,6 +195,24 @@ test('Production · une livraison relie agent, bureau, tâche, zone, source et m
   } finally {
     cleanup()
   }
+})
+
+test('Écran production en direct · branché sur les données réelles Édict, sans ancien schéma', async () => {
+  const DB = openDB()
+  const get = p => worker.fetch(new Request('https://local' + p), { DB })
+  const page = await (await get('/productions')).text()
+  assert.match(page, /\/src\/outputs\.js/)
+  assert.match(page, /\/src\/outputs\.css/)
+  assert.match(page, /viewport-fit=cover/)
+  const js = await (await get('/src/outputs.js')).text()
+  assert.match(js, /\/api\/ville\/edict\/production/)
+  assert.match(js, /\/api\/ville\/edict\/atlas/)
+  assert.match(js, /geometry=1/)
+  assert.match(js, /noContour/)
+  assert.doesNotMatch(js, /\/api\/staff\/outputs|Lignes santé|Modules actifs|Cycle 0|notices/)
+  const city = await (await get('/src/city.js')).text()
+  assert.match(city, /\/api\/ville\/edict\/production/)
+  assert.doesNotMatch(city, /\/api\/staff\/outputs/)
 })
 
 test('ATLAS · le calque et la géométrie servie à la demande confirment ce que la carte reçoit', async () => {

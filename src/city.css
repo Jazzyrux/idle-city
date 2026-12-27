@@ -45,6 +45,7 @@ body.living aside{top:50%}
 #receipt strong{font:650 16px system-ui;font-variant-numeric:tabular-nums}
 #receipt em{color:#8cf4cc;font:600 12px system-ui}
 #receipt.warning em{color:#ffbe83}
+#trend:empty{display:none}
 #breakdown{max-height:30dvh;overflow:auto;font-size:12px;padding:0 8px}
 #breakdown button{width:100%;text-align:left;margin:2px 0;font-size:12px;background:#1d434e}
 .links{display:flex;gap:4px}
