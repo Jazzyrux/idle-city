@@ -336,6 +336,7 @@ function villeEdictReportZoneList() {
     const release = JSON.parse(files['/data/it-release.json'])
     for (const row of release.rows || []) if (row.name) names.add(String(row.name))
   } catch {}
+  try { for (const entry of villeAtlasZoneCatalog()) if (entry.zone?.label) names.add(String(entry.zone.label)) } catch {}
   return [...names].map(label => {
     const norm = villeEdictNorm(label)
     const keys = new Set([norm])
@@ -455,7 +456,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         revue = { approuve: false, motif: 'Plan vide : aucune sous-tâche concrète à exécuter.' }
         await villeEdictTrace(db, tacheId, 'menxia', 'rejet', revue.motif, 0)
       } else {
-        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète ou incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu_hr, gongbu) sont elles aussi fournies par le système avec bureau renseigné : elles sont valides. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
+        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète ou incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu, libu_hr, gongbu) sont elles aussi fournies par le système avec bureau renseigné : elles sont valides. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
         const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
         const data = revOut.ok ? villeEdictJson(revOut.text) : null
         const approuve = data && typeof data === 'object' && !Array.isArray(data) ? (data.approuve === true || data.approuve === 'true' || data.ok === true) : true
@@ -484,7 +485,10 @@ async function villeEdictRun(db, env, tacheId, texte) {
       await villeEdictTrace(db, tacheId, 'shangshu', 'distribution', `Distribution à ${plan.length} sous-tâche(s) : ${distribution.join(', ')}.`, 1)
       resultats = []
       const atlasOrder = villeEdictDeliveryItems(texte).length > 0
-      const atlasRegion = atlasOrder ? await villeAtlasNextRegion(db, { preferCalabria: true }) : null
+      const atlasChoice = atlasOrder ? await villeAtlasResolveOrderZone(db, texte) : null
+      const atlasZone = atlasChoice?.target || null
+      const zoneNote = atlasChoice?.note || ''
+      if (zoneNote) await villeEdictTrace(db, tacheId, 'zhongshu', 'zone', zoneNote, 1).catch(() => {})
       for (const item of plan) {
         await villeEdictSetState(db, tacheId, 'en_cours')
         const role = EDICT_ALIAS(item.role)
@@ -514,7 +518,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         const livraisons = []
         if (atlasOrder && ATLAS_DELIVERY_ROLES.includes(role)) {
           try {
-            const filesOut = await villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre: item.titre, role, texte, region: atlasRegion })
+            const filesOut = await villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre: item.titre, role, texte, zoneKey: atlasZone?.key || null, strictZone: true })
             for (const d of filesOut) {
               const z = d.record.zone || {}
               await villeEdictTrace(db, tacheId, role, 'livraison', `${d.id} · ${d.record.value} ${d.record.unit} · ${z.label || z.region || z.country} → ${d.file}`, 1)
@@ -527,7 +531,8 @@ async function villeEdictRun(db, env, tacheId, texte) {
         }
         const question = `Sous-tâche n°${tacheId} (${item.titre}) confiée par shangshu.\nOrdre initial : ${texte}\nConsigne : ${consigne}\nRéponds en une ou deux phrases factuelles.`
         const out = await villeEdictModel(db, env, tacheId, role, question, facts.join('\n'), 'execution')
-        const ok = out.ok && Boolean(out.text) && (!atlasOrder || !ATLAS_DELIVERY_ROLES.includes(role) || livraisons.length > 0)
+        const atlasWork = atlasZone ? villeAtlasRoleHasMeasures(atlasZone.key, role) : false
+        const ok = out.ok && Boolean(out.text) && (!atlasOrder || !ATLAS_DELIVERY_ROLES.includes(role) || !atlasZone || !atlasWork || livraisons.length > 0)
         await villeEdictTrace(db, tacheId, role, 'execution', `${item.titre} — ${ok ? out.text : (out.error || 'échec')}`.slice(0, 900), ok ? 1 : 0)
         resultats.push({ role, titre: item.titre, action: item.action, ok, texte: ok ? out.text : (out.error || 'échec'), livraisons })
       }
@@ -543,14 +548,15 @@ async function villeEdictRun(db, env, tacheId, texte) {
       if (compText) {
         try { audit = villeEdictReportAudit(compText, await villeEdictReportFacts(db, tacheId, resultats, plan)) } catch { audit = { ok: false, invalid: [{ token: '', reason: 'contrôle indisponible' }] } }
       }
+      const noteLine = zoneNote ? `${zoneNote}\n` : ''
       if (compText && audit.ok) {
-        rapport = `${entete}\n${compText}`
+        rapport = `${entete}\n${noteLine}${compText}`
       } else {
         if (compText) {
           const motifs = audit.invalid.map(x => `${x.token || '?'}${x.reason === 'zone' ? ` (zone ${x.trouve || '?'})` : x.reason === 'absent' ? ' (absent de la trace)' : ' (' + x.reason + ')'}`).join(', ').slice(0, 240)
           await villeEdictTrace(db, tacheId, 'shangshu', 'rapport', `Rapport du modèle rejeté : ${motifs}.`, 0)
         }
-        rapport = `${entete}\n${villeEdictSafeReport(resultats)}`
+        rapport = `${entete}\n${noteLine}${villeEdictSafeReport(resultats)}`
       }
       await villeEdictTrace(db, tacheId, 'shangshu', 'rapport', `${entete} ${resultats.map(r => `${r.role}:${r.ok ? 'ok' : 'échec'}`).join(', ')}`, reussies > 0 ? 1 : 0)
       if (canTalk.has('taizi')) await villeEdictTrace(db, tacheId, 'shangshu', 'restitution', 'Rapport final transmis à taizi.', reussies > 0 ? 1 : 0)

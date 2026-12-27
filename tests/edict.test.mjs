@@ -290,7 +290,7 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
     }
     const journal = await getJson('/executions')
     assert.ok(journal.executions.some(e => e.kind === 'autonome' && e.personnage === 'taizi'))
-    assert.ok(journal.executions.some(e => e.kind === 'autonome' && e.personnage === 'hubu' && /ISTAT/.test(e.output || '')))
+    assert.ok(journal.executions.some(e => e.kind === 'autonome' && e.personnage === 'hubu' && /pharmacies/.test(e.output || '')))
     const taches = await getJson('/edict/taches')
     const auto = taches.taches.find(t => t.auteur === 'autonome' && t.id === c1.tache)
     assert.ok(auto)
@@ -304,16 +304,39 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
     assert.ok(hubu.lastAt && hubu.lastAction)
     const feed = await getJson('/messages?channel=place:conseil')
     assert.ok(feed.messages.some(m => m.kind === 'cycle' && /cycle autonome/i.test(m.body)))
-    // Après les 20 régions, le cycle suivant dit honnêtement qu'il n'y a rien de neuf, avec source et date.
+    // Après les 20 régions italiennes, le cycle découvre seul une zone hors Italie : la France d'abord.
+    for (let i = 0; i < 18; i++) await (await post('/edict/cycle')).json()
+    const cFr = await (await post('/edict/cycle')).json()
+    assert.equal(cFr.ok, true)
+    assert.equal(cFr.nothing, false)
+    assert.equal(cFr.region.country, 'FR', 'zone hors Italie découverte dans la source française')
+    assert.equal(cFr.region.code, '11', 'code officiel de la première région française')
+    assert.ok(cFr.livraisons.some(l => l.theme === 'population' && l.zone.country === 'FR' && l.zone.code === '11'), 'nouveau thème population')
+    assert.ok(cFr.livraisons.some(l => l.theme === 'territoire' && l.zone.country === 'FR' && l.source?.file === 'public/data/france-zones.json'))
+    assert.ok(cFr.livraisons.every(l => l.zone.country !== 'IT' && !/Calabr/i.test(l.zone.label || '')), 'le cycle ne répète pas la Calabre')
+    // Le cycle balaie toutes les zones et tous les thèmes découverts (France, autres pays, nouveaux thèmes).
+    // « Rien de neuf » n'apparaît qu'une fois tout réellement livré, avec sources et dates.
     let nothing = null
-    for (let i = 0; i < 25 && !nothing; i++) {
+    const seen = new Set(cFr.livraisons.map(l => l.id))
+    for (let i = 0; i < 500 && !nothing; i++) {
       const c = await (await post('/edict/cycle')).json()
+      for (const l of c.livraisons || []) {
+        assert.ok(!seen.has(l.id), 'aucune livraison rejouée : ' + l.id)
+        seen.add(l.id)
+      }
       if (c.nothing) nothing = c
     }
-    assert.ok(nothing, 'cycle sans rien de neuf')
+    assert.ok(nothing, 'cycle sans rien de neuf après balayage complet')
     assert.match(nothing.message, /Rien de neuf/i)
-    assert.match(nothing.message, /relevé du 2026-12-16/i)
+    assert.match(nothing.message, /relevé/i)
+    assert.match(nothing.message, /2026-12-16/)
+    assert.match(nothing.message, /2026-12-27/)
+    assert.match(nothing.message, /france-zones\.json/)
+    assert.match(nothing.message, /starnet-catalog\.json/)
+    assert.match(nothing.message, /thèmes/)
     assert.ok(nothing.source?.file?.includes('it-health.json'))
+    assert.ok(seen.size > 20, 'toutes les nouvelles zones et thèmes ont été livrés : ' + seen.size)
+    assert.ok([...seen].some(id => id.includes('-fr-11-')), 'livraison France vérifiée')
     const feed2 = await getJson('/messages?channel=place:conseil')
     assert.ok(feed2.messages.some(m => m.kind === 'cycle' && /Rien de neuf/i.test(m.body)))
   } finally {

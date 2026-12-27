@@ -15,7 +15,11 @@ async function villeEdictOrderReply(db, env, text) {
   }
   // Réponse immédiate : la tâche est enregistrée et rendue avec son identifiant.
   // Le travail réel (plan, revue, ministères, rapport) continue derrière.
-  const answer = `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.`
+  let zoneNote = ''
+  if (villeEdictDeliveryItems(text).length) {
+    try { zoneNote = (await villeAtlasResolveOrderZone(db, text))?.note || '' } catch {}
+  }
+  const answer = `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.${zoneNote ? ' ' + zoneNote : ''}`
   const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind: 'ordre', meta: { edict: { tache: tacheId, etat: 'recue' }, tools: [] } })
   await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
     ch.id, 'ordre', 'edict', JSON.stringify({ question: text.slice(0, 300), tache: tacheId }), answer, 1, started, Date.now() - started).run()

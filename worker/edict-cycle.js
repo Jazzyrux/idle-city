@@ -25,34 +25,26 @@ async function villeEdictDeliveredSet(db) {
   return set
 }
 
-// Ce qui manque vraiment en base et sur disque : thème santé par région, thème territoire par région.
+// Ce qui manque vraiment en base et sur disque : toutes les zones et tous les thèmes
+// découverts dans les sources (régions italiennes, zones administratives françaises,
+// autres pays des registres), pas seulement la santé et le territoire d'un pays.
 async function villeEdictPlanMissing(db) {
-  const release = JSON.parse(files['/data/it-release.json'])
-  const at = new Date(release.report.at).toISOString()
-  const delivered = await villeEdictDeliveredSet(db)
-  const pending = []
-  for (const row of release.rows || []) {
-    const code = row.it_regione, name = row.name
-    const santeIds = [
-      ['analyses', 'pharmacies'], ['analyses', 'parapharmacies'], ['analyses', 'communes'], ['bases', 'communes sans pharmacie'],
-    ].map(([office, unit]) => villeAtlasDeliveryId(office, unit, { country: 'IT', region: code }, at))
-    const sante = santeIds.some(id => !delivered.has(id))
-    const territoire = []
-    for (const { key, unit, theme } of ATLAS_TERRITOIRE_UNITS) {
-      const value = Number(row.observed_layers?.[key])
-      if (!Number.isFinite(value) || value <= 0) continue
-      const id = villeAtlasDeliveryId('source', unit, { country: 'IT', region: code }, at)
-      if (!delivered.has(id)) territoire.push({ key, unit, theme, value, id })
-    }
-    if (sante || territoire.length) pending.push({ code, name, sante, territoire })
-  }
+  const release = (() => { try { return JSON.parse(files['/data/it-release.json']) } catch { return {} } })()
+  const releaseAt = release?.report?.at && Number.isFinite(Date.parse(release.report.at)) ? new Date(release.report.at).toISOString() : null
+  const catalog = villeAtlasZoneCatalog()
+  const pending = await villeAtlasPendingZones(db)
+  const sourceFiles = [...new Set(catalog.flatMap(e => villeAtlasFiles(e)))]
+  const dates = [...new Set(catalog.map(e => String(e.source?.releve || e.measuredAt || '').slice(0, 10)).filter(Boolean))]
+  const countries = [...new Set(catalog.map(e => e.zone.country).filter(Boolean))]
+  const themes = [...new Set(catalog.flatMap(e => e.measures.map(m => m.theme)).filter(Boolean))]
   return {
-    release, releaseAt: at, rows: release.rows || [], pending,
+    release, releaseAt, rows: release.rows || [], catalog, pending,
+    countries, themes, files: sourceFiles, dates, zones: catalog.length,
     source: {
       name: 'Idle City · relevé ATLAS',
-      dataset: 'ISTAT / Ministero della Salute · it-health.json et it-release.json',
-      file: 'public/data/it-health.json ; public/data/it-release.json',
-      releve: at.slice(0, 10),
+      dataset: `${countries.length} pays, ${catalog.length} zones, ${themes.length} thèmes découverts`,
+      file: sourceFiles.join(' ; '),
+      releve: dates.join(', '),
     },
   }
 }
@@ -156,17 +148,17 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const next = plan.pending[0]
     const zStarted = Date.now()
     if (!next && !(await villeEdictCityState(db, 'libu_hr')).needed && !(await villeEdictCityState(db, 'gongbu')).needed) {
-      const msg = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.source.dataset} (${plan.source.file}), relevé du ${plan.source.releve}. Les ${plan.rows.length} régions italiennes sont déjà livrées pour les thèmes santé et territoire.`
+      const msg = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.zones} zones dans ${plan.countries.length} pays (${plan.countries.join(', ')}) et ${plan.themes.length} thèmes (${plan.themes.join(', ')}) balayés — sources ${plan.files.join(' ; ')}, relevés du ${plan.dates.join(', ')}. Toutes les zones et tous les thèmes découverts sont déjà livrés.`
       await villeMarkActivity(db, 'zhongshu', { status: 'working', action: 'Recherche de travail nouveau', detail: 'Vérification des livraisons déjà déposées.', kind: 'cycle' }).catch(() => {})
       await villeEdictCycleExec(db, 'zhongshu', 'planification', { manque: 0, source: plan.source }, msg, true, zStarted)
       await villeMarkActivity(db, 'zhongshu', { status: 'done', action: 'Aucun travail nouveau', detail: msg, kind: 'cycle' }).catch(() => {})
-      const garde = await villeEdictCycleGarde(db, env, '18').catch(() => null)
+      const garde = await villeEdictCycleGarde(db, env, plan.rows[0]?.it_regione || '18').catch(() => null)
       const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) : ${msg}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}`
       await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, nothing: true, source: plan.source, releve: plan.source.releve, garde })
       return { ok: true, nothing: true, message: msg, source: plan.source, date: plan.source.releve, resumed, garde }
     }
 
-    const label = next ? `Région ${next.code} ${next.name}` : 'Mesures de la ville'
+    const label = next ? villeAtlasZoneTitle(next) : 'Mesures de la ville'
     const ordre = `Cycle autonome · ${label} · ${new Date().toISOString().slice(0, 10)}`
     const taskId = await villeEdictCreateTask(db, ordre, 'autonome')
     const tacheTitre = `Cycle autonome · ${label}`
@@ -177,21 +169,26 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const cityAgents = await villeEdictCityState(db, 'libu_hr')
     const cityRobots = await villeEdictCityState(db, 'gongbu')
     const planItems = []
-    if (next?.sante) {
-      planItems.push({ role: 'hubu', action: 'lecture', titre: `Mesures ISTAT ${next.name} (${next.code})`, consigne: `Lire public/data/it-health.json pour la région ${next.code} et livrer pharmacies, parapharmacies, communes à ATLAS.`, nom: '', directive: '', bureau: 'analyses', parent: '', fonction: '' })
-      planItems.push({ role: 'bingbu', action: 'lecture', titre: `Contrôle indépendant ${next.name} (${next.code})`, consigne: `Recalculer indépendamment les communes sans pharmacie de la région ${next.code} et livrer le contrôle à ATLAS.`, nom: '', directive: '', bureau: 'bases', parent: '', fonction: '' })
+    const missing = next?.missing || []
+    const byRole = { hubu: missing.filter(m => m.role === 'hubu'), bingbu: missing.filter(m => m.role === 'bingbu'), libu: missing.filter(m => m.role === 'libu') }
+    const zoneRef = next ? `${next.zone.label} (${next.zone.code || next.zone.region || next.zone.country})` : ''
+    if (byRole.hubu.length) {
+      planItems.push({ role: 'hubu', action: 'lecture', titre: `Mesures ${zoneRef} · ${[...new Set(byRole.hubu.map(m => m.unit))].join(', ')}`, consigne: `Lire ${villeAtlasFiles(next).join(' ; ')} pour ${zoneRef} et livrer ${byRole.hubu.map(m => m.unit).join(', ')} à ATLAS.`, nom: '', directive: '', bureau: 'analyses', parent: '', fonction: '' })
     }
-    if (next?.territoire?.length) {
-      planItems.push({ role: 'libu', action: 'lecture', titre: `Relevé territoire ${next.name} (${next.code})`, consigne: `Mesurer ${next.territoire.map(u => `${u.unit} (${u.value})`).join(', ')} dans public/data/it-release.json et livrer à ATLAS.`, nom: '', directive: '', bureau: 'source', parent: '', fonction: '' })
+    if (byRole.bingbu.length) {
+      planItems.push({ role: 'bingbu', action: 'lecture', titre: `Contrôle indépendant ${zoneRef}`, consigne: `Recalculer indépendamment ${byRole.bingbu.map(m => m.unit).join(', ')} pour ${zoneRef} et livrer le contrôle à ATLAS.`, nom: '', directive: '', bureau: 'bases', parent: '', fonction: '' })
+    }
+    if (byRole.libu.length) {
+      planItems.push({ role: 'libu', action: 'lecture', titre: `Relevé ${zoneRef} · ${[...new Set(byRole.libu.map(m => m.theme))].join(', ')}`, consigne: `Mesurer ${byRole.libu.map(m => `${m.unit} (${m.value ?? 'calculée'})`).join(', ')} dans ${villeAtlasFiles(next).join(' ; ')} et livrer à ATLAS.`, nom: '', directive: '', bureau: 'source', parent: '', fonction: '' })
     }
     if (cityAgents.needed) planItems.push({ role: 'libu_hr', action: 'lecture', titre: 'Effectifs réels de la ville', consigne: 'Compter les personnages réels de ville_personnages et livrer le chiffre daté à ATLAS.', nom: '', directive: '', bureau: 'mairie', parent: '', fonction: '' })
     if (cityRobots.needed) planItems.push({ role: 'gongbu', action: 'lecture', titre: 'Robots réels actifs', consigne: 'Compter les robots actifs de ville_edict_robots et livrer le chiffre daté à ATLAS.', nom: '', directive: '', bureau: 'bases', parent: '', fonction: '' })
     // Le travail manquant est réel : un plan ne peut pas être vide ici.
     const planLine = `${planItems.length} sous-tâche(s) : ${planItems.map(p => `${p.role} · ${p.titre}`).join(' ; ')}`
     await sql(db, 'UPDATE ville_edict_taches SET plan=? WHERE id=?', JSON.stringify(planItems), taskId).run()
-    await villeEdictTrace(db, taskId, 'zhongshu', 'planification', next ? `Ce qui manque pour ${label} : ${next.sante ? 'santé ISTAT, ' : ''}${next.territoire?.length ? 'territoire, ' : ''}${cityAgents.needed ? 'effectifs, ' : ''}${cityRobots.needed ? 'robots, ' : ''}source ${plan.source.file} relevé ${plan.source.releve}.` : `Mesures de la ville à rafraîchir.`, 1)
+    await villeEdictTrace(db, taskId, 'zhongshu', 'planification', next ? `Ce qui manque pour ${label} : ${[...new Set(next.missing.map(m => m.theme))].join(', ')} · ${next.missing.map(m => m.unit).join(', ')} · source ${villeAtlasFiles(next).join(' ; ')} relevé ${next.source?.releve || plan.dates.join(', ')}.` : `Mesures de la ville à rafraîchir.`, 1)
     await villeEdictTrace(db, taskId, 'zhongshu', 'plan', planLine, 1)
-    await villeEdictCycleExec(db, 'zhongshu', 'planification', { tache: taskId, region: next?.code || null, source: plan.source }, planLine, true, zStarted)
+    await villeEdictCycleExec(db, 'zhongshu', 'planification', { tache: taskId, zone: next?.key || null, source: plan.source }, planLine, true, zStarted)
     await villeMarkActivity(db, 'zhongshu', { status: 'done', action: `Plan · tâche n°${taskId}`, detail: planLine, kind: 'cycle', extra: { tache: taskId } }).catch(() => {})
 
     // 3. Menxia contrôle le plan.
@@ -239,11 +236,11 @@ async function villeEdictAutonomousCycle(db, env = {}) {
           }
           continue
         }
-        const out = await villeAtlasRoleDeliveries(db, env, { tacheId: taskId, tacheTitre, role, region: next.code, onlyMissing: role === 'libu' })
+        const out = await villeAtlasRoleDeliveries(db, env, { tacheId: taskId, tacheTitre, role, zoneKey: next?.key || null, onlyMissing: true })
         if (!out.length) {
           const reason = `Rien de neuf pour ${role} sur ${label} : déjà livré.`
           await villeEdictTrace(db, taskId, role, 'execution', `${item.titre} — ${reason}`, 1)
-          await villeEdictCycleExec(db, role, 'lecture', { tache: taskId, region: next.code }, reason, true, rStarted)
+          await villeEdictCycleExec(db, role, 'lecture', { tache: taskId, zone: next?.key || null }, reason, true, rStarted)
           resultats.push({ role, titre: item.titre, action: item.action, ok: true, texte: reason, livraisons: [] })
           await villeMarkActivity(db, role, { status: 'done', action: `Rien de neuf · ${label}`, detail: reason, kind: 'cycle', extra: { tache: taskId } })
           continue
@@ -255,14 +252,14 @@ async function villeEdictAutonomousCycle(db, env = {}) {
           livraisons.push({ id: d.id, theme: d.record.theme, zone: d.record.zone, value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, agent: d.record.agent, task: d.record.task, fichier: d.file })
         }
         const summary = out.map(d => `${d.record.value} ${d.record.unit}`).join(' ; ')
-        await villeEdictCycleExec(db, role, role === 'hubu' ? 'istat' : role === 'bingbu' ? 'it-health' : 'it-release', { tache: taskId, region: next.code }, `${item.titre} : ${summary}.`, true, rStarted)
+        await villeEdictCycleExec(db, role, 'source', { tache: taskId, zone: next?.key || null }, `${item.titre} : ${summary}.`, true, rStarted)
         await villeEdictTrace(db, taskId, role, 'execution', `${item.titre} — ${summary}.`, 1)
         resultats.push({ role, titre: item.titre, action: item.action, ok: true, texte: summary, livraisons: out.map(d => d.id) })
         await villeMarkActivity(db, role, { status: 'done', action: `Livraison · tâche n°${taskId}`, detail: summary, kind: 'cycle', extra: { tache: taskId } })
       } catch (error) {
         const message = String(error?.message || error).slice(0, 240)
         await villeEdictTrace(db, taskId, role, 'execution', `${item.titre} — échec : ${message}`, 0).catch(() => {})
-        await villeEdictCycleExec(db, role, 'lecture', { tache: taskId, region: next?.code || null }, message, false, rStarted).catch(() => {})
+        await villeEdictCycleExec(db, role, 'lecture', { tache: taskId, zone: next?.key || null }, message, false, rStarted).catch(() => {})
         resultats.push({ role, titre: item.titre, action: item.action, ok: false, texte: message })
         await villeMarkActivity(db, role, { status: 'blocked', action: `Échec · ${item.titre}`, detail: message, ok: false, kind: 'cycle' }).catch(() => {})
       }
@@ -321,11 +318,12 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     await villeEdictTrace(db, taskId, 'shangshu', 'restitution', 'Rapport autonome transmis à taizi.', reussies > 0 ? 1 : 0).catch(() => {})
     await villeEdictCycleExec(db, 'shangshu', 'rapport', { tache: taskId, livraisons: livraisons.length, creation: creation?.type || null }, rapport, reussies > 0, Date.now()).catch(() => {})
     await villeMarkActivity(db, 'shangshu', { status: 'done', action: `Rapport · tâche n°${taskId}`, detail: rapport, kind: 'cycle', extra: { tache: taskId } }).catch(() => {})
-    const garde = await villeEdictCycleGarde(db, env, next?.code || '18').catch(() => null)
+    const gardeRegion = next?.zone?.country === 'IT' && next?.zone?.region ? next.zone.region : (plan.rows[0]?.it_regione || '18')
+    const garde = await villeEdictCycleGarde(db, env, gardeRegion).catch(() => null)
     const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}`
-    await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.code || null, livraisons: livraisons.map(l => l.id), creation, garde })
+    await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.zone?.region || null, pays: next?.zone?.country || null, livraisons: livraisons.map(l => l.id), creation, garde })
     await syncWorkspaceState(db, { force: true }).catch(() => {})
-    return { ok: true, tache: taskId, nothing: false, region: next ? { code: next.code, name: next.name } : null, livraisons, creations: creation ? [creation] : [], resumed, garde, rapport }
+    return { ok: true, tache: taskId, nothing: false, region: next ? { code: next.zone.region || next.zone.code || next.zone.country, name: next.zone.label, country: next.zone.country } : null, livraisons, creations: creation ? [creation] : [], resumed, garde, rapport }
   } catch (error) {
     return { ok: false, error: String(error?.message || error).slice(0, 300) }
   } finally {

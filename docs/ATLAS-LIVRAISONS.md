@@ -53,9 +53,23 @@ Champs obligatoires :
 | --- | --- | --- |
 | `hubu` | analyses | ISTAT : pharmacies, parapharmacies, communes par région (relevé du 16 décembre 2026) |
 | `bingbu` | bases | recalcul indépendant : communes sans pharmacie par région |
-| `libu` | source | thème `territoire` par région : adresses, stations-service, parcelles, arrêts, équipements (relevé `it-release.json`) |
+| `libu` | source | thème `territoire` par région (adresses, stations-service, parcelles, arrêts, équipements), thème `donnees` (jeux de données du relevé), zones françaises (`population`, `territoire` : habitants, km², communes, départements) et pays des registres (`economie`, `numerique`) |
 | `libu_hr` | mairie | effectifs réels de la ville (`ville_personnages`) |
 | `gongbu` | bases | robots réels actifs (`ville_edict_robots`) |
+
+### Découverte des zones et des thèmes
+
+Aucune liste de pays ni de régions n'est écrite en dur. Le catalogue de zones lit les fichiers de source :
+
+- `public/data/it-release.json` : régions italiennes (`it_regione`, `name`), couches `observed_layers` et `catalogue_entries` ;
+- `public/data/france-zones.json` : zones administratives françaises officielles (régions et départements avec leur code officiel, population, superficie et nombre de communes), relevées par `scripts/build-france-zones.mjs` depuis `geo.api.gouv.fr` ;
+- `public/data/starnet-catalog.json` : pays présents dans les registres et sources sans clé.
+
+Après les 20 régions italiennes, le cycle autonome découvre seul les zones françaises puis les autres pays et les nouveaux thèmes (`donnees`, `population`, `economie`, `numerique`). Les zones jamais mesurées passent avant les zones dont seul un nouveau thème manque.
+
+Un ordre ATLAS peut nommer une zone (libellé, code officiel avec son type, ou pays). Si la zone nommée est encore incomplète, elle est mesurée. Si elle est déjà livrée, la réponse et le rapport le disent clairement, et la ville mesure la zone suivante non livrée (ou demande laquelle en cas d'ambiguïté) : plus aucun repli silencieux sur la Calabre. Si plusieurs zones portent le même code (par exemple `région 01` pour Piemonte et Guadeloupe), la ville demande de préciser.
+
+« Rien de neuf trouvé » n'est annoncé que lorsque toutes les zones et tous les thèmes découverts sont réellement livrés ; le message donne alors le nombre de zones et de pays, la liste des thèmes, les fichiers de source et les dates de relevé balayés.
 
 ## Chaîne réelle
 

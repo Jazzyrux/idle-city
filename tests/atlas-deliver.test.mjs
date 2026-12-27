@@ -51,10 +51,10 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
     const edict = await (await request('/edict')).json()
     assert.equal(t.etat, 'terminee')
     assert.equal(t.revue, 'approuve')
-    for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu_hr', 'gongbu']) {
+    for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu', 'libu_hr', 'gongbu']) {
       assert.ok(t.trace.some(x => x.role === role), 'trace de ' + role)
     }
-    assert.match(t.rapport, /Bilan shangshu : 4\/4 sous-tâche\(s\) réussie\(s\)/)
+    assert.match(t.rapport, /Bilan shangshu : 5\/5 sous-tâche\(s\) réussie\(s\)/)
     const files = readdirSync(dir).filter(n => n.endsWith('.json')).sort()
     assert.ok(files.length >= 6, 'livraisons écrites : ' + files.length)
     const deliveries = files.map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
@@ -68,12 +68,12 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
     const hubu = deliveries.filter(d => d.agent.id === 'hubu')
     assert.deepEqual(hubu.map(d => d.unit).sort(), ['communes', 'parapharmacies', 'pharmacies'])
     for (const d of hubu) {
-      assert.equal(d.zone.region, '18')
-      assert.equal(d.zone.label, 'Calabria')
+      assert.equal(d.zone.region, '01')
+      assert.equal(d.zone.label, 'Piemonte')
       assert.equal(d.measuredAt, '2026-12-16T15:06:34.863Z')
     }
-    assert.equal(deliveries.find(d => d.unit === 'pharmacies').value, 772)
-    assert.equal(deliveries.find(d => d.unit === 'parapharmacies').value, 575)
+    assert.equal(deliveries.find(d => d.unit === 'pharmacies').value, 1680)
+    assert.equal(deliveries.find(d => d.unit === 'parapharmacies').value, 379)
     assert.ok(deliveries.some(d => d.unit === 'communes sans pharmacie' && d.agent.id === 'bingbu' && d.value > 0))
     assert.ok(deliveries.some(d => d.unit === 'agents' && d.agent.id === 'libu_hr' && d.value > 0))
     assert.ok(deliveries.some(d => d.unit === 'robots' && d.agent.id === 'gongbu' && d.value >= 0))
@@ -83,16 +83,16 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
     assert.equal(read.ok, true)
     assert.equal(read.livraisons.length, files.length)
     assert.ok(read.livraisons.every(d => d.fichier.startsWith('data/atlas/idle-it/')))
-    // Un second ordre ATLAS ne rejoue pas la Calabre : il mesure la région réelle suivante.
+    // Un second ordre ATLAS ne rejoue pas la première zone : il mesure la région réelle suivante.
     const r2 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS.' })).json()
     const t2 = await waitTask(async path => (await request(path)).json(), r2.tache)
     assert.equal(t2.etat, 'terminee')
     const files2 = readdirSync(dir).filter(n => n.endsWith('.json'))
     assert.ok(files2.length > files.length, 'nouvelles livraisons sur une nouvelle zone')
     const deliveries2 = files2.map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
-    assert.ok(deliveries2.some(d => d.agent.id === 'hubu' && d.zone.region === '01' && d.zone.label === 'Piemonte' && d.value !== 772))
+    assert.ok(deliveries2.some(d => d.agent.id === 'hubu' && d.zone.region === '02' && /Aosta/.test(d.zone.label) && d.value !== 1680))
     // Les directives Édict des rôles concernés portent le cas d'usage ATLAS.
-    for (const id of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu_hr', 'gongbu']) {
+    for (const id of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu', 'libu_hr', 'gongbu']) {
       assert.match(edict.roles.find(x => x.id === id).directive, /ATLAS/)
     }
   } finally {
@@ -119,21 +119,63 @@ test('ATLAS · un rapport qui cite un chiffre absent de la trace est rejeté et 
     const env = { DB, VILLE_MODEL: model }
     const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
     const getJson = async path => (await request(path)).json()
-    // Premier ordre : Calabre (772/575/390). Le rapport du modèle est alors dans la trace.
+    // Premier ordre : Piemonte (1680/379/809). Le rapport du modèle invente des chiffres et est rejeté.
     const r1 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS.' })).json()
     const t1 = await waitTask(getJson, r1.tache)
     assert.equal(t1.etat, 'terminee')
-    assert.match(t1.rapport, /772 pharmacies/)
-    // Second ordre : Piemonte (1680/379/809). Le modèle recopie encore les chiffres de Calabre.
+    assert.ok(!/\b772\b|\b575\b|\b390\b/.test(t1.rapport), 'chiffres inventés écartés : ' + t1.rapport)
+    assert.match(t1.rapport, /1680 pharmacies/)
+    assert.match(t1.rapport, /379 parapharmacies/)
+    assert.match(t1.rapport, /809 communes/)
+    assert.match(t1.rapport, /Piemonte/)
+    assert.ok(t1.trace.some(x => x.role === 'shangshu' && x.action === 'rapport' && x.ok === 0 && /rejeté/.test(x.detail)), 'le rapport fautif est rejeté et tracé')
+    // Second ordre : Valle d'Aosta. Le modèle recopie encore les chiffres de Calabre.
     const r2 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS.' })).json()
     const t2 = await waitTask(getJson, r2.tache)
     assert.equal(t2.etat, 'terminee')
-    assert.ok(!/\b772\b|\b575\b|\b390\b/.test(t2.rapport), 'aucun chiffre d’un tour précédent : ' + t2.rapport)
-    assert.match(t2.rapport, /1680 pharmacies/)
-    assert.match(t2.rapport, /379 parapharmacies/)
-    assert.match(t2.rapport, /809 communes/)
-    assert.match(t2.rapport, /Piemonte/)
+    assert.ok(!/\b772\b|\b575\b|\b390\b/.test(t2.rapport), 'aucun chiffre inventé : ' + t2.rapport)
+    assert.match(t2.rapport, /Aosta/)
+    assert.ok(!/Piemonte/.test(t2.rapport), 'aucun chiffre d’un tour précédent : ' + t2.rapport)
     assert.ok(t2.trace.some(x => x.role === 'shangshu' && x.action === 'rapport' && x.ok === 0 && /rejeté/.test(x.detail)), 'le rapport fautif est rejeté et tracé')
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ATLAS · un ordre qui nomme une zone déjà livrée le dit et mesure la zone suivante', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-atlas-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  try {
+    const DB = openDB()
+    const { model } = makeModel()
+    const env = { DB, VILLE_MODEL: model }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+    const getJson = async path => (await request(path)).json()
+    // Ordre nommant une zone réelle encore non livrée : la ville la mesure.
+    const r1 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS pour Piemonte.' })).json()
+    const t1 = await waitTask(getJson, r1.tache)
+    assert.equal(t1.etat, 'terminee')
+    assert.ok(t1.trace.some(x => x.action === 'livraison' && /Piemonte/.test(x.detail || '')))
+    // Même ordre : la zone est déjà livrée, la ville le dit et mesure la zone suivante (02).
+    const r2 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS pour Piemonte.' })).json()
+    assert.ok(r2.messages.some(m => /Zone demandée déjà livrée/.test(m.body || '') && /Piemonte/.test(m.body || '')), 'la réponse dit que la zone est déjà livrée')
+    const t2 = await waitTask(getJson, r2.tache)
+    assert.equal(t2.etat, 'terminee')
+    assert.match(t2.rapport, /Zone demandée déjà livrée/)
+    assert.match(t2.rapport, /Piemonte/)
+    assert.ok(t2.trace.some(x => x.action === 'livraison' && /\(02\)/.test(x.detail || '') || /zone suivante/.test(x.detail || '')))
+    const files = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+    assert.ok(files.some(d => d.zone.region === '02' && /Aosta/.test(d.zone.label)), 'la zone suivante est réellement mesurée')
+    assert.ok(!files.some(d => d.zone.region === '18'), 'aucun repli silencieux sur la Calabre')
+    // Un ordre nommant explicitement une autre zone non livrée : la ville la mesure.
+    const r3 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS pour Veneto.' })).json()
+    const t3 = await waitTask(getJson, r3.tache)
+    assert.equal(t3.etat, 'terminee')
+    const files3 = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+    assert.ok(files3.some(d => d.zone.region === '05' && d.zone.label === 'Veneto'), 'zone nommée mesurée')
   } finally {
     if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
     else process.env.IDLE_ATLAS_DIR = previous

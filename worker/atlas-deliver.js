@@ -1,7 +1,7 @@
 // Idle City · livraisons ATLAS — un seul format, dans data/atlas/idle-it (volume : /data/atlas/idle-it).
 // Seuls des chiffres réellement mesurés par les bureaux partent ; aucun repli inventé.
 const ATLAS_DELIVERY_SCHEMA = 'atlas-delivery/1'
-const ATLAS_DELIVERY_ROLES = ['hubu', 'bingbu', 'libu_hr', 'gongbu']
+const ATLAS_DELIVERY_ROLES = ['hubu', 'bingbu', 'libu', 'libu_hr', 'gongbu']
 
 async function villeAtlasDir() {
   const path = await import('node:path')
@@ -87,70 +87,231 @@ async function villeAtlasPruneLegacyUnits(db) {
   return rows.length + files
 }
 
-// Région suivante non encore livrée pour le thème santé. La Calabre d'abord pour
-// les ordres ATLAS historiques, puis les autres régions réelles du relevé ISTAT.
-async function villeAtlasNextRegion(db, { preferCalabria = false } = {}) {
-  const release = JSON.parse(files['/data/it-release.json'])
-  const at = new Date(release.report.at).toISOString()
-  const ids = new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
-  const codes = release.rows.map(r => r.it_regione)
-  const done = code => ['pharmacies', 'parapharmacies', 'communes'].every(unit => ids.has(villeAtlasDeliveryId('analyses', unit, { country: 'IT', region: code }, at)))
-  if (preferCalabria && codes.includes('18') && !done('18')) return '18'
-  return codes.find(code => !done(code)) || (preferCalabria && codes.includes('18') ? '18' : codes[0] || '18')
+// Catalogue des zones et thèmes réellement présents dans les sources datées.
+// Aucune liste de pays ni de régions n'est écrite ici : tout vient des fichiers et de leurs champs.
+// - it-release.json : régions italiennes (it_regione, name, observed_layers, catalogue_entries) ;
+// - france-zones.json : zones administratives françaises officielles (régions, départements, codes) ;
+// - starnet-catalog.json : pays des registres et sources sans clé.
+function villeAtlasZoneTitle(entry) {
+  const z = entry?.zone || {}
+  if (z.type === 'region') return `Région ${z.region || z.code} ${z.label}`
+  if (z.type === 'departement') return `Département ${z.code} ${z.label}`
+  return z.label || z.code || z.country || 'Zone'
 }
 
-async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', role, texte = '', region = null, onlyMissing = false }) {
+function villeAtlasZoneCatalog() {
   const out = []
-  const release = () => JSON.parse(files['/data/it-release.json'])
-  const releaseAt = () => {
-    const at = release()?.report?.at
-    if (!at || !Number.isFinite(Date.parse(at))) throw Error('date de relevé ISTAT absente')
-    return new Date(at).toISOString()
+  // 1. Régions italiennes : santé, territoire et jeux de données du relevé.
+  try {
+    const release = JSON.parse(files['/data/it-release.json'])
+    const at = new Date(release.report.at).toISOString()
+    const releve = at.slice(0, 10)
+    const baseSource = { name: 'Idle City', dataset: 'Relevé ATLAS · it-release.json', file: 'public/data/it-release.json', licence: 'non précisée', releve }
+    const hubuSource = { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve }
+    const bingbuSource = { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT (recalcul indépendant)', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve }
+    for (const row of release.rows || []) {
+      const code = String(row.it_regione || '')
+      const label = row.name || code
+      if (!code) continue
+      const zone = { country: 'IT', type: 'region', region: code, code, label }
+      const measures = [
+        { role: 'hubu', theme: 'sante', unit: 'pharmacies', office: 'analyses', measure: 'it-health', field: 'pharmacies', sourceKind: 'hubu' },
+        { role: 'hubu', theme: 'sante', unit: 'parapharmacies', office: 'analyses', measure: 'it-health', field: 'parapharmacies', sourceKind: 'hubu' },
+        { role: 'hubu', theme: 'sante', unit: 'communes', office: 'analyses', measure: 'it-health', field: 'communes', sourceKind: 'hubu' },
+        { role: 'bingbu', theme: 'sante', unit: 'communes sans pharmacie', office: 'bases', measure: 'it-coverage', sourceKind: 'bingbu' },
+      ]
+      for (const { key, unit, theme } of ATLAS_TERRITOIRE_UNITS) {
+        const value = Number(row.observed_layers?.[key])
+        if (Number.isFinite(value) && value > 0) measures.push({ role: 'libu', theme, unit, office: 'source', value })
+      }
+      const datasets = Number(row.catalogue_entries)
+      if (Number.isFinite(datasets) && datasets > 0) measures.push({ role: 'libu', theme: 'donnees', unit: 'jeux de données', office: 'source', value: datasets })
+      out.push({ key: `IT:region:${code}`, countryName: 'Italia', zone, measuredAt: at, source: baseSource, sources: { hubu: hubuSource, bingbu: bingbuSource }, measures })
+    }
+  } catch {}
+  // 2. Zones administratives françaises : lues dans le relevé de la source publique geo.api.gouv.fr.
+  const adminCountries = new Set()
+  try {
+    const fr = JSON.parse(files['/data/france-zones.json'])
+    const source = {
+      name: 'Idle City',
+      dataset: `${fr.source?.name || 'source'} · ${fr.source?.dataset || 'zones administratives'}`,
+      url: fr.source?.url, licence: fr.source?.licence, file: 'public/data/france-zones.json',
+      releve: String(fr.source?.fetchedAt || '').slice(0, 10),
+    }
+    const at = new Date(fr.source?.fetchedAt).toISOString()
+    const country = fr.country || { code: 'FR', name: 'France' }
+    adminCountries.add(country.code)
+    for (const r of fr.regions || []) {
+      const code = String(r.code || '')
+      if (!code) continue
+      const zone = { country: country.code, type: 'region', region: code, code, label: r.nom || code }
+      const measures = []
+      for (const [theme, unit, value] of [
+        ['population', 'habitants', r.population], ['territoire', 'km²', r.superficie_km2],
+        ['territoire', 'communes', r.communes], ['territoire', 'départements', r.departements],
+      ]) {
+        const n = Number(value)
+        if (Number.isFinite(n) && n > 0) measures.push({ role: theme === 'population' ? 'hubu' : 'libu', theme, unit, office: theme === 'population' ? 'analyses' : 'source', value: n })
+      }
+      if (measures.length) out.push({ key: `${country.code}:region:${code}`, countryName: country.name || country.code, zone, measuredAt: at, source, measures })
+    }
+    for (const d of fr.departements || []) {
+      const code = String(d.code || '')
+      if (!code) continue
+      const zone = { country: country.code, type: 'departement', region: code, code, label: d.nom || code, regionParent: d.codeRegion || null }
+      const measures = []
+      for (const [theme, unit, value] of [
+        ['population', 'habitants', d.population], ['territoire', 'km²', d.superficie_km2], ['territoire', 'communes', d.communes],
+      ]) {
+        const n = Number(value)
+        if (Number.isFinite(n) && n > 0) measures.push({ role: theme === 'population' ? 'hubu' : 'libu', theme, unit, office: theme === 'population' ? 'analyses' : 'source', value: n })
+      }
+      if (measures.length) out.push({ key: `${country.code}:departement:${code}`, countryName: country.name || country.code, zone, measuredAt: at, source, measures })
+    }
+  } catch {}
+  // 3. Autres pays déjà présents dans les données de la ville (registres et sources sans clé).
+  try {
+    const cat = JSON.parse(files['/data/starnet-catalog.json'])
+    const releve = String(cat.AUDIT_DATE || '').slice(0, 10)
+    const at = new Date(releve || Date.now()).toISOString()
+    const source = { name: 'Idle City', dataset: 'Catalogue StarNet · registres et sources sans clé', file: 'public/data/starnet-catalog.json', licence: 'interne', releve }
+    const byCountry = new Map()
+    for (const r of cat.registers || []) {
+      if (!r?.country) continue
+      if (!byCountry.has(r.country)) byCountry.set(r.country, { name: r.name || r.country, lat: r.lat, lon: r.lon, registers: 0 })
+      byCountry.get(r.country).registers++
+    }
+    for (const [code, info] of byCountry) {
+      if (adminCountries.has(code)) continue
+      const zone = { country: code, scope: 'country', code, label: info.name, ...(Number.isFinite(info.lat) ? { lat: info.lat } : {}), ...(Number.isFinite(info.lon) ? { lon: info.lon } : {}) }
+      const keyless = (cat.keyless || []).filter(k => k.scope === code).length
+      const measures = [{ role: 'libu', theme: 'economie', unit: 'registres', office: 'source', value: info.registers }]
+      if (keyless > 0) measures.push({ role: 'libu', theme: 'numerique', unit: 'sources sans clé', office: 'source', value: keyless })
+      out.push({ key: `${code}:country`, countryName: info.name, zone, measuredAt: at, source, measures })
+    }
+  } catch {}
+  return out
+}
+
+function villeAtlasMeasureId(entry, measure) {
+  return villeAtlasDeliveryId(measure.office, measure.unit, entry.zone, entry.measuredAt)
+}
+
+function villeAtlasFiles(entry) {
+  const set = new Set()
+  if (entry.source?.file) set.add(entry.source.file)
+  for (const src of Object.values(entry.sources || {})) if (src?.file) set.add(src.file)
+  return [...set]
+}
+
+// Zones et thèmes découverts dont au moins une mesure manque encore en base ou sur disque.
+// Les zones jamais touchées passent avant les zones dont seul un nouveau thème manque.
+async function villeAtlasPendingZones(db, delivered = null) {
+  const set = delivered || new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
+  const catalog = villeAtlasZoneCatalog()
+  const pending = []
+  catalog.forEach((entry, index) => {
+    const missing = entry.measures.filter(m => !set.has(villeAtlasMeasureId(entry, m)))
+    if (missing.length) pending.push({ ...entry, missing, _index: index })
+  })
+  const untouched = z => z.missing.length === z.measures.length ? 0 : 1
+  return pending.sort((a, b) => untouched(a) - untouched(b) || a._index - b._index).map(({ _index, ...z }) => z)
+}
+
+function villeAtlasNormText(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
+// Retrouve une zone nommée par son libellé, son code officiel (avec le type de zone) ou le pays.
+function villeAtlasMatchZone(text, catalog) {
+  const norm = villeAtlasNormText(text)
+  const padded = ` ${norm} `
+  const tokens = norm.split(' ').filter(Boolean)
+  const found = []
+  const add = (entry, why) => { if (!found.some(x => x.entry.key === entry.key)) found.push({ entry, why }) }
+  for (const entry of catalog) {
+    const z = entry.zone || {}
+    const label = villeAtlasNormText(z.label)
+    if (label && label.length >= 3 && padded.includes(` ${label} `)) { add(entry, 'libellé'); continue }
+    if (label && !label.includes(' ') && label.length >= 5) {
+      const stem = label.slice(0, 5)
+      if (tokens.some(tok => tok.length >= 5 && tok.startsWith(stem) && Math.abs(tok.length - label.length) <= 2)) { add(entry, 'libellé'); continue }
+    }
+    if (z.scope === 'country' && entry.countryName) {
+      const country = villeAtlasNormText(entry.countryName)
+      if (country && padded.includes(` ${country} `)) { add(entry, 'pays'); continue }
+    }
+    const code = String(z.code || z.region || '')
+    if (code && (z.type === 'region' || z.type === 'departement')) {
+      const word = z.type === 'departement' ? '(?:departement|departements|dept|dpt)' : 'region'
+      const clean = code.replace(/[^a-zA-Z0-9]/g, '')
+      const re = new RegExp(`\\b${word}\\s*(?:n\\s*°?\\s*|n°\\s*|numero\\s*)?0*${clean}\\b`, 'i')
+      if (re.test(norm)) { add(entry, 'code'); continue }
+      const labelRe = villeAtlasNormText(z.label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const reName = new RegExp(`\\b0*${clean}\\s+${labelRe}\\b`, 'i')
+      if (reName.test(norm)) add(entry, 'code')
+    }
   }
+  return found
+}
+
+// Choisit la zone réelle à mesurer pour un ordre : une zone nommée et encore incomplète est
+// mesurée ; une zone déjà livrée est signalée et la ville mesure la suivante, ou demande laquelle.
+async function villeAtlasResolveOrderZone(db, text) {
+  const catalog = villeAtlasZoneCatalog()
   const delivered = new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
-  const write = async opts => {
-    const zone = opts.zone || {}
-    const office = opts.bureau === 'analyses' ? 'analyses' : opts.bureau === 'mairie' ? 'mairie' : opts.bureau === 'source' ? 'source' : (await getPersonnage(db, role))?.office || 'bases'
-    const id = villeAtlasDeliveryId(office, opts.unit, zone, opts.measuredAt)
+  const pending = await villeAtlasPendingZones(db, delivered)
+  const matches = villeAtlasMatchZone(text, catalog)
+  let matched = null, ambiguous = []
+  if (matches.length === 1) matched = matches[0].entry
+  else if (matches.length > 1) {
+    const pendingMatches = matches.map(x => x.entry).filter(e => pending.some(p => p.key === e.key))
+    if (pendingMatches.length === 1) matched = pendingMatches[0]
+    else ambiguous = matches.map(x => x.entry)
+  }
+  if (!matched && !ambiguous.length) {
+    const padded = ` ${villeAtlasNormText(text)} `
+    const place = catalog.find(e => e.countryName && padded.includes(` ${villeAtlasNormText(e.countryName)} `))
+    if (place) {
+      const nextInCountry = pending.find(p => p.zone.country === place.zone.country)
+      if (nextInCountry) matched = nextInCountry
+    }
+  }
+  if (ambiguous.length) {
+    return {
+      matched: null, ambiguous: ambiguous.map(e => ({ key: e.key, label: e.zone.label, code: e.zone.code || e.zone.region, country: e.zone.country })),
+      target: null, pendingCount: pending.length, zonesCount: catalog.length,
+      note: `Plusieurs zones correspondent dans l'ordre : ${ambiguous.map(e => `${e.zone.label} (${e.zone.country})`).join(', ')}. Précisez laquelle.`,
+    }
+  }
+  if (!matched) return { matched: null, ambiguous: [], target: pending[0] || null, pendingCount: pending.length, zonesCount: catalog.length, note: '' }
+  const isPending = pending.some(p => p.key === matched.key)
+  if (isPending) return { matched: matched.key, ambiguous: [], target: pending.find(p => p.key === matched.key), pendingCount: pending.length, zonesCount: catalog.length, note: '' }
+  const next = pending.find(p => p.key !== matched.key) || null
+  const code = matched.zone.code || matched.zone.region
+  const zoneId = `${matched.zone.label}${code ? ` (${code}, ${matched.zone.country})` : ` (${matched.zone.country})`}`
+  const note = next
+    ? `Zone demandée déjà livrée : ${zoneId}. La ville mesure la zone suivante non livrée : ${next.zone.label} (${next.zone.country}).`
+    : `Zone demandée déjà livrée : ${zoneId}. Toutes les zones et tous les thèmes découverts sont déjà livrés.`
+  return { matched: matched.key, ambiguous: [], target: next, pendingCount: pending.length, zonesCount: catalog.length, note }
+}
+
+function villeAtlasRoleHasMeasures(zoneKey, role) {
+  const entry = villeAtlasZoneCatalog().find(z => z.key === zoneKey)
+  return Boolean(entry && entry.measures.some(m => m.role === role))
+}
+
+async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', role, texte = '', region = null, zoneKey = null, onlyMissing = false, strictZone = false }) {
+  const out = []
+  const delivered = new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
+  const write = async (opts, office) => {
+    const id = villeAtlasDeliveryId(office, opts.unit, opts.zone, opts.measuredAt)
     if (onlyMissing && delivered.has(id)) return null
     const r = await villeAtlasWriteDelivery(db, { ...opts, agentId: role, tache: tacheId, tacheTitre })
     delivered.add(r.id)
     out.push(r)
     return r
-  }
-  const code = region || await villeAtlasNextRegion(db)
-  const row = release().rows.find(r => r.it_regione === code)
-  if (!row) throw Error('Région ISTAT inconnue : ' + code)
-  if (role === 'hubu') {
-    const istat = await villeIstat(code)
-    const zone = { country: 'IT', region: code, label: istat.proof.name }
-    const source = { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve: '2026-12-16' }
-    const measuredAt = releaseAt()
-    for (const [unit, value] of [['pharmacies', istat.proof.pharmacies], ['parapharmacies', istat.proof.parapharmacies], ['communes', istat.proof.communes]]) {
-      await write({ theme: 'sante', zone, value, unit, measuredAt, source, bureau: 'analyses' })
-    }
-  }
-  if (role === 'bingbu') {
-    const raw = JSON.parse(files['/data/it-health.json'])
-    const coverage = pharmacyCoverage(raw).regions[code]
-    if (!coverage || !Number.isFinite(coverage.value)) throw Error('recalcul indépendant indisponible pour la région ' + code)
-    const rows = raw.filter(([k, r, c]) => r === code && (k === 0 || k === 1) && /^\d{6}$/.test(c))
-    const withPharmacy = new Set(rows.filter(x => x[0] === 0).map(x => x[2])).size
-    if (withPharmacy + coverage.value !== coverage.groups) throw Error('recalcul indépendant incohérent')
-    const measuredAt = releaseAt()
-    const zone = { country: 'IT', region: code, label: row.name || code }
-    const source = { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT (recalcul indépendant)', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve: '2026-12-16' }
-    await write({ theme: 'sante', zone, value: coverage.value, unit: 'communes sans pharmacie', measuredAt, source, bureau: 'bases' })
-  }
-  if (role === 'libu') {
-    const measuredAt = releaseAt()
-    const zone = { country: 'IT', region: code, label: row.name || code }
-    const source = { name: 'Idle City', dataset: 'Relevé ATLAS · it-release.json', file: 'public/data/it-release.json', releve: '2026-12-16' }
-    for (const { key, unit, theme } of ATLAS_TERRITOIRE_UNITS) {
-      const value = Number(row.observed_layers?.[key])
-      if (!Number.isFinite(value) || value <= 0) continue
-      await write({ theme, zone, value, unit, measuredAt, source, bureau: 'source' })
-    }
   }
   if (role === 'libu_hr') {
     const n = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
@@ -158,7 +319,8 @@ async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', rol
       theme: 'ville', zone: { country: 'IT', scope: 'ville', label: 'Idle City' }, value: n, unit: 'agents',
       measuredAt: new Date().toISOString(), bureau: 'mairie',
       source: { name: 'Idle City', dataset: 'ville_personnages (city.sqlite)', licence: 'interne' },
-    })
+    }, 'mairie')
+    return out
   }
   if (role === 'gongbu') {
     const n = Number((await sql(db, "SELECT COUNT(*) n FROM ville_edict_robots WHERE statut!='retire'").first())?.n || 0)
@@ -166,9 +328,36 @@ async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', rol
       theme: 'ville', zone: { country: 'IT', scope: 'ville', label: 'Idle City' }, value: n, unit: 'robots',
       measuredAt: new Date().toISOString(), bureau: 'bases',
       source: { name: 'Idle City', dataset: 'ville_edict_robots (city.sqlite)', licence: 'interne' },
-    })
+    }, 'bases')
+    return out
   }
-  if (!out.length && !ATLAS_DELIVERY_ROLES.includes(role)) return out
+  const catalog = villeAtlasZoneCatalog()
+  let entry = zoneKey ? catalog.find(z => z.key === zoneKey) : null
+  if (!entry && region) entry = catalog.find(z => z.zone.region === region)
+  if (!entry && !strictZone) entry = (await villeAtlasPendingZones(db, delivered))[0] || null
+  if (!entry) return out
+  const measures = entry.measures.filter(m => m.role === role)
+  const code = entry.zone.region || entry.zone.code || ''
+  let istat = null, coverage = null
+  if (role === 'hubu' && measures.some(m => m.measure === 'it-health')) istat = await villeIstat(code)
+  if (role === 'bingbu' && measures.some(m => m.measure === 'it-coverage')) {
+    const raw = JSON.parse(files['/data/it-health.json'])
+    coverage = pharmacyCoverage(raw).regions[code]
+    if (!coverage || !Number.isFinite(coverage.value)) throw Error('recalcul indépendant indisponible pour la zone ' + code)
+    const rows = raw.filter(([k, r, c]) => r === code && (k === 0 || k === 1) && /^\d{6}$/.test(c))
+    const withPharmacy = new Set(rows.filter(x => x[0] === 0).map(x => x[2])).size
+    if (withPharmacy + coverage.value !== coverage.groups) throw Error('recalcul indépendant incohérent')
+  }
+  for (const m of measures) {
+    let value
+    if (m.measure === 'it-health') value = istat?.proof?.[m.field]
+    else if (m.measure === 'it-coverage') value = coverage?.value
+    else value = Number(m.value)
+    if (!Number.isFinite(value)) throw Error(`valeur absente pour ${entry.zone.label} · ${m.unit}`)
+    const source = m.sourceKind && entry.sources?.[m.sourceKind] ? entry.sources[m.sourceKind] : entry.source
+    const bureau = m.office === 'analyses' ? 'analyses' : m.office === 'bases' ? 'bases' : m.office === 'mairie' ? 'mairie' : 'source'
+    await write({ theme: m.theme, zone: entry.zone, value, unit: m.unit, measuredAt: entry.measuredAt, source, bureau }, m.office)
+  }
   return out
 }
 
@@ -179,6 +368,7 @@ function villeEdictDeliveryItems(texte) {
   const items = [
     { role: 'hubu', action: 'lecture', titre: 'Mesures de la ville pour ATLAS', consigne: 'Lire les données réelles ISTAT et écrire les livraisons ATLAS (pharmacies, parapharmacies, communes) dans data/atlas/idle-it.', nom: '', directive: '', bureau: 'analyses', parent: '', fonction: '' },
     { role: 'bingbu', action: 'lecture', titre: 'Contrôle indépendant pour ATLAS', consigne: 'Recalculer indépendamment les données ISTAT et livrer le contrôle à ATLAS dans data/atlas/idle-it.', nom: '', directive: '', bureau: 'bases', parent: '', fonction: '' },
+    { role: 'libu', action: 'lecture', titre: 'Relevé des zones et thèmes pour ATLAS', consigne: 'Lire les couches et catalogues réels des zones découvertes dans les sources datées et livrer les mesures à ATLAS dans data/atlas/idle-it.', nom: '', directive: '', bureau: 'source', parent: '', fonction: '' },
     { role: 'libu_hr', action: 'lecture', titre: 'Effectifs de la ville pour ATLAS', consigne: 'Mesurer les effectifs réels de la ville et les livrer à ATLAS.', nom: '', directive: '', bureau: 'mairie', parent: '', fonction: '' },
     { role: 'gongbu', action: 'lecture', titre: 'Robots de la ville pour ATLAS', consigne: 'Mesurer les robots réels de la ville et les livrer à ATLAS.', nom: '', directive: '', bureau: 'bases', parent: '', fonction: '' },
   ]
