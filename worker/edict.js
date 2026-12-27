@@ -211,6 +211,14 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
   const actionLabel = `${villeEdictActionLabels[kind] || kind}${tache ? ' · tâche n°' + tache : ''}`
   await villeMarkActivity(db, ch.id, { status: 'working', action: actionLabel, detail: String(question).slice(0, 200), kind: 'edict', extra: { tache: tache ?? null } }).catch(() => {})
   try {
+    const droit = await villeDroitsVerifier(db, ch.id, 'edict', { contexte: `Édict ${kind}${tache ? ' · tâche n°' + tache : ''}`, par: ch.id })
+    if (!droit.ok) {
+      await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+        ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), droit.motif, 0, started, Date.now() - started).run()
+      if (tache) await villeEdictTrace(db, tache, ch.id, 'refus', droit.motif, 0).catch(() => {})
+      await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: droit.motif, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false } }).catch(() => {})
+      return { ok: false, text: droit.motif, error: droit.motif, ch }
+    }
     const res = ['zhongshu', 'menxia'].includes(role)
       ? await villeEdictJsonModel(env, ch, question, context)
       : await villeModel(env, ch, [], question, context)
@@ -286,6 +294,7 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
   }
   await sql(db, 'INSERT INTO ville_personnages(id,data,status,model,created,updated) VALUES(?,?,?,?,?,?)',
     id, JSON.stringify(data), 'ready', 'auto', now, now).run()
+  await villeDroitsCreerPostePourAgent(db, id, { building: data.building, room: data.room, par: par || 'libu_hr' }).catch(() => {})
   await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
     type, id, baseName, office, parent || null, cost, par || 'libu_hr', tache, now).run()
   for (const canalId of ['place:conseil', 'bureau:' + office]) {

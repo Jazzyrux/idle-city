@@ -62,6 +62,12 @@ async function edictApi(req, env, url) {
   if (req.method === 'GET' && pathname === '/') return VILLE_JSON(await villeEdictOverview(db))
   if (req.method === 'GET' && pathname === '/hierarchie') return VILLE_JSON(await villeHierarchyView(db))
   if (req.method === 'GET' && pathname === '/autonomie') return VILLE_JSON(await villeAutonomieVue(db))
+  if (req.method === 'GET' && pathname === '/droits') return VILLE_JSON(await villeDroitsView(db))
+  if (req.method === 'GET' && pathname === '/outbox') {
+    const limit = Number(url.searchParams.get('limit') || 60)
+    return VILLE_JSON(await villeOutboxView(db, { bureau: url.searchParams.get('bureau') || '', limit: Number.isFinite(limit) && limit > 0 ? Math.min(200, limit) : 60 }))
+  }
+  if (req.method === 'GET' && pathname === '/outbox/fichier') return villeOutboxResponse(db, url)
   if (req.method === 'GET' && pathname === '/taches') {
     const id = url.searchParams.get('id')
     return VILLE_JSON({ ok: true, taches: await villeEdictTachesList(db, id ? Number(id) : null) })

@@ -91,6 +91,10 @@ async function villeEdictCycleGarde(db, env, queryRegion = '18') {
   let tool = 'contexte', summary = ''
   await villeMarkActivity(db, ch.id, { status: 'working', action: 'Garde autonome · lecture de source', detail: ch.instruction || '', kind: 'cycle' }).catch(() => {})
   try {
+    const droit = tool === 'contexte'
+      ? await villeDroitsVerifierPoste(db, ch.id, { contexte: 'garde autonome', par: 'cycle' })
+      : await villeDroitsVerifier(db, ch.id, tool, { contexte: 'garde autonome · ' + tool, par: 'cycle' })
+    if (!droit.ok) throw Object.assign(Error(droit.motif), { publicMessage: droit.motif })
     if (conn.includes('istat')) {
       tool = 'istat'
       summary = (await villeIstat(queryRegion)).summary

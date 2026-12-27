@@ -123,6 +123,9 @@ async function setPersonnage(db, id, patch) {
   const data = { ...current, ...rest }
   await sql(db, 'UPDATE ville_personnages SET data=?,status=?,model=?,updated=? WHERE id=?',
     JSON.stringify(data), status ?? current.status, model ?? current.model, Date.now(), id).run()
+  if (rest.office || rest.building || rest.room) {
+    await villeDroitsMovePosteSiExiste(db, id, data.building, data.room, data.office).catch(() => {})
+  }
   return { ...data, status: status ?? current.status, model: model ?? current.model }
 }
 
@@ -439,8 +442,22 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
   const org = villeOrg()
   const ch = await getPersonnage(db, personnage)
   if (!ch) return { ok: false, status: 404, error: 'Personnage inconnu' }
-  if (!(ch.permissions || []).includes('mission')) return { ok: false, status: 403, error: `${ch.name} n'a pas le droit de mission` }
-  if (!(ch.connectors || []).includes(connector)) return { ok: false, status: 403, error: `Connecteur « ${connector} » non attribué à ${ch.name}` }
+  if (!(ch.permissions || []).includes('mission')) {
+    const motif = `${ch.name} n'a pas le droit de mission.`
+    await villeDroitsJournaliser(db, { action: 'refus', agent: ch.id, motif, par: ch.id, contexte: 'mission' }).catch(() => {})
+    return { ok: false, status: 403, error: motif }
+  }
+  if (!(ch.connectors || []).includes(connector)) {
+    const motif = `Connecteur « ${connector} » non attribué à ${ch.name}.`
+    await villeDroitsJournaliser(db, { action: 'refus', agent: ch.id, outil: connector, motif, par: ch.id, contexte: 'mission' }).catch(() => {})
+    return { ok: false, status: 403, error: motif }
+  }
+  const droitMission = await villeDroitsVerifier(db, ch.id, connector, { contexte: 'mission ' + connector, par: ch.id })
+  if (!droitMission.ok) {
+    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+      ch.id, kind, connector, JSON.stringify({ query: query || '', mission: mission || '' }), droitMission.motif, 0, Date.now(), 0).run()
+    return { ok: false, status: 403, error: droitMission.motif }
+  }
   const started = Date.now()
   let result
   try {
@@ -480,6 +497,12 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
   const ins = await sql(db, 'INSERT INTO ville_outputs(at,personnage,bureau,connector,query,summary,rows,digest,proof,file,run_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
     started, ch.id, bureau?.label || ch.office, connector, query || '', result.summary, result.rows || 0, digest, JSON.stringify(result.proof), fileRel, receipt.runId).run()
   const outputId = ins.meta.last_row_id
+  const outbox = await villeOutboxDeposer(db, {
+    bureau: bureau?.id || ch.office || 'mairie', nom: ticket + '.md', contenu: markdown, type: 'text/markdown; charset=utf-8',
+    agent: ch.id, agentNom: ch.name, runId: receipt.runId, outputId,
+    mesure: { resume: result.summary, lignes: result.rows || 0, connecteur: connector, requete: query || '', source: result.proof?.source || result.proof?.tool || null },
+    source: result.proof?.source || result.proof?.tool || null,
+  }).catch(() => null)
   await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
     ch.id, kind, connector, JSON.stringify({ query: query || '', mission: mission || '' }), result.summary, 1, started, ms).run()
   const at = Date.now()
@@ -492,5 +515,5 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
   await setPersonnage(db, ch.id, { status: 'done', lastAt: at, lastExecutionAt: at, lastAction: `Mission ${connector}`, lastOk: 1, lastResult: result.summary.slice(0, 300), history })
   await appendBayJournal(db, `${ch.name} · ${result.summary}`.slice(0, 180))
   await syncWorkspaceState(db, { force: true })
-  return { ok: true, output: { id: outputId, at, personnage: ch.id, name: ch.name, bureau: bureau?.label || ch.office, connector, query: query || '', summary: result.summary, rows: result.rows || 0, digest, proof: result.proof, file: fileRel, runId: receipt.runId }, ms }
+  return { ok: true, output: { id: outputId, at, personnage: ch.id, name: ch.name, bureau: bureau?.label || ch.office, connector, query: query || '', summary: result.summary, rows: result.rows || 0, digest, proof: result.proof, file: fileRel, runId: receipt.runId, outbox }, ms }
 }

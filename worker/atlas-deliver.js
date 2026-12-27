@@ -116,8 +116,13 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
     bureau=excluded.bureau,agent=excluded.agent,tache=excluded.tache,fichier=excluded.fichier,at=excluded.at`,
     id, theme, JSON.stringify(villeAtlasSlimZone(zone)), value, unit, measuredAt, JSON.stringify(record.source),
     record.bureau.id, agent.id, tache, file, Date.now()).run()
+  const outbox = await villeOutboxDeposer(db, {
+    bureau: record.bureau.id, nom: id + '.json', contenu: JSON.stringify(record), type: 'application/json',
+    agent: agent.id, agentNom: agent.name, tache, zone: villeAtlasSlimZone(zone),
+    mesure: { theme, valeur: value, unite: unit, mesure_le: measuredAt }, source: record.source, livraisonId: id,
+  })
   const root = await villeRoot()
-  return { id, file: file.startsWith(root) ? file.slice(root.length).replace(/^\/+/, '') : file, record }
+  return { id, file: file.startsWith(root) ? file.slice(root.length).replace(/^\/+/, '') : file, record, outbox }
 }
 
 // Chaque couche du relevé porte son thème et son unité réels. Le nom de la zone
@@ -923,7 +928,12 @@ async function villeAtlasProdContext(db, env, requestUrl, headers) {
       })
     }
   } catch {}
-  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl, headers), hier: await villeHierarchyMaps(db), db }
+  const outboxByLivraison = new Map()
+  try {
+    const rows = (await sql(db, 'SELECT * FROM ville_outbox WHERE livraison_id IS NOT NULL ORDER BY id DESC LIMIT 500').all()).results || []
+    for (const r of rows) if (!outboxByLivraison.has(r.livraison_id)) outboxByLivraison.set(r.livraison_id, villeOutboxRowView(r))
+  } catch {}
+  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl, headers), hier: await villeHierarchyMaps(db), db, outboxByLivraison }
 }
 
 function villeAtlasLinkedDelivery(row, ctx) {
@@ -973,6 +983,7 @@ function villeAtlasLinkedDelivery(row, ctx) {
     },
   }
   linked.hierarchie = villeHierarchyForDelivery(linked, ctx)
+  linked.outbox = ctx.outboxByLivraison?.get(row.id) || null
   return linked
 }
 
@@ -1163,8 +1174,9 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
       missing: pendingList[0].missing.map(m => m.unit),
     } : null,
   }
+      const outbox = await villeOutboxView(db, { limit: 24 }).catch(() => null)
   return {
-    ok: true, at: Date.now(), pipeline: ctx.pipeline || '', discovery,
+    ok: true, at: Date.now(), pipeline: ctx.pipeline || '', discovery, outbox,
     total: deliveries.length,
     lastDeliveredAt: deliveries[0]?.writtenAt || null,
     counts: {
@@ -1213,6 +1225,8 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
         status: ch.status || 'ready', lastAction: ch.lastAction || '', lastResult: ch.lastResult || '', lastAt: ch.lastExecutionAt || ch.lastAt || null,
         hr: ch.hr || null, affectations,
       },
+      droits: await villeDroitsAgentDetail(ctx.db, cleanId).catch(() => null),
+      outbox: (await villeOutboxView(ctx.db, { limit: 200 }).catch(() => ({ items: [] }))).items.filter(x => x.agent === cleanId).slice(0, 40),
       deliveries: list,
     }
   }
@@ -1225,7 +1239,11 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
       const cur = counts.get(d.agent.id) || { id: d.agent.id, name: d.agent.name, role: d.agent.role, count: 0 }
       cur.count++; counts.set(d.agent.id, cur)
     }
-    return { ok: true, kind, count: list.length, bureau: b, agents: [...counts.values()].sort((x, y) => y.count - x.count), deliveries: list }
+    return {
+      ok: true, kind, count: list.length, bureau: b, agents: [...counts.values()].sort((x, y) => y.count - x.count), deliveries: list,
+      droits: await villeDroitsEspaceBureau(ctx.db, cleanId).catch(() => null),
+      outbox: await villeOutboxView(ctx.db, { bureau: cleanId, limit: 60 }).catch(() => null),
+    }
   }
   if (kind === 'zone') {
     const list = deliveries.filter(d => d.zone.key === cleanId)

@@ -211,8 +211,15 @@ async function villeRunTools(db, env, ch, text, channel) {
       const reason = known
         ? `Outil « ${connector} » refusé : ${ch.name} n'a pas ce droit (connecteurs autorisés : ${(ch.connectors || []).join(', ') || 'aucun'}${(ch.tools || []).includes('mcp') ? ', mcp' : ''}).`
         : `Outil « ${connector} » inconnu : aucun outil de ce nom n'existe dans la ville.`
+      await villeDroitsJournaliser(db, { action: 'refus', agent: ch.id, outil: connector, motif: reason, par: ch.id, contexte: 'outil' }).catch(() => {})
       await log(reason, 0)
       facts.push(reason); tools.push({ connector, ok: false, refused: true, summary: reason }); refusals.push(reason)
+      continue
+    }
+    const droit = await villeDroitsVerifier(db, ch.id, connector, { contexte: 'outil ' + connector, par: ch.id })
+    if (!droit.ok) {
+      await log(droit.motif, 0)
+      facts.push(droit.motif); tools.push({ connector, ok: false, refused: true, summary: droit.motif }); refusals.push(droit.motif)
       continue
     }
     try {
@@ -263,6 +270,12 @@ async function villeModel(env, ch, history, question, context) {
 }
 
 async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) {
+  const posteChat = await villeDroitsVerifierPoste(db, ch.id, { contexte: 'chat ' + channel, par: ch.id })
+  if (!posteChat.ok) {
+    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+      ch.id, 'chat', 'poste', JSON.stringify({ channel, question: String(text).slice(0, 200) }), posteChat.motif, 0, Date.now(), 0).run()
+    return { ok: false, status: 403, error: posteChat.motif }
+  }
   const allHistory = await villeHistory(db, channel, 12)
   // Le message en cours est déjà stocké : on ne le renvoie pas une seconde fois comme historique.
   const history = allHistory.length && allHistory.at(-1).role === 'user' && allHistory.at(-1).body === text ? allHistory.slice(0, -1) : allHistory
@@ -440,6 +453,12 @@ async function villeApi(req, env, url) {
       const livrables = (await sql(db, 'SELECT id,at,personnage,bureau,connector,query,summary,rows,run_id,file FROM ville_outputs ORDER BY id DESC LIMIT 50').all()).results
       return VILLE_JSON({ executions, livrables })
     }
+    if (pathname === '/droits' || pathname === '/pieces') return VILLE_JSON(await villeDroitsView(db))
+    if (pathname === '/outbox') {
+      const limit = Number(url.searchParams.get('limit') || 60)
+      return VILLE_JSON(await villeOutboxView(db, { bureau: url.searchParams.get('bureau') || '', limit: Number.isFinite(limit) && limit > 0 ? Math.min(200, limit) : 60 }))
+    }
+    if (pathname === '/outbox/fichier') return villeOutboxResponse(db, url)
     if (pathname === '/modeles') {
       await ensureVille(db)
       let runtime = {}
@@ -540,6 +559,18 @@ async function villeApi(req, env, url) {
     if (!mission.ok) return villeError('Sous-agent en échec : ' + (mission.error || 'erreur'), mission.status || 502)
     const reply = await villeAddMessage(db, { channel: 'person:' + from.id, personnage: from.id, sender: from.id, role: 'assistant', body: `${to.name} (sous-agent) a terminé : ${mission.output.summary}`, kind: 'delegation', meta: { to: to.id, runId: mission.output.runId } })
     return VILLE_JSON({ ok: true, output: mission.output, reply })
+  }
+  if (pathname === '/droits/objet') {
+    const r = await villeDroitsPoserObjet(db, { piece: body.piece, type: body.type, par: body.par || 'proprietaire', motif: body.motif || null })
+    return r.ok ? VILLE_JSON(r) : villeError(r.error, r.status || 400)
+  }
+  if (pathname === '/droits/retirer') {
+    const r = await villeDroitsRetirerObjet(db, { id: body.id, piece: body.piece, type: body.type, par: body.par || 'proprietaire', motif: body.motif || null })
+    return r.ok ? VILLE_JSON(r) : villeError(r.error, r.status || 404)
+  }
+  if (pathname === '/droits/poste') {
+    const r = await villeDroitsPoste(db, { action: body.action || 'retirer', agent: body.agent || '', piece: body.piece || '', par: body.par || 'proprietaire' })
+    return r.ok ? VILLE_JSON(r) : villeError(r.error, r.status || 400)
   }
   if (pathname === '/modeles') {
     const ch = await getPersonnage(db, body.personnage)
