@@ -337,6 +337,22 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
     assert.ok(nothing.source?.file?.includes('it-health.json'))
     assert.ok(seen.size > 20, 'toutes les nouvelles zones et thèmes ont été livrés : ' + seen.size)
     assert.ok([...seen].some(id => id.includes('-fr-11-')), 'livraison France vérifiée')
+    // Le cycle autonome a livré seul les 20 régions italiennes et les 110 provinces,
+    // chacune avec son contour ISTAT complet (MultiPolygon) et son contourSource en clair.
+    const italy = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
+    const zones = DB.prepare('SELECT zone FROM ville_livraisons').all().results.map(r => JSON.parse(r.zone || '{}'))
+    for (const z of italy.regions) {
+      const d = zones.find(x => x.country === 'IT' && x.type === 'region' && String(x.code) === String(z.code))
+      assert.ok(d, 'région livrée par le cycle autonome sans ordre : ' + z.code + ' ' + z.nom)
+      assert.equal(d.contourSource?.dataset, z.contourSource.dataset)
+      assert.equal(d.geometryPoints, z.contourSource.points, 'région complète : ' + z.nom)
+    }
+    for (const z of italy.provinces) {
+      const d = zones.find(x => x.country === 'IT' && x.type === 'province' && String(x.code) === String(z.code))
+      assert.ok(d, 'province livrée par le cycle autonome sans ordre : ' + z.code + ' ' + z.nom)
+      assert.equal(d.contourSource?.dataset, z.contourSource.dataset)
+      assert.equal(d.geometryPoints, z.contourSource.points, 'province complète : ' + z.nom)
+    }
     const feed2 = await getJson('/messages?channel=place:conseil')
     assert.ok(feed2.messages.some(m => m.kind === 'cycle' && /Rien de neuf/i.test(m.body)))
   } finally {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, readdirSync, readFileSync, rmSync} from 'node:fs'
+import {mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {openDB} from '../scripts/db.mjs'
@@ -305,6 +305,79 @@ test('ATLAS · une zone italienne porte son MultiPolygon complet, sa population,
     if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
     else process.env.IDLE_ATLAS_DIR = previous
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ATLAS · les anciennes livraisons italiennes sont régénérées depuis le relevé ISTAT, même identifiant, sauvegarde de la base avant', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-regen-'))
+  const backupDir = mkdtempSync(join(tmpdir(), 'idle-regen-backup-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  const previousBackup = process.env.IDLE_BACKUP_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  process.env.IDLE_BACKUP_DIR = backupDir
+  try {
+    const source = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
+    const region = source.regions.find(r => r.code === '02')
+    const points = g => g.coordinates.reduce((n, poly) => n + poly.reduce((m, ring) => m + ring.length, 0), 0)
+    const DB = openDB()
+    const env = { DB, VILLE_MODEL: async () => ({ text: 'ok', model: 'mock' }) }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+    assert.equal((await request('/edict')).status, 200, 'schéma de la base prêt')
+    // Deux anciennes livraisons réelles de la région 02 : zone sans type ni contour complet
+    // (la carte les affichait en contour géocodé simplifié).
+    const measuredAt = '2026-12-16T15:06:34.863Z'
+    const old = [
+      { id: 'idle-analyses-communes-it-02-20261216', theme: 'sante', unit: 'communes', value: 39, agent: { id: 'hubu', name: 'Hubu', role: 'Ministère des données' }, bureau: { id: 'analyses', label: 'Bureau des analyses et des cartes' }, source: { name: 'Idle City', dataset: 'Ministero della Salute · ISTAT', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve: '2026-12-16' }, task: { id: 8, titre: 'Cycle autonome · Région 02' } },
+      { id: 'idle-source-stations-service-it-02-20261216', theme: 'territoire', unit: 'stations-service', value: 92, agent: { id: 'libu', name: 'Libu', role: 'Ministère des sources' }, bureau: { id: 'source', label: 'Bureau des sources' }, source: { name: 'Idle City', dataset: 'Relevé ATLAS · it-release.json', file: 'public/data/it-release.json', licence: 'non précisée', releve: '2026-12-16' }, task: { id: 9, titre: 'Cycle autonome · Région 02' } },
+    ]
+    for (const o of old) {
+      const record = { schema: 'atlas-delivery/1', id: o.id, theme: o.theme, zone: { country: 'IT', region: '02', label: region.nom }, value: o.value, unit: o.unit, measuredAt, writtenAt: '2026-12-26T23:56:54.571Z', source: o.source, bureau: o.bureau, agent: o.agent, task: o.task }
+      writeFileSync(join(dir, o.id + '.json'), JSON.stringify(record))
+      DB.prepare('INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(o.id, o.theme, JSON.stringify(record.zone), o.value, o.unit, measuredAt, JSON.stringify(o.source), o.bureau.id, o.agent.id, o.task.id, join(dir, o.id + '.json'), Date.now()).run()
+    }
+    // Le cycle autonome commence par la reprise : sauvegarde de la base, puis réécriture avec l'écrivain unique.
+    const c = await (await request('/edict/cycle', {})).json()
+    assert.equal(c.ok, true)
+    const backups = readdirSync(backupDir).filter(n => /^city-avant-reprise-it-.*\.sqlite$/.test(n))
+    assert.equal(backups.length, 1, 'une sauvegarde de la base avant la reprise')
+    assert.equal(readFileSync(join(backupDir, backups[0])).subarray(0, 15).toString(), 'SQLite format 3', 'sauvegarde SQLite valide')
+    for (const o of old) {
+      const d = JSON.parse(readFileSync(join(dir, o.id + '.json'), 'utf8'))
+      assert.equal(d.id, o.id, 'même identifiant')
+      assert.equal(d.zone.type, 'region')
+      assert.equal(d.zone.code, '02')
+      assert.equal(d.zone.label, region.nom)
+      assert.equal(d.zone.geometry.type, 'MultiPolygon')
+      assert.equal(points(d.zone.geometry), points(region.geometry), 'MultiPolygon ISTAT complet')
+      assert.deepEqual(d.zone.geometry, region.geometry, 'géométrie identique à la source')
+      assert.deepEqual(d.zone.contourSource, region.contourSource, 'contour ISTAT dit en clair')
+      assert.deepEqual(d.zone.nuts2, region.nuts2)
+      assert.equal(d.value, o.value)
+      assert.equal(d.unit, o.unit)
+      assert.equal(d.theme, o.theme)
+      assert.equal(d.measuredAt, measuredAt)
+      assert.equal(d.source.file, o.source.file)
+      assert.equal(d.agent.id, o.agent.id)
+      assert.equal(d.task.id, o.task.id)
+      const row = DB.prepare('SELECT zone FROM ville_livraisons WHERE id=?').bind(o.id).first()
+      const z = JSON.parse(row.zone)
+      assert.equal(z.contourSource.dataset, region.contourSource.dataset)
+      assert.equal(z.geometryPoints, points(region.geometry))
+      assert.equal(z.geometry, undefined, 'base légère sans coordonnées')
+    }
+    // Une seconde reprise ne réécrit rien et ne refait pas de sauvegarde.
+    const again = await worker.atlasRegenItalyZones(DB)
+    assert.equal(again.rewritten, 0)
+    assert.equal(again.backup, null)
+    assert.equal(readdirSync(backupDir).filter(n => /\.sqlite$/.test(n)).length, 1)
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    if (previousBackup === undefined) delete process.env.IDLE_BACKUP_DIR
+    else process.env.IDLE_BACKUP_DIR = previousBackup
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(backupDir, { recursive: true, force: true })
   }
 })
 

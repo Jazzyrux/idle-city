@@ -126,6 +126,74 @@ async function villeAtlasPruneLegacyUnits(db) {
   return rows.length + files
 }
 
+// Sauvegarde cohérente de la base avant une reprise (VACUUM INTO <volume>/backups).
+async function villeAtlasBackupDb(db, label) {
+  try {
+    const fs = await villeFs()
+    const path = await import('node:path')
+    const env = globalThis.process?.env || {}
+    const dir = env.IDLE_BACKUP_DIR || path.join(env.ATLAS_DATA_ROOT || await villeRoot(), 'backups')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, `${label}-${new Date().toISOString().replace(/[:.]/g, '-')}.sqlite`)
+    if (typeof db.exec !== 'function') return null
+    db.exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`)
+    return fs.existsSync(file) ? file : null
+  } catch { return null }
+}
+
+// Régénère les anciennes livraisons de régions italiennes (zone sans contour complet, donc
+// contour géocodé simplifié côté carte) depuis le relevé ISTAT public/data/italy-zones.json :
+// même identifiant, même mesure, même source, même date, avec l'écrivain unique et le
+// MultiPolygon complet + contourSource ISTAT. La base est sauvegardée avant toute réécriture.
+async function villeAtlasRegenItalyZones(db) {
+  const fs = await villeFs()
+  const path = await import('node:path')
+  const dir = await villeAtlasDir()
+  const catalog = villeAtlasZoneCatalog()
+  const regionByCode = new Map(catalog
+    .filter(e => e.zone?.country === 'IT' && e.zone?.type === 'region' && e.zone?.region && e.zone?.geometry && e.zone?.contourSource)
+    .map(e => [String(e.zone.region), e.zone]))
+  const rows = (await sql(db, 'SELECT id, zone FROM ville_livraisons').all()).results
+  const legacy = []
+  for (const row of rows) {
+    let z = {}
+    try { z = JSON.parse(row.zone || '{}') } catch {}
+    if (z.country !== 'IT' || !z.region || z.type === 'province') continue
+    const zone = regionByCode.get(String(z.region))
+    if (!zone) continue
+    const complete = z.type === 'region' && String(z.code) === String(zone.code) &&
+      z.contourSource?.dataset === zone.contourSource.dataset && z.contourSource?.points === zone.contourSource.points &&
+      Number(z.geometryPoints) >= zone.contourSource.points
+    if (!complete) legacy.push(row.id)
+  }
+  if (!legacy.length) return { rewritten: 0, backup: null, skipped: [] }
+  const backup = await villeAtlasBackupDb(db, 'city-avant-reprise-it')
+  if (!backup) return { rewritten: 0, backup: null, error: 'sauvegarde de la base impossible : aucune réécriture', skipped: legacy }
+  let rewritten = 0
+  const skipped = []
+  for (const id of legacy) {
+    let d = null
+    try { d = JSON.parse(fs.readFileSync(path.join(dir, id + '.json'), 'utf8')) } catch {}
+    const zone = d?.zone?.region ? regionByCode.get(String(d.zone.region)) : null
+    const agent = d?.agent?.id ? await getPersonnage(db, d.agent.id) : null
+    if (!d || d.schema !== ATLAS_DELIVERY_SCHEMA || !zone || !agent || villeAtlasDeliveryId(agent.office, d.unit, zone, d.measuredAt) !== id) {
+      skipped.push(id)
+      continue
+    }
+    try {
+      await villeAtlasWriteDelivery(db, {
+        theme: d.theme, zone, value: d.value, unit: d.unit, measuredAt: d.measuredAt,
+        source: d.source, bureau: d.bureau?.id, agentId: d.agent.id,
+        tache: d.task?.id ?? null, tacheTitre: d.task?.titre || '',
+      })
+      rewritten++
+    } catch (error) {
+      skipped.push(id + ' : ' + String(error?.message || error).slice(0, 120))
+    }
+  }
+  return { rewritten, backup, skipped }
+}
+
 // Catalogue des zones et thèmes réellement présents dans les sources datées.
 // Aucune liste de pays ni de régions n'est écrite ici : tout vient des fichiers et de leurs champs.
 // - it-release.json : régions italiennes (it_regione, name, observed_layers, catalogue_entries) ;
