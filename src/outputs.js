@@ -1,277 +1,62 @@
-// Production ATLAS en direct : lit uniquement /api/ville/edict/production et /atlas.
-// Aucun chiffre inventé : un champ absent s'affiche « — », jamais 0, NaN ou undefined.
-const app = document.getElementById('app')
+// Production ATLAS et fiches liées, intégrées au jeu Idle City.
+// Lit uniquement les API réelles : /api/ville/edict/production, /atlas, /api/ville/city.
+// Un champ absent s'affiche « — », jamais 0, NaN ou undefined.
+import { DASH, dash, numDash, countDash, valueDash, clockDash, whenDash, clock as clockOf, utcClock as utcClockOf, typeLabel, zoneMeta, zoneName, sourceName, deliveryView, chainLinks, fullTime } from './atelier-model.js'
+
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const fin = v => typeof v === 'number' && Number.isFinite(v)
 const num = v => fin(v) ? v.toLocaleString('fr-FR') : null
-const asDate = t => { if (t == null) return null; const d = new Date(t); return Number.isFinite(d.getTime()) ? d : null }
-// Heure locale du visiteur avec son fuseau ; l'UTC reste lisible en infobulle ou à côté.
+const asDate = t => { if (t == null || t === '') return null; const d = new Date(t); return Number.isFinite(d.getTime()) ? d : null }
+// Heure locale du visiteur avec son fuseau ; l'UTC reste lisible à côté.
 const tzShort = d => {
   try { return new Intl.DateTimeFormat('fr-FR', { timeZoneName: 'short' }).formatToParts(d).find(p => p.type === 'timeZoneName')?.value || '' } catch { return '' }
 }
 const clock = t => { const d = asDate(t); return d ? [d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }), tzShort(d)].filter(Boolean).join(' ') : null }
 const utcClock = t => { const d = asDate(t); return d ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'UTC' }) + ' UTC' : null }
-const fullTime = t => { const d = asDate(t); return d ? [d.toLocaleString('fr-FR'), tzShort(d)].filter(Boolean).join(' ') : null }
 function age(ms) {
   if (!Number.isFinite(ms)) return null
   const s = Math.max(0, Math.round(ms / 1000))
   if (s < 5) return "à l'instant"
-  if (s < 60) return `il y a ${s} s`
+  if (s < 60) return 'il y a ' + s + ' s'
   const m = Math.round(s / 60)
-  if (m < 60) return `il y a ${m} min`
+  if (m < 60) return 'il y a ' + m + ' min'
   const h = Math.round(m / 60)
-  if (h < 48) return `il y a ${h} h`
-  return `il y a ${Math.round(h / 24)} j`
+  if (h < 48) return 'il y a ' + h + ' h'
+  return 'il y a ' + Math.round(h / 24) + ' j'
 }
 const ageOf = t => { const d = asDate(t); return d ? age(Date.now() - d.getTime()) : null }
 const ageSpan = (t, text) => {
   const d = asDate(t)
-  if (!d) return esc(text || '—')
-  return `<span data-age="${esc(d.toISOString())}">${esc(ageOf(d) || '—')}</span>`
+  if (!d) return esc(text || DASH)
+  return `<span data-age="${esc(d.toISOString())}">${esc(ageOf(d) || DASH)}</span>`
 }
-const typeLabels = { region: 'région', province: 'province', departement: 'département', country: 'pays', ville: 'ville', scope: 'ville' }
-const typeLabel = t => typeLabels[String(t || '').toLowerCase()] || String(t || 'zone')
-const zoneMeta = z => [typeLabel(z?.type), z?.country || null, z?.code && String(z.code) !== String(z.country) ? z.code : null].filter(Boolean).join(' · ')
 const etatLabels = { recue: 'reçue', planifiee: 'planifiée', en_revue: 'en revue', rejetee: 'rejetée', distribuee: 'distribuée', en_cours: 'en cours', bloquee: 'bloquée', terminee: 'terminée' }
-const stateLabels = { ready: 'disponible', working: 'en cours', done: 'a fini', blocked: 'bloqué' }
-const sourceName = s => s?.name || s?.dataset || s?.key || 'source inconnue'
-const zoneName = z => z?.title || z?.label || z?.key || 'zone inconnue'
+const stateLabels = { ready: 'disponible', working: 'en cours', done: 'a livré', blocked: 'bloqué' }
+const prodStateLabels = { ready: 'disponible', working: 'en cours', done: 'a fini', blocked: 'bloqué' }
 
-const state = { prod: null, error: '', loading: false, lastOk: 0, snaps: [], detailId: null, detail: null, sections: {} }
-
-app.innerHTML = `
-<header class="top">
-  <div class="topRow">
-    <a class="btn ghost" href="/">← Ville</a>
-    <h1>Production ATLAS <small>en direct</small></h1>
-    <button type="button" class="btn" id="refresh">Actualiser</button>
-  </div>
-  <p class="status" id="status" role="status">Lecture de la production…</p>
-</header>
-<section class="cards" aria-label="Chiffres du moment">
-  <article class="card" id="cardTotal"><small>Livraisons livrées</small><strong>—</strong><span></span></article>
-  <article class="card" id="cardRate"><small>Débit mesuré</small><strong>—</strong><span></span></article>
-  <article class="card" id="cardQueue"><small>File restante</small><strong>—</strong><span></span></article>
-  <article class="card" id="cardCycle"><small>Dernier cycle</small><strong>—</strong><span></span></article>
-</section>
-<section class="block" aria-label="Travail en cours">
-  <h2>En ce moment</h2>
-  <div id="work"></div>
-</section>
-<section class="block" aria-label="Agents et bureaux">
-  <h2>Agents et bureaux</h2>
-  <div id="agents"></div>
-</section>
-<section class="block" aria-label="Dernières livraisons">
-  <div class="blockHead"><h2>Dernières livraisons</h2><span class="muted" id="feedNote"></span></div>
-  <div id="feed" class="feed"></div>
-</section>
-<dialog id="fiche" aria-label="Fiche de livraison ATLAS"><div id="ficheBody"></div></dialog>`
-
-const el = id => document.getElementById(id)
-
-function setSection(id, sig, html) {
-  if (state.sections[id] === sig) return
-  state.sections[id] = sig
-  el(id).innerHTML = html
+// ── Petits composants réutilisés par la ville et par l'atelier ──
+export function liveDeliveryButton(d) {
+  const v = deliveryView(d)
+  return `<button type="button" class="liveRow" data-fiche="delivery:${esc(v.id)}">
+    <span class="liveNum"><b>${esc(v.value)}</b><small>${esc(v.theme)}</small></span>
+    <span class="liveTxt"><b>${esc(v.zone)}</b><small>${esc(v.agent)} · ${esc(v.bureau)} · ${esc(v.atText)}</small></span>
+  </button>`
 }
-function setCard(id, value, subHtml, label) {
-  const sig = JSON.stringify([value, subHtml, label])
-  const c = el(id)
-  if (c.dataset.sig === sig) return
-  c.dataset.sig = sig
-  c.innerHTML = `<small>${esc(label)}</small><strong>${esc(value)}</strong><span>${subHtml}</span>`
+function deliveryListRow(d) {
+  const v = deliveryView(d)
+  return `<button type="button" class="prodRow" data-fiche="delivery:${esc(v.id)}">
+    <span class="prodNum"><b>${esc(v.value)}</b><small>${esc(v.theme)}</small></span>
+    <span class="prodTxt"><b>${esc(v.zone)}</b><small>${esc(v.agent)} · ${esc(v.bureau)} · ${esc(v.atText)}</small></span>
+  </button>`
 }
-
-function clientRate() {
-  const now = Date.now()
-  const snaps = state.snaps.filter(s => fin(s.total) && now - s.t <= 5 * 60000)
-  if (snaps.length < 2) return null
-  const first = snaps[0], last = snaps[snaps.length - 1]
-  const ms = last.t - first.t
-  const diff = last.total - first.total
-  if (ms < 15000 || diff <= 0) return null
-  return { perMinute: diff / (ms / 60000), deliveries: diff, minutes: ms / 60000 }
+function linkBtn(kind, id, label, sub = '') {
+  if (id == null || id === '') return `<span class="chainMiss"><small>${esc(sub || kind)}</small><b>${esc(label || DASH)}</b></span>`
+  return `<button type="button" class="prodLink" data-fiche="${esc(kind + ':' + id)}"><small>${esc(sub || kind)}</small><b>${esc(label || DASH)}</b></button>`
 }
-
-function statusText() {
-  if (state.error && state.prod) return `Connexion interrompue · dernière lecture à ${clock(state.lastOk) || '—'} (${utcClock(state.lastOk) || '—'})`
-  if (state.error) return `Lecture impossible : ${state.error}`
-  if (!state.prod) return 'Lecture de la production…'
-  return `Mis à jour à ${clock(Date.now())} · actualisation automatique toutes les 8 s`
+function sourceLinks(url) {
+  if (!url) return '<p class="muted">Aucune URL de source enregistrée.</p>'
+  return String(url).split(/\s*;\s*/).filter(Boolean).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)} ↗</a>`).join('<br>')
 }
-
-// Durée réelle d'arrêt depuis la dernière livraison ; null tant qu'on n'a pas dépassé
-// la fenêtre de mesure du débit (5 min) ou sans date connue.
-function stoppedSince(last) {
-  const d = asDate(last)
-  if (!d) return null
-  const ms = Date.now() - d.getTime()
-  if (!Number.isFinite(ms)) return null
-  const m = Math.floor(ms / 60000)
-  if (m < 5) return null
-  if (m < 60) return `à l'arrêt depuis ${m} min`
-  const h = Math.floor(m / 60), r = m % 60
-  if (h < 48) return `à l'arrêt depuis ${h} h${r ? ' ' + r + ' min' : ''}`
-  return `à l'arrêt depuis ${Math.floor(h / 24)} j`
-}
-
-function renderCards(p) {
-  const total = fin(p.total) ? num(p.total) : null
-  setCard('cardTotal', total || '—',
-    p.lastDeliveredAt ? `dernière livraison ${ageSpan(p.lastDeliveredAt)}` : 'aucune livraison datée',
-    'Livraisons livrées')
-  const measured = p.rate && fin(p.rate.perMinute) ? p.rate : clientRate()
-  const r = measured && measured.perMinute > 0 ? measured : null
-  const stopped = !r ? stoppedSince(p.lastDeliveredAt) : null
-  const rateValue = r ? `${num(r.perMinute)} livraison/min` : stopped ? '0 livraison/min' : '—'
-  const rateSub = r
-    ? `sur ${num(r.minutes) ?? '—'} min · ${num(r.deliveries) ?? '—'} livraison(s)`
-    : stopped || (fin(p.total) && p.total === 0 ? 'aucune livraison enregistrée' : 'mesure en cours sur les dernières minutes')
-  setCard('cardRate', rateValue, rateSub, 'Débit mesuré')
-  const d = p.discovery
-  const pm = fin(d?.pendingMeasures) ? num(d.pendingMeasures) : null
-  const pz = fin(d?.pendingZones) ? num(d.pendingZones) : null
-  const pt = fin(d?.pendingThemes) ? num(d.pendingThemes) : null
-  setCard('cardQueue', pm != null ? `${pm} mesures` : '—',
-    d ? `${pz ?? '—'} zone(s) · ${pt ?? '—'} thème(s)${d.next?.title ? ' · prochain : ' + esc(d.next.title) : ''}` : 'découverte indisponible',
-    'File restante')
-  const lc = p.lastCycle && p.lastCycle.id != null ? p.lastCycle : null
-  setCard('cardCycle', lc ? `n°${esc(lc.id)}` : '—',
-    lc ? [ageSpan(lc.at, 'heure inconnue'), `${num(lc.deliveries) ?? '—'} livraison(s)`, `${num(lc.incidents) ?? '—'} incident(s)`].join(' · ') : 'aucun cycle enregistré',
-    'Dernier cycle')
-  el('cardCycle').title = lc ? 'Dernier cycle en UTC : ' + (utcClock(lc.at) || 'heure inconnue') : ''
-  el('cardTotal').title = p.lastDeliveredAt ? 'Dernière livraison en UTC : ' + (utcClock(p.lastDeliveredAt) || 'heure inconnue') : ''
-}
-
-function lastDeliveryLine(d, { withButton = true } = {}) {
-  if (!d) return ''
-  const z = d.zone || {}
-  return `<div class="last">
-    <small>Dernière livraison</small>
-    <b>${esc(zoneName(z))} <span class="muted">· ${esc(typeLabel(z.type))}</span></b>
-    <span>${esc(d.theme || 'thème inconnu')} · <b>${esc(num(d.value) ?? '—')} ${esc(d.unit || '')}</b></span>
-    <small>${esc(sourceName(d.source))}${d.writtenAt ? ' · ' + ageSpan(d.writtenAt) : ''}</small>
-    ${withButton ? `<button type="button" class="btn small ghost" data-open="${esc(d.id)}">Fiche ATLAS</button>` : ''}
-  </div>`
-}
-
-function renderWork(p) {
-  const w = p.working || {}
-  const tasks = Array.isArray(w.openTasks) ? w.openTasks : []
-  const agents = Array.isArray(w.agents) ? w.agents : []
-  const lc = p.lastCycle
-  const parts = []
-  for (const t of tasks) {
-    parts.push(`<article class="work">
-      <div class="workHead"><b>Tâche n°${esc(t.id)} · ${esc(t.titre || 'sans titre')}</b><span class="tag">${esc(etatLabels[t.etat] || t.etat || 'état inconnu')}</span></div>
-      <small>mise à jour ${ageSpan(t.maj)}${t.auteur ? ' · auteur ' + esc(t.auteur) : ''}${t.zone ? ' · ' + esc(zoneName(t.zone)) + ' (' + esc(typeLabel(t.zone.type)) + ')' : ''}</small>
-      <ol class="trace">${(t.roles || []).map(r => `<li class="${r.latest && r.latest.ok === 0 ? 'ko' : 'ok'}"><b>${esc(r.name)}</b>${r.bureau?.label ? ' · ' + esc(r.bureau.label) : ''} · ${esc(r.titre || '')}${r.latest ? ' — ' + esc(String(r.latest.detail || r.latest.action || '').slice(0, 220)) : ' — en attente'}</li>`).join('') || (t.latest ? `<li>${esc(t.latest.name)} · ${esc(String(t.latest.detail || '').slice(0, 220))}</li>` : '<li>En attente de la première étape.</li>')}</ol>
-    </article>`)
-  }
-  for (const a of agents) {
-    const agent = a.agent || {}
-    parts.push(`<article class="work">
-      <div class="workHead"><b>${esc(agent.name || 'agent inconnu')}</b><span class="tag ${esc(a.status || '')}">${esc(stateLabels[a.status] || a.status || 'état inconnu')}${a.live ? ' · en direct' : ''}</span></div>
-      <small>${esc(a.bureau?.label || 'bureau inconnu')}${agent.role ? ' · ' + esc(agent.role) : ''}${a.at ? ' · ' + ageSpan(a.at) : ''}</small>
-      <p class="action"><b>${esc(a.action || 'action inconnue')}</b>${a.detail ? ' — ' + esc(String(a.detail).slice(0, 260)) : ''}</p>
-      ${(a.task || a.zone) ? `<div class="chips">${a.task ? `<span class="chip">Tâche n°${esc(a.task.id)} · ${esc(a.task.titre || '')}</span>` : ''}${a.zone ? `<span class="chip">${esc(zoneName(a.zone))} · ${esc(typeLabel(a.zone.type))}</span>` : ''}</div>` : ''}
-      ${lastDeliveryLine(a.lastDelivery)}
-    </article>`)
-  }
-  const html = parts.length
-    ? `<div class="grid">${parts.join('')}</div>`
-    : `<p class="muted">${lc && lc.id != null ? `Personne ne travaille en ce moment. Dernier cycle : n°${esc(lc.id)} ${ageSpan(lc.at, '')}.` : 'Aucune activité enregistrée pour le moment.'}</p>`
-  setSection('work', JSON.stringify([tasks, agents, lc?.id ?? null]), html)
-}
-
-function renderAgents(p) {
-  const bureaux = (Array.isArray(p.bureaux) ? p.bureaux : []).filter(b => fin(b.count) && b.count > 0)
-  const agents = Array.isArray(p.agents) ? p.agents : []
-  if (!bureaux.length) {
-    setSection('agents', 'empty', '<p class="muted">Aucune livraison par bureau pour le moment.</p>')
-    return
-  }
-  const cards = bureaux.map(b => {
-    const people = agents.filter(a => a.bureau?.id === b.id && fin(a.count) && a.count > 0)
-    return `<article class="bureau">
-      <div class="workHead"><b>${esc(b.label || b.id)}</b><span class="tag">${num(b.count)} livraison(s)</span></div>
-      <small>${people.length} agent(s) producteur(s)</small>
-      ${people.map(a => `<div class="agentRow">
-        <div class="agentName"><b>${esc(a.name || a.id)}</b><small>${esc(a.role || '')}${a.lastAt ? ' · dernière action ' + ageSpan(a.lastAt) : ''}</small></div>
-        ${lastDeliveryLine(a.lastDelivery)}
-      </div>`).join('')}
-    </article>`
-  }).join('')
-  setSection('agents', JSON.stringify(bureaux.map(b => [b.id, b.count, agents.filter(a => a.bureau?.id === b.id).map(a => [a.id, a.count, a.lastDelivery?.id || null])])), `<div class="grid">${cards}</div>`)
-}
-
-function rowHtml(d, layerUrl) {
-  const z = d.zone || {}
-  const agent = d.agent || {}, bureau = d.bureau || {}
-  return `<article class="row" data-id="${esc(d.id)}">
-    <div class="rowMain">
-      <div class="rowZone"><b>${esc(zoneName(z))}</b><small>${esc(zoneMeta(z))}</small></div>
-      <div class="rowMid"><span class="theme">${esc(d.theme || 'thème inconnu')}</span><small>${esc(agent.name || 'agent inconnu')} · ${esc(bureau.label || 'bureau inconnu')}</small></div>
-    </div>
-    <div class="rowMeasure"><b>${esc(num(d.value) ?? '—')}</b><small>${esc(d.unit || '')}</small><small${d.measuredAt ? ` title="UTC : ${esc(utcClock(d.measuredAt) || '—')}"` : ''}>${d.measuredAt ? 'mesuré le ' + esc(fullTime(d.measuredAt) || '—') : 'date inconnue'}</small><small>écrit ${ageSpan(d.writtenAt)}</small></div>
-    <div class="rowActions">
-      <button type="button" class="btn small" data-open="${esc(d.id)}">Fiche ATLAS</button>
-      ${layerUrl ? `<a class="btn small ghost" href="${esc(layerUrl)}" target="_blank" rel="noopener noreferrer">Calque ATLAS ↗</a>` : ''}
-    </div>
-  </article>`
-}
-
-function renderFeed(p) {
-  const recent = Array.isArray(p.recent) ? p.recent : []
-  const feed = el('feed')
-  const note = el('feedNote')
-  const noteText = recent.length ? `${recent.length} dernières sur ${num(p.total) ?? '—'} livraison(s)` : ''
-  if (note.textContent !== noteText) note.textContent = noteText
-  if (!recent.length) {
-    if (state.sections.feed !== 'empty') { state.sections.feed = 'empty'; feed.innerHTML = '<p class="muted">Aucune livraison pour le moment.</p>' }
-    return
-  }
-  const sig = JSON.stringify(recent.map(d => [d.id, d.value, d.unit, d.theme, d.zone?.title, d.zone?.type, d.zone?.country, d.agent?.name, d.bureau?.label, d.writtenAt, d.atlas?.layerUrl]))
-  if (state.sections.feed === sig) return
-  state.sections.feed = sig
-  const beforeH = feed.scrollHeight
-  const feedAbove = feed.getBoundingClientRect().top < 0
-  // Le flux garde un nombre fixe de lignes : sa hauteur ne change pas quand de nouvelles
-  // livraisons s'ajoutent en tête. On ancre la première ligne visible par son identifiant
-  // et on la remet à la même hauteur à l'écran après le rendu.
-  const anchor = feedAbove ? [...feed.children].find(r => r.getBoundingClientRect().bottom > 0) : null
-  const anchorId = anchor?.dataset.id || ''
-  const anchorTop = anchor ? anchor.getBoundingClientRect().top : null
-  feed.innerHTML = recent.map(d => rowHtml(d, d.atlas?.layerUrl || '')).join('')
-  const delta = feed.scrollHeight - beforeH
-  const same = anchorId ? [...feed.children].find(r => r.dataset.id === anchorId) : null
-  if (same && anchorTop != null) {
-    const drift = same.getBoundingClientRect().top - anchorTop
-    if (Math.abs(drift) > 0.5) window.scrollBy(0, drift)
-  } else if (delta && feedAbove) window.scrollBy(0, delta)
-}
-
-function render() {
-  const p = state.prod
-  el('status').textContent = statusText()
-  el('status').title = state.lastOk ? 'Heure UTC : ' + (utcClock(state.lastOk) || '—') : ''
-  el('status').classList.toggle('err', Boolean(state.error))
-  if (!p) {
-    if (state.error) {
-      setSection('work', 'err', '<p class="muted">La production ne répond pas pour le moment.</p>')
-      setSection('agents', 'err', '')
-      setSection('feed', 'err', '')
-      el('feedNote').textContent = ''
-    }
-    return
-  }
-  renderCards(p)
-  renderWork(p)
-  renderAgents(p)
-  renderFeed(p)
-}
-
 function mapSvg(geometry) {
   const rings = []
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, total = 0
@@ -284,7 +69,7 @@ function mapSvg(geometry) {
       if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y
     }
   }
-  if (!rings.length || !Number.isFinite(minX)) return ''
+  if (!rings.length || !Number.isFinite(minX)) return '<p class="muted">Contour reçu sans coordonnées lisibles.</p>'
   const W = 620, pad = 8
   const spanX = Math.max(1e-9, maxX - minX), spanY = Math.max(1e-9, maxY - minY)
   const H = Math.round(Math.min(420, Math.max(170, W * spanY / spanX)))
@@ -299,123 +84,424 @@ function mapSvg(geometry) {
     }
     if (pts.length >= 3) { path += 'M' + pts.join(' L') + ' Z'; drawn += pts.length }
   }
-  return `<svg class="map" viewBox="0 0 ${W} ${H}" role="img" aria-label="Contour ATLAS de la zone"><path d="${path}" fill="#2f7f86" fill-opacity="0.72" stroke="#a8f2db" stroke-width="0.9" fill-rule="evenodd"/></svg><small>Aperçu ${num(drawn)} points dessinés sur ${num(total)} reçus.</small>`
+  return `<svg class="map" viewBox="0 0 ${W} ${H}" role="img" aria-label="Contour ATLAS de la zone"><path d="${path}" fill="#2f7f86" fill-opacity="0.72" stroke="#a8f2db" stroke-width="0.9" fill-rule="evenodd"/></svg><small>Aperçu ${num(drawn) || DASH} points dessinés sur ${num(total) || DASH} reçus.</small>`
 }
 
-function sourceLinks(url) {
-  if (!url) return '<p class="muted">Aucune URL de source enregistrée.</p>'
-  return String(url).split(/\s*;\s*/).filter(Boolean).map(u => {
-    const href = /^https?:\/\//.test(u) ? u : u
-    return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(u)} ↗</a>`
-  }).join(' ')
+// ── Fiche unique : livraison, agent, bureau, zone, source, tâche, mesure ATLAS ──
+const ficheState = { dlg: null, body: null, stack: [], seq: 0, data: null, atlas: null, atlasError: '', loading: false, error: '', measureFocus: false }
+
+function ensureFiche() {
+  if (ficheState.dlg) return
+  const dlg = document.createElement('dialog')
+  dlg.id = 'fiche'
+  dlg.setAttribute('aria-label', 'Fiche liée Idle City')
+  dlg.innerHTML = '<div id="ficheBody"></div>'
+  document.body.append(dlg)
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
+  dlg.addEventListener('close', () => { ficheState.stack = []; ficheState.data = null; ficheState.atlas = null; ficheState.measureFocus = false; if (ficheState.body) ficheState.body.innerHTML = '' })
+  ficheState.dlg = dlg
+  ficheState.body = dlg.querySelector('#ficheBody')
 }
 
-function renderFiche() {
-  const box = el('ficheBody')
-  const d = state.detail
-  const close = '<div class="ficheHead"><h2>Fiche de livraison ATLAS</h2><button type="button" class="btn ghost" data-close>Fermer ×</button></div>'
-  if (!d || d.loading) { box.innerHTML = close + '<p class="muted">Lecture de la fiche…</p>'; return }
-  if (d.error) { box.innerHTML = close + `<p class="errline">Fiche indisponible : ${esc(d.error)}</p>`; return }
-  const x = d.delivery, z = x.zone || {}, s = x.source || {}, at = d.atlas
-  const hasContour = Boolean(z.hasContour)
-  let atlasHtml = ''
-  // Calque en cache mais pipeline momentanément indisponible : la livraison peut manquer
-  // dans cette dernière lecture sans que ce soit un écart. On le dit sans alerter à tort.
-  const layerPending = Boolean(at && !at.noContour && !at.inLayer && at.layer?.stale)
-  if (d.atlasError) atlasHtml = `<p class="errline">Audit ATLAS indisponible : ${esc(d.atlasError)}</p>`
-  else if (at) {
-    if (at.noContour) atlasHtml += `<p class="okline">Zone sans contour (position seule) : absente du calque dessiné ; audit noContour, aucun contour livré.</p>`
-    else if (layerPending) atlasHtml += `<p class="muted">Calque ATLAS en cours d'actualisation${at.layer?.readAt ? ' (dernière lecture ' + esc(fullTime(at.layer.readAt) || clock(at.layer.readAt) || '—') + ')' : ''} : cette livraison n'y figure pas encore. L'audit ATLAS sera complet à la prochaine lecture.</p>`
-    else atlasHtml += `<p class="${at.same ? 'okline' : 'errline'}">${at.same ? 'Identique au calque ATLAS' : 'Écart avec le calque ATLAS'} · ${num(at.layer?.count ?? null) ?? '—'} entrées dans le calque · géométrie embarquée : ${at.layer?.embedsGeometry ? 'oui' : 'non'}</p>`
-    if (!layerPending) atlasHtml += `<ul class="checks">${(at.checks || []).map(c => `<li class="${c.ok ? 'ok' : 'ko'}"><b>${esc(c.field)}</b> — Idle City : ${esc(c.local ?? '—')} · ATLAS : ${esc(c.atlas ?? '—')} ${c.ok ? '✓' : '✗'}</li>`).join('')}</ul>`
+export function openFiche(kind, id, { push = false } = {}) {
+  if (kind === 'measure') kind = 'delivery'
+  ensureFiche()
+  const k = String(kind || '').trim()
+  const cleanId = String(id ?? '')
+  if (!k || !cleanId) return
+  if (!push) ficheState.stack = []
+  const top = ficheState.stack.at(-1)
+  if (!top || top.kind !== k || top.id !== cleanId) ficheState.stack.push({ kind: k, id: cleanId })
+  ficheState.error = ''
+  ficheState.atlas = null
+  ficheState.atlasError = ''
+  ficheState.measureFocus = k === 'delivery'
+  if (!ficheState.dlg.open) ficheState.dlg.showModal()
+  loadFiche()
+}
+
+function ficheBack() {
+  if (ficheState.stack.length <= 1) { ficheState.dlg?.close(); return }
+  ficheState.stack.pop()
+  loadFiche()
+}
+
+async function loadFiche() {
+  const top = ficheState.stack.at(-1)
+  if (!top) return
+  const seq = ++ficheState.seq
+  ficheState.loading = true
+  ficheState.error = ''
+  ficheState.atlas = null
+  ficheState.atlasError = ''
+  renderFiche()
+  try {
+    const r = await fetch('/api/ville/edict/production?kind=' + encodeURIComponent(top.kind) + '&id=' + encodeURIComponent(top.id), { cache: 'no-store' })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok || j.ok === false) throw Error(j.error || ('HTTP ' + r.status))
+    if (seq !== ficheState.seq) return
+    ficheState.data = j
+    ficheState.loading = false
+    renderFiche()
+    if (top.kind === 'delivery') {
+      const hasContour = Boolean(j.delivery?.zone?.hasContour)
+      try {
+        const ar = await fetch('/api/ville/edict/atlas?id=' + encodeURIComponent(top.id) + (hasContour ? '&geometry=1' : ''), { cache: 'no-store' })
+        const atlas = await ar.json().catch(() => ({}))
+        if (seq !== ficheState.seq) return
+        if (!ar.ok || atlas.ok === false) ficheState.atlasError = atlas.error || ('HTTP ' + ar.status)
+        else ficheState.atlas = atlas
+      } catch (e) { ficheState.atlasError = String(e?.message || e) }
+      if (seq === ficheState.seq) renderFiche()
+    }
+  } catch (e) {
+    if (seq !== ficheState.seq) return
+    ficheState.loading = false
+    ficheState.error = String(e?.message || e)
+    renderFiche()
+  }
+}
+
+function atlasBlock(d, x) {
+  const at = ficheState.atlas
+  let html = `<article class="atlas prodAtlas" id="ficheAtlas"><h3>Mesure sur la carte ATLAS</h3>
+    <p class="muted">La carte ATLAS reçoit le calque (<code>/api/pipeline/deliveries/layer</code>) sans les géométries ; le contour est servi à la demande par <code>${esc((at && at.geometryUrl) || x.atlas?.geometryUrl || DASH)}</code>.</p>`
+  if (ficheState.atlasError) html += `<p class="errline">Audit ATLAS indisponible : ${esc(ficheState.atlasError)}</p>`
+  else if (!at) html += `<p class="muted">Lecture du calque et du contour ATLAS…</p>`
+  else {
+    const layerPending = Boolean(!at.noContour && !at.inLayer && at.layer?.stale)
+    if (at.noContour) html += `<p class="okline">Zone sans contour (position seule) : absente du calque dessiné, aucun contour livré · ${esc(numDash(at.layer?.count ?? null))} entrées dans le calque · géométrie embarquée : ${at.layer?.embedsGeometry ? 'oui' : 'non'}</p>`
+    else if (layerPending) html += `<p class="muted">Calque ATLAS en cours d'actualisation${at.layer?.readAt ? ' (dernière lecture ' + esc(whenDash(at.layer.readAt)) + ')' : ''} : cette livraison n'y figure pas encore.</p>`
+    else html += `<p class="${at.same ? 'okline' : 'errline'}">${at.same ? 'Identique au calque ATLAS' : 'Écart avec le calque ATLAS'} · feature ${esc(at.layer?.feature?.id || DASH)} · ${esc(numDash(at.layer?.count ?? null))} entrées dans le calque · géométrie embarquée : ${at.layer?.embedsGeometry ? 'oui' : 'non'}</p>`
+    if (!layerPending) html += `<ul class="checks prodChecks">${(at.checks || []).map(c => `<li class="${c.ok ? 'ok' : 'ko'}"><b>${esc(c.field)}</b> — Idle City : ${esc(c.local ?? DASH)} · ATLAS : ${esc(c.atlas ?? DASH)} ${c.ok ? '✓' : '✗'}</li>`).join('')}</ul>`
+    if (at.layer?.feature?.name) html += `<p class="muted">${esc(at.layer.feature.name)}${at.layer.feature.contour ? ' · ' + esc(at.layer.feature.contour) : ''}</p>`
     const g = at.geometry
     if (g) {
-      if (g.ok === false) atlasHtml += `<p class="errline">${esc(g.error || 'Contour indisponible')}</p>`
-      else if (!g.available) atlasHtml += `<p class="muted">${esc(g.message || 'Aucun contour livré pour cette zone.')}</p>`
+      if (g.ok === false) html += `<p class="errline">${esc(g.error || 'Contour indisponible')}</p>`
+      else if (!g.available) html += `<p class="muted">${esc(g.message || 'Aucun contour livré pour cette zone (position seule).')}</p>`
       else {
-        atlasHtml += `<p class="${g.same ? 'okline' : 'errline'}">Contour reçu : ${num(g.points) ?? '—'} points · Idle City : ${num(z.geometryPoints) ?? '—'} · ${g.same ? 'identique' : 'écart'}</p>`
-        atlasHtml += `<ul class="checks">${(g.checks || []).map(c => `<li class="${c.ok ? 'ok' : 'ko'}"><b>${esc(c.field)}</b> — ${esc(c.local ?? '—')} / ${esc(c.atlas ?? '—')} ${c.ok ? '✓' : '✗'}</li>`).join('')}</ul>`
-        atlasHtml += mapSvg(g.geometry)
+        html += `<p class="${g.same ? 'okline' : 'errline'}">Mesure sur la carte : ${esc(numDash(g.points))} points · Idle City : ${esc(numDash(x.zone?.geometryPoints ?? null))} · ${g.same ? 'identique' : 'écart'}</p>`
+        html += `<ul class="checks prodChecks">${(g.checks || []).map(c => `<li class="${c.ok ? 'ok' : 'ko'}"><b>${esc(c.field)}</b> — ${esc(c.local ?? DASH)} / ${esc(c.atlas ?? DASH)} ${c.ok ? '✓' : '✗'}</li>`).join('')}</ul>`
+        html += mapSvg(g.geometry)
+        html += `<p class="muted">${esc(g.geometryType || DASH)} · zones liées : ${esc((g.ids || []).join(', ') || DASH)} · <code>${esc(g.geometryUrl || DASH)}</code></p>`
       }
+    } else if (at.noContour) {
+      html += `<p class="muted">Aucun contour à dessiner : la mesure existe en position seule.</p>`
     }
   }
   const layerUrl = at?.layer?.url || x.atlas?.layerUrl || ''
-  const geometryUrl = hasContour ? (at?.geometryUrl || x.atlas?.geometryUrl || '') : ''
-  box.innerHTML = `${close}
-    <article class="fact">
-      <small>Mesure</small><b class="big">${esc(num(x.value) ?? '—')} ${esc(x.unit || '')}</b>
-      <span>Thème ${esc(x.theme || 'inconnu')} · mesurée le ${esc(fullTime(x.measuredAt) || '—')} · écrite le ${esc(fullTime(x.writtenAt) || '—')}</span>
-      <small class="mono">${esc(x.id)}</small>
-    </article>
-    <div class="facts">
-      <div><small>Zone</small><b>${esc(zoneName(z))}</b><span>${esc(zoneMeta(z))}</span></div>
-      <div><small>Agent</small><b>${esc(x.agent?.name || x.agent?.id || '—')}</b><span>${esc(x.agent?.role || '')}</span></div>
-      <div><small>Bureau</small><b>${esc(x.bureau?.label || x.bureau?.id || '—')}</b></div>
-      <div><small>Tâche</small><b>${x.task ? 'n°' + esc(x.task.id) : 'non liée'}</b><span>${esc(x.task?.titre || '')}</span></div>
-    </div>
-    <article>
-      <small>Source</small>
-      <p>${sourceLinks(s.url)}</p>
-      <small>${esc([s.name, s.dataset, s.file, s.licence].filter(Boolean).join(' · '))}</small>
-    </article>
-    <article class="atlas">
-      <h3>Calque et contour ATLAS</h3>
-      ${atlasHtml || '<p class="muted">Audit non demandé.</p>'}
-      <div class="bar">
-        ${layerUrl ? `<a class="btn small ghost" href="${esc(layerUrl)}" target="_blank" rel="noopener noreferrer">Calque ATLAS ↗</a>` : ''}
-        ${geometryUrl ? `<a class="btn small ghost" href="${esc(geometryUrl)}" target="_blank" rel="noopener noreferrer">Contour ATLAS ↗</a>` : ''}
-      </div>
-    </article>`
+  const geometryUrl = at?.geometryUrl || x.atlas?.geometryUrl || ''
+  html += `<div class="bar">${layerUrl ? `<a class="btn small ghost" href="${esc(layerUrl)}" target="_blank" rel="noopener noreferrer">Calque ATLAS ↗</a>` : ''}${geometryUrl ? `<a class="btn small ghost" href="${esc(geometryUrl)}" target="_blank" rel="noopener noreferrer">Contour ATLAS ↗</a>` : ''}</div></article>`
+  return html
 }
 
-async function openFiche(id) {
-  const dlg = el('fiche')
-  state.detailId = id
-  state.detail = { loading: true }
-  renderFiche()
-  if (!dlg.open) dlg.showModal()
-  try {
-    const r = await fetch('/api/ville/edict/production?kind=delivery&id=' + encodeURIComponent(id), { cache: 'no-store' })
-    const j = await r.json().catch(() => ({}))
-    if (!r.ok || j.ok === false) throw Error(j.error || ('HTTP ' + r.status))
-    const delivery = j.delivery
-    const hasContour = Boolean(delivery.zone?.hasContour)
-    let atlas = null, atlasError = ''
-    try {
-      const ar = await fetch('/api/ville/edict/atlas?id=' + encodeURIComponent(id) + (hasContour ? '&geometry=1' : ''), { cache: 'no-store' })
-      atlas = await ar.json().catch(() => ({}))
-      if (!ar.ok || atlas.ok === false) atlasError = atlas.error || ('HTTP ' + ar.status)
-    } catch (e) { atlasError = String(e?.message || e) }
-    if (state.detailId !== id) return
-    state.detail = { loading: false, delivery, atlas, atlasError }
-    renderFiche()
-  } catch (e) {
-    if (state.detailId !== id) return
-    state.detail = { loading: false, error: String(e?.message || e) }
-    renderFiche()
+function chainHtml(d) {
+  const links = chainLinks(d)
+  return `<nav class="chain" aria-label="Chaîne source, tâche, agent, bureau, livraison, zone, mesure">${links.map(l => {
+    if (l.kind === 'measure') return `<button type="button" class="chainStep" data-atlas-focus><small>${esc(l.sub)}</small><b>${esc(l.label)}</b></button>`
+    if (l.kind === 'delivery') return `<span class="chainStep current" aria-current="step"><small>${esc(l.sub)}</small><b>${esc(l.label)}</b></span>`
+    if (!l.id) return `<span class="chainStep miss"><small>${esc(l.sub)}</small><b>${DASH}</b></span>`
+    return `<button type="button" class="chainStep" data-fiche="${esc(l.kind + ':' + l.id)}"><small>${esc(l.sub)}</small><b>${esc(l.label)}</b></button>`
+  }).join('<span class="chainArrow" aria-hidden="true">→</span>')}</nav>`
+}
+
+function ficheDelivery(d, atlasData) {
+  const x = d.delivery || {}
+  const v = deliveryView(x)
+  const z = x.zone || {}, s = x.source || {}
+  return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Livraison · ${esc(v.zone)}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
+    ${chainHtml(x)}
+    <article class="fact"><small>Mesure livrée</small><b class="big">${esc(valueDash(x.value, x.unit))}</b><span>Thème ${esc(dash(x.theme))} · mesurée le ${esc(whenDash(x.measuredAt))} · écrite le ${esc(whenDash(x.writtenAt))}</span><small class="mono">${esc(dash(x.id))}</small></article>
+    <div class="prodLinks facts">
+      ${linkBtn('agent', x.agent?.id, x.agent?.name || x.agent?.id || DASH, 'agent')}
+      ${linkBtn('bureau', x.bureau?.id, x.bureau?.label || x.bureau?.id || DASH, 'bureau')}
+      ${linkBtn('task', x.task?.id != null ? String(x.task.id) : '', x.task ? 'Tâche n°' + x.task.id + (x.task.titre ? ' · ' + x.task.titre : '') : DASH, 'tâche')}
+      ${linkBtn('zone', z.key, zoneName(z), 'zone')}
+      ${linkBtn('source', s.key, sourceName(s), 'source')}
+      <div><small>Destination</small><b>${esc(v.zone)}</b><span>${esc(zoneMeta(z))} · fichier ${esc(dash(x.fichier))}</span></div>
+    </div>
+    <article><small>Source · URL</small><p>${sourceLinks(s.url)}</p><small>${esc([s.file, s.licence, s.releve ? 'relevé ' + s.releve : ''].filter(Boolean).join(' · ') || DASH)}</small></article>
+    <div class="bar">
+      ${x.agent?.id ? `<button type="button" class="btn small" data-open-ville-agent="${esc(x.agent.id)}">Ouvrir le fil de ${esc(x.agent.name || x.agent.id)}</button>` : ''}
+      ${x.bureau?.id ? `<button type="button" class="btn small ghost" data-visit-bureau="${esc(x.bureau.id)}">Visiter le bureau en ville</button>` : ''}
+    </div>
+    ${atlasBlock(x, atlasData || {})}`
+}
+
+function ficheAgent(d) {
+  const a = d.agent || {}
+  return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Agent · ${esc(dash(a.name))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
+    <article class="fact"><small>Rôle</small><b>${esc(dash(a.role))}</b><span>${esc(dash(a.bureau?.label))} · ${esc(prodStateLabels[a.status] || dash(a.status))} · ${esc(dash(a.lastAction))}${a.lastAt ? ' · ' + esc(whenDash(a.lastAt)) : ''}</span>${a.lastResult ? `<small>Dernier résultat : ${esc(a.lastResult)}</small>` : ''}</article>
+    <div class="bar">
+      ${a.bureau?.id ? `<button type="button" class="btn small" data-fiche="bureau:${esc(a.bureau.id)}">Bureau ${esc(a.bureau.label || a.bureau.id)}</button>` : ''}
+      ${a.id ? `<button type="button" class="btn small ghost" data-open-ville-agent="${esc(a.id)}">Ouvrir son fil</button>` : ''}
+      ${a.id ? `<button type="button" class="btn small ghost" data-focus-agent="${esc(a.id)}">Voir dans la ville</button>` : ''}
+    </div>
+    <h3>Livraisons produites · ${esc(countDash(d.count))}</h3>
+    <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : '<p class="muted">Aucune livraison ATLAS pour cet agent.</p>'}</div>`
+}
+
+function ficheBureau(d) {
+  const b = d.bureau || {}
+  return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Bureau · ${esc(dash(b.label))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
+    <article class="fact"><small>Lieu</small><b>${esc(dash(b.building))}${b.room ? ' · ' + esc(b.room) : ''}</b><span>${esc(dash(b.mission))}</span><small>${esc(dash(b.id))}</small></article>
+    <div class="bar">${b.id ? `<button type="button" class="btn small" data-visit-bureau="${esc(b.id)}">Visiter le bureau en ville</button>` : ''}</div>
+    <h3>Agents du bureau · ${esc(countDash((d.agents || []).length))}</h3>
+    <div class="prodChips">${(d.agents || []).map(a => `<button type="button" class="chip prodCount" data-fiche="agent:${esc(a.id)}"><b>${esc(countDash(a.count))}</b> ${esc(dash(a.name))}<small>${esc(dash(a.role))}</small></button>`).join('') || '<span class="muted">Aucun agent producteur.</span>'}</div>
+    <h3>Livraisons produites · ${esc(countDash(d.count))}</h3>
+    <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : '<p class="muted">Aucune livraison ATLAS pour ce bureau.</p>'}</div>`
+}
+
+function ficheZone(d) {
+  const z = d.zone || {}
+  return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Zone · ${esc(zoneName(z))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
+    <article class="fact"><small>Zone</small><b>${esc(zoneName(z))}</b><span>${esc(zoneMeta(z))}</span><small>Contour : ${z.hasContour ? esc(numDash(z.geometryPoints)) + ' points' : 'aucun contour livré'}</small>${z.contourSource?.url ? `<small><a href="${esc(z.contourSource.url)}" target="_blank" rel="noopener noreferrer">source du contour ↗</a> · ${esc(dash(z.contourSource.dataset))} ${esc(dash(z.contourSource.level))}</small>` : ''}</article>
+    <h3>Mesures livrées pour cette zone · ${esc(countDash(d.count))}</h3>
+    <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : `<p class="muted">${esc(d.message || 'Aucune mesure pour le moment.')}</p>`}</div>`
+}
+
+function ficheSource(d) {
+  const s = d.source || {}
+  return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Source · ${esc(sourceName(s))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
+    <article class="fact"><small>Source réelle</small><b>${esc(sourceName(s))}</b><span>${esc(dash(s.dataset))} · ${esc(dash(s.licence))}${s.releve ? ' · relevé ' + esc(s.releve) : ''}</span><p>${sourceLinks(s.url)}</p><small>${esc(countDash(d.count))} livraison(s) · ${Object.entries(s.themes || {}).map(([k, n]) => esc(k) + ' ' + esc(countDash(n))).join(' · ') || DASH} · ${esc(countDash(s.zones))} zone(s)</small></article>
+    <h3>Livraisons produites · ${esc(countDash(d.count))}</h3>
+    <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : '<p class="muted">Aucune livraison pour cette source.</p>'}</div>`
+}
+
+function ficheTask(d) {
+  const t = d.task || {}
+  return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Tâche n°${esc(dash(t.id))} · ${esc(dash(t.titre))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
+    <article class="fact"><small>État réel</small><b>${esc(etatLabels[t.etat] || dash(t.etat))}</b><span>auteur ${esc(dash(t.auteur))} · créée ${esc(whenDash(t.cree))} · mise à jour ${esc(whenDash(t.maj))}</span><small>${esc(dash(t.id))}</small></article>
+    ${t.rapport ? `<div class="rapport">${esc(t.rapport)}</div>` : ''}
+    <h3>Livraisons de cette tâche · ${esc(countDash(d.count))}</h3>
+    <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : `<p class="muted">${esc(d.message || 'Aucune livraison pour cette tâche.')}</p>`}</div>`
+}
+
+function renderFiche() {
+  if (!ficheState.body) return
+  const top = ficheState.stack.at(-1)
+  if (!top) { ficheState.body.innerHTML = ''; return }
+  if (ficheState.loading) {
+    ficheState.body.innerHTML = `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>← Retour</button><h2>${esc(top.kind)} · ${esc(top.id)}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div><p class="muted">Lecture de la fiche réelle…</p>`
+    return
+  }
+  if (ficheState.error) {
+    ficheState.body.innerHTML = `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>← Retour</button><h2>Fiche indisponible</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div><p class="errline">${esc(ficheState.error)}</p>`
+    return
+  }
+  const d = ficheState.data || {}
+  let html = ''
+  if (top.kind === 'delivery') html = ficheDelivery(d, ficheState.atlas)
+  else if (top.kind === 'agent') html = ficheAgent(d)
+  else if (top.kind === 'bureau') html = ficheBureau(d)
+  else if (top.kind === 'zone') html = ficheZone(d)
+  else if (top.kind === 'source') html = ficheSource(d)
+  else if (top.kind === 'task') html = ficheTask(d)
+  else html = `<p class="muted">Type de fiche inconnu : ${esc(top.kind)}</p>`
+  ficheState.body.innerHTML = html
+  if (ficheState.measureFocus && top.kind === 'delivery' && ficheState.atlas) {
+    ficheState.measureFocus = false
+    ficheState.body.querySelector('#ficheAtlas')?.scrollIntoView({ block: 'nearest' })
   }
 }
 
-async function refresh(force = false) {
-  if (state.loading && !force) return
-  state.loading = true
+// ── Atelier de production intégré (dialogue dans le jeu, pas une page séparée) ──
+const prodState = { dlg: null, body: null, prod: null, error: '', loading: false, lastOk: 0, snaps: [], timer: null, ageTimer: null }
+const REFRESH_MS = 8000
+
+function clientRate() {
+  const now = Date.now()
+  const snaps = prodState.snaps.filter(s => fin(s.total) && now - s.t <= 5 * 60000)
+  if (snaps.length < 2) return null
+  const first = snaps[0], last = snaps[snaps.length - 1]
+  const ms = last.t - first.t
+  const diff = last.total - first.total
+  if (ms < 15000 || diff <= 0) return null
+  return { perMinute: diff / (ms / 60000), deliveries: diff, minutes: ms / 60000 }
+}
+function stoppedSince(last) {
+  const d = asDate(last)
+  if (!d) return null
+  const ms = Date.now() - d.getTime()
+  if (!Number.isFinite(ms)) return null
+  const m = Math.floor(ms / 60000)
+  if (m < 5) return null
+  if (m < 60) return `à l'arrêt depuis ${m} min`
+  const h = Math.floor(m / 60), r = m % 60
+  if (h < 48) return `à l'arrêt depuis ${h} h${r ? ' ' + r + ' min' : ''}`
+  return `à l'arrêt depuis ${Math.floor(h / 24)} j`
+}
+function statusText() {
+  if (prodState.error && prodState.prod) return `Connexion interrompue · dernière lecture à ${clock(prodState.lastOk) || DASH} (${utcClock(prodState.lastOk) || DASH})`
+  if (prodState.error) return `Lecture impossible : ${prodState.error}`
+  if (!prodState.prod) return 'Lecture de la production…'
+  return `Mis à jour à ${clock(Date.now())} · actualisation automatique toutes les 8 s`
+}
+function cardHtml(label, value, sub) {
+  return `<article class="card"><small>${esc(label)}</small><strong>${esc(value)}</strong><span>${sub}</span></article>`
+}
+function renderCards(p) {
+  const total = fin(p.total) ? numDash(p.total) : DASH
+  const measured = p.rate && fin(p.rate.perMinute) ? p.rate : clientRate()
+  const r = measured && measured.perMinute > 0 ? measured : null
+  const stopped = !r ? stoppedSince(p.lastDeliveredAt) : null
+  const rateValue = r ? `${numDash(r.perMinute)} livraison/min` : stopped ? '0 livraison/min' : DASH
+  const rateSub = r ? `sur ${numDash(r.minutes)} min · ${numDash(r.deliveries)} livraison(s)` : stopped || (fin(p.total) && p.total === 0 ? 'aucune livraison enregistrée' : 'mesure en cours sur les dernières minutes')
+  const d = p.discovery
+  const pm = fin(d?.pendingMeasures) ? numDash(d.pendingMeasures) : DASH
+  const pz = fin(d?.pendingZones) ? numDash(d.pendingZones) : DASH
+  const pt = fin(d?.pendingThemes) ? numDash(d.pendingThemes) : DASH
+  const lc = p.lastCycle && p.lastCycle.id != null ? p.lastCycle : null
+  return cardHtml('Livraisons livrées', total, p.lastDeliveredAt ? `dernière livraison ${ageSpan(p.lastDeliveredAt)}` : 'aucune livraison datée')
+    + cardHtml('Débit mesuré', rateValue, esc(rateSub))
+    + cardHtml('File restante', pm !== DASH ? `${esc(pm)} mesures` : DASH, d ? `${esc(pz)} zone(s) · ${esc(pt)} thème(s)${d.next?.title ? ' · prochain : ' + esc(d.next.title) : ''}` : 'découverte indisponible')
+    + cardHtml('Dernier cycle', lc ? `n°${esc(lc.id)}` : DASH, lc ? [ageSpan(lc.at, 'heure inconnue'), `${numDash(lc.deliveries)} livraison(s)`, `${numDash(lc.incidents)} incident(s)`].join(' · ') : 'aucun cycle enregistré')
+}
+function lastDeliveryLine(d, { withButton = true } = {}) {
+  if (!d) return ''
+  const v = deliveryView(d)
+  return `<div class="last"><small>Dernière livraison</small><b>${esc(v.zone)} <span class="muted">· ${esc(typeLabel(d.zone?.type))}</span></b><span>${esc(v.theme)} · <b>${esc(v.value)}</b></span><small>${esc(v.source)}${d.writtenAt ? ' · ' + ageSpan(d.writtenAt) : ''}</small>${withButton ? `<button type="button" class="btn small ghost" data-fiche="delivery:${esc(v.id)}">Fiche ATLAS</button>` : ''}</div>`
+}
+function renderWork(p) {
+  const w = p.working || {}
+  const tasks = Array.isArray(w.openTasks) ? w.openTasks : []
+  const agents = Array.isArray(w.agents) ? w.agents : []
+  const lc = p.lastCycle
+  const parts = []
+  for (const t of tasks) {
+    parts.push(`<article class="work">
+      <div class="workHead"><button type="button" class="btn small ghost" data-fiche="task:${esc(t.id)}"><b>Tâche n°${esc(dash(t.id))} · ${esc(dash(t.titre))}</b></button><span class="tag">${esc(etatLabels[t.etat] || dash(t.etat))}</span></div>
+      <small>mise à jour ${ageSpan(t.maj)}${t.auteur ? ' · auteur ' + esc(t.auteur) : ''}</small>
+      <ol class="trace">${(t.roles || []).map(r => `<li class="${r.latest && r.latest.ok === 0 ? 'ko' : 'ok'}">${r.bureau?.id ? `<button type="button" class="chip" data-fiche="bureau:${esc(r.bureau.id)}">${esc(dash(r.bureau.label))}</button>` : `<b>${esc(dash(r.bureau?.label))}</b>`} · ${esc(dash(r.titre))}${r.latest ? ' — ' + esc(String(r.latest.detail || r.latest.action || DASH).slice(0, 180)) : ' — en attente'}</li>`).join('') || (t.latest ? `<li>${esc(dash(t.latest.name))} · ${esc(dash(t.latest.detail))}</li>` : '<li>En attente de la première étape.</li>')}</ol>
+    </article>`)
+  }
+  for (const a of agents) {
+    const agent = a.agent || {}
+    parts.push(`<article class="work">
+      <div class="workHead"><button type="button" class="btn small ghost" data-fiche="agent:${esc(agent.id)}"><b>${esc(dash(agent.name))}</b></button><span class="tag ${esc(a.status || '')}">${esc(prodStateLabels[a.status] || dash(a.status))}${a.live ? ' · en direct' : ''}</span></div>
+      <small>${a.bureau?.id ? `<button type="button" class="chip" data-fiche="bureau:${esc(a.bureau.id)}">${esc(dash(a.bureau.label))}</button>` : esc(dash(a.bureau?.label))}${agent.role ? ' · ' + esc(agent.role) : ''}${a.at ? ' · ' + ageSpan(a.at) : ''}</small>
+      <p class="action"><b>${esc(dash(a.action))}</b>${a.detail ? ' — ' + esc(String(a.detail).slice(0, 220)) : ''}</p>
+      ${(a.task || a.zone) ? `<div class="chips">${a.task ? `<button type="button" class="chip" data-fiche="task:${esc(a.task.id)}">Tâche n°${esc(a.task.id)} · ${esc(dash(a.task.titre))}</button>` : ''}${a.zone ? `<button type="button" class="chip" data-fiche="zone:${esc(a.zone.key)}">${esc(zoneName(a.zone))} · ${esc(typeLabel(a.zone.type))}</button>` : ''}</div>` : ''}
+      ${lastDeliveryLine(a.lastDelivery)}
+    </article>`)
+  }
+  return parts.length ? `<div class="grid">${parts.join('')}</div>` : `<p class="muted">${lc && lc.id != null ? `Personne ne travaille en ce moment. Dernier cycle : n°${esc(lc.id)} ${ageSpan(lc.at, '')}.` : 'Aucune activité enregistrée pour le moment.'}</p>`
+}
+function renderAgents(p) {
+  const bureaux = (Array.isArray(p.bureaux) ? p.bureaux : []).filter(b => fin(b.count) && b.count > 0)
+  const agents = Array.isArray(p.agents) ? p.agents : []
+  if (!bureaux.length) return '<p class="muted">Aucune livraison par bureau pour le moment.</p>'
+  return `<div class="grid">${bureaux.map(b => {
+    const people = agents.filter(a => a.bureau?.id === b.id && fin(a.count) && a.count > 0)
+    return `<article class="bureau">
+      <div class="workHead"><button type="button" class="btn small ghost" data-fiche="bureau:${esc(b.id)}"><b>${esc(dash(b.label || b.id))}</b></button><span class="tag">${esc(numDash(b.count))} livraison(s)</span></div>
+      <small>${people.length} agent(s) producteur(s)</small>
+      ${people.map(a => `<div class="agentRow"><button type="button" class="btn small ghost" data-fiche="agent:${esc(a.id)}"><b>${esc(dash(a.name || a.id))}</b></button><small>${esc(dash(a.role))}${a.lastAt ? ' · dernière action ' + ageSpan(a.lastAt) : ''}</small>${lastDeliveryLine(a.lastDelivery)}</div>`).join('')}
+    </article>`
+  }).join('')}</div>`
+}
+function rowHtml(d) {
+  const v = deliveryView(d)
+  const layerUrl = d.atlas?.layerUrl || ''
+  return `<article class="row" data-id="${esc(v.id)}">
+    <div class="rowMain">
+      <div class="rowZone"><b>${esc(v.zone)}</b><small>${esc(v.zoneMeta)}</small></div>
+      <div class="rowMid"><span class="theme">${esc(v.theme)}</span><small>${esc(v.agent)} · ${esc(v.bureau)}</small></div>
+    </div>
+    <div class="rowMeasure"><b>${esc(numDash(d.value))}</b><small>${esc(dash(d.unit))}</small><small${d.measuredAt ? ` title="UTC : ${esc(utcClock(d.measuredAt) || DASH)}"` : ''}>${d.measuredAt ? 'mesuré le ' + esc(whenDash(d.measuredAt)) : 'date inconnue'}</small><small>écrit ${ageSpan(d.writtenAt)}</small></div>
+    <div class="rowActions">
+      <button type="button" class="btn small" data-fiche="delivery:${esc(v.id)}">Fiche ATLAS</button>
+      ${layerUrl ? `<a class="btn small ghost" href="${esc(layerUrl)}" target="_blank" rel="noopener noreferrer">Calque ATLAS ↗</a>` : ''}
+    </div>
+  </article>`
+}
+function renderProductionBody() {
+  const p = prodState.prod
+  let html = `<header class="top"><div class="topRow"><button type="button" class="btn ghost" data-prod-close>← Ville</button><h1>Production ATLAS <small>en direct</small></h1><button type="button" class="btn" id="prodRefresh">Actualiser</button></div><p class="status${prodState.error ? ' err' : ''}" id="status" role="status">${esc(statusText())}</p></header>`
+  if (!p) {
+    html += prodState.error ? '<p class="muted">La production ne répond pas pour le moment.</p>' : '<p class="muted">Lecture de la production…</p>'
+    return html
+  }
+  html += `<section class="cards" aria-label="Chiffres du moment">${renderCards(p)}</section>
+    <section class="block" aria-label="Travail en cours"><h2>En ce moment</h2>${renderWork(p)}</section>
+    <section class="block" aria-label="Agents et bureaux"><h2>Agents et bureaux</h2>${renderAgents(p)}</section>
+    <section class="block" aria-label="Dernières livraisons"><div class="blockHead"><h2>Dernières livraisons</h2><span class="muted">${(p.recent || []).length} dernières sur ${esc(numDash(p.total))} livraison(s)</span></div><div class="feed">${(p.recent || []).length ? p.recent.map(rowHtml).join('') : '<p class="muted">Aucune livraison pour le moment.</p>'}</div></section>`
+  return html
+}
+function ensureProduction() {
+  if (prodState.dlg) return
+  const dlg = document.createElement('dialog')
+  dlg.id = 'production'
+  dlg.setAttribute('aria-label', 'Production ATLAS en direct')
+  dlg.innerHTML = '<main id="productionBody"></main>'
+  document.body.append(dlg)
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
+  dlg.addEventListener('close', () => {
+    clearInterval(prodState.timer); prodState.timer = null
+    clearInterval(prodState.ageTimer); prodState.ageTimer = null
+  })
+  prodState.dlg = dlg
+  prodState.body = dlg.querySelector('#productionBody')
+  prodState.ageTimer = setInterval(tickAges, 1000)
+}
+async function refreshProductionDialog(force = false) {
+  if (prodState.loading && !force) return
+  prodState.loading = true
   try {
     const r = await fetch('/api/ville/edict/production', { cache: 'no-store' })
     if (!r.ok) throw Error('HTTP ' + r.status)
     const p = await r.json()
     if (!p || typeof p !== 'object' || p.ok === false) throw Error(p?.error || 'réponse illisible')
-    state.prod = p
-    state.error = ''
-    state.lastOk = Date.now()
+    prodState.prod = p
+    prodState.error = ''
+    prodState.lastOk = Date.now()
     const now = Date.now()
-    state.snaps.push({ t: now, total: fin(p.total) ? p.total : null })
-    state.snaps = state.snaps.filter(s => now - s.t <= 5 * 60000)
-  } catch (e) { state.error = String(e?.message || e) }
-  state.loading = false
-  render()
+    prodState.snaps.push({ t: now, total: fin(p.total) ? p.total : null })
+    prodState.snaps = prodState.snaps.filter(s => now - s.t <= 5 * 60000)
+  } catch (e) { prodState.error = String(e?.message || e) }
+  prodState.loading = false
+  paintProduction()
+}
+function paintProduction() {
+  if (!prodState.body) return
+  const keep = prodState.body.scrollTop
+  prodState.body.innerHTML = renderProductionBody()
+  prodState.body.scrollTop = keep
+}
+export function openProduction() {
+  ensureProduction()
+  if (!prodState.dlg.open) prodState.dlg.showModal()
+  paintProduction()
+  if (!prodState.prod) refreshProductionDialog(true)
+  if (!prodState.timer) prodState.timer = setInterval(() => { if (prodState.dlg.open && !document.hidden) refreshProductionDialog() }, REFRESH_MS)
+}
+
+// Résumé compact intégré dans l'onglet « Données » de la ville.
+export function productionSummaryHtml(p) {
+  if (!p) return '<p class="muted">Lecture de la production en direct…</p>'
+  const w = p.working || {}
+  const tasks = Array.isArray(w.openTasks) ? w.openTasks : []
+  const agents = Array.isArray(w.agents) ? w.agents : []
+  const recent = Array.isArray(p.recent) ? p.recent : []
+  const cycles = p.lastCycle && p.lastCycle.id != null ? p.lastCycle : null
+  return `<div class="cards">
+    <div class="card"><small>Livraisons</small><b>${esc(numDash(p.total))}</b></div>
+    <div class="card"><small>Agents producteurs</small><b>${esc(numDash(p.counts?.agents ?? null))}</b></div>
+    <div class="card"><small>Bureaux</small><b>${esc(numDash(p.counts?.bureaux ?? null))}</b></div>
+    <div class="card"><small>Zones livrées</small><b>${esc(numDash(p.counts?.zones ?? null))}</b></div>
+    <div class="card"><small>Sources</small><b>${esc(numDash(p.counts?.sources ?? null))}</b></div>
+    <div class="card"><small>Tâches</small><b>${esc(numDash(p.counts?.tasks ?? null))}</b></div>
+  </div>
+  ${cycles ? `<div class="goal"><small>Dernier cycle${cycles.id != null ? ' n°' + esc(cycles.id) : ''} · ${esc(clockDash(cycles.at))}</small><b>${esc(numDash(cycles.deliveries))} livraison(s)${cycles.incidents ? ' · ' + esc(numDash(cycles.incidents)) + ' incident(s)' : ''}</b></div>` : ''}
+  <h3>En ce moment · ${tasks.length + agents.length}</h3>
+  ${tasks.map(t => `<article class="prodWork"><button type="button" class="chip" data-fiche="task:${esc(t.id)}">Tâche n°${esc(t.id)} · ${esc(dash(t.titre))}</button><small>${esc(etatLabels[t.etat] || dash(t.etat))}${t.zone ? ' · ' + esc(zoneName(t.zone)) : ''}</small>${(t.roles || []).slice(0, 3).map(r => `<small>${r.bureau?.id ? `<button type="button" class="chip" data-fiche="bureau:${esc(r.bureau.id)}">${esc(dash(r.bureau.label))}</button>` : ''} ${esc(dash(r.titre))}${r.latest ? ' — ' + esc(String(r.latest.detail || r.latest.action || DASH).slice(0, 120)) : ' — en attente'}</small>`).join('')}</article>`).join('')}
+  ${agents.slice(0, 6).map(a => `<article class="prodWork"><div class="taskHead"><button type="button" class="chip" data-fiche="agent:${esc(a.agent?.id)}">${esc(dash(a.agent?.name))}</button><span class="tag">${esc(prodStateLabels[a.status] || dash(a.status))}</span></div><small>${esc(dash(a.bureau?.label))} · ${esc(dash(a.action))}${a.at ? ' · ' + esc(clockDash(a.at)) : ''}</small><p>${esc(dash(a.detail))}</p><div class="prodInline">${a.task ? `<button type="button" class="chip" data-fiche="task:${esc(a.task.id)}">Tâche n°${esc(a.task.id)} · ${esc(dash(a.task.titre))}</button>` : ''}${a.zone ? `<button type="button" class="chip" data-fiche="zone:${esc(a.zone.key)}">${esc(zoneName(a.zone))}</button>` : ''}${a.lastDelivery ? `<button type="button" class="chip" data-fiche="delivery:${esc(a.lastDelivery.id)}">Dernière : ${esc(valueDash(a.lastDelivery.value, a.lastDelivery.unit))}</button>` : ''}</div></article>`).join('') || (tasks.length ? '' : '<p class="muted">Aucun agent actif sur les 2 dernières minutes.</p>')}
+  <h3>Dernières livraisons · ${recent.length}</h3>
+  <div class="stack">${recent.slice(0, 8).map(liveDeliveryButton).join('') || '<p class="muted">Aucune livraison pour le moment.</p>'}</div>`
 }
 
 function tickAges() {
+  if (typeof document === 'undefined') return
   document.querySelectorAll('[data-age]').forEach(node => {
     const d = asDate(node.dataset.age)
     const text = d ? age(Date.now() - d.getTime()) : null
@@ -423,17 +509,32 @@ function tickAges() {
   })
 }
 
-document.addEventListener('click', e => {
-  const open = e.target.closest('[data-open]')
-  if (open) { openFiche(open.dataset.open); return }
-  if (e.target.closest('[data-close]')) { el('fiche').close(); return }
-  if (e.target.closest('#refresh')) { refresh(true) }
-})
-const dlg = el('fiche')
-dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
-dlg.addEventListener('close', () => { state.detailId = null; state.detail = null; el('ficheBody').innerHTML = '' })
-
-setInterval(tickAges, 1000)
-setInterval(() => { if (!document.hidden) refresh() }, 8000)
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
-refresh(true)
+// Délégation unique pour toutes les fiches, la fiche ATLAS et les raccords au jeu.
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', e => {
+    const open = e.target.closest('[data-fiche]')
+    if (open) {
+      const raw = open.dataset.fiche || ''
+      const i = raw.indexOf(':')
+      if (i > 0) {
+        const inside = Boolean(open.closest('#fiche'))
+        openFiche(raw.slice(0, i), raw.slice(i + 1), { push: inside })
+      }
+      return
+    }
+    if (e.target.closest('[data-fiche-back]')) { ficheBack(); return }
+    if (e.target.closest('[data-fiche-close]')) { ficheState.dlg?.close(); return }
+    if (e.target.closest('[data-atlas-focus]')) {
+      ficheState.body?.querySelector('#ficheAtlas')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      return
+    }
+    const fil = e.target.closest('[data-open-ville-agent]')
+    if (fil) { ficheState.dlg?.close(); window.dispatchEvent(new CustomEvent('open-ville', { detail: { personnage: fil.dataset.openVilleAgent } })); return }
+    const visit = e.target.closest('[data-visit-bureau]')
+    if (visit) { ficheState.dlg?.close(); window.dispatchEvent(new CustomEvent('visit-office', { detail: { bureauId: visit.dataset.visitBureau } })); return }
+    const focus = e.target.closest('[data-focus-agent]')
+    if (focus) { ficheState.dlg?.close(); window.dispatchEvent(new CustomEvent('focus-agent', { detail: { id: focus.dataset.focusAgent } })); return }
+    if (e.target.closest('[data-prod-close]')) { prodState.dlg?.close(); return }
+    if (e.target.closest('#prodRefresh')) { refreshProductionDialog(true); return }
+  })
+}

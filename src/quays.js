@@ -75,6 +75,12 @@ export function quays({city,people,box,add,tree,tower,round,ball,roof,glow,night
    B(x,0,-3.96,.27,.31,.06,0x5a4b49)
    T(x-.88,-4.08,k*31)
   }
+  // Bureau de quartier : lieu visitable depuis la carte, avec les bureaux réels des agents de l'île.
+  B(2.45,0,-2.35,1.3,.86,1.05,0xe9dfcd)
+  add(roof,X+2.45,.86,Z-2.35,1.55,.24,1.25,0x2f6f7e)
+  B(2.45,.42,-1.82,.68,.1,.05,0x2f6f7e)
+  for(let k=0;k<3;k++)B(2.05+k*.4,.14,-1.82,.22,.24,.04,night?0xffdc8f:0x4a7a8a,night?glow:undefined)
+  B(2.45,0,-1.81,.28,.34,.05,0x6a5448)
   // Library and a workshop with a sawtooth roof.
   B(.17,0,-2.5,1.27,.65,1.05,0xf8e8c4)
   B(.17,.65,-2.5,1.45,.1,1.23,accent)

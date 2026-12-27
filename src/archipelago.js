@@ -2,6 +2,8 @@ import * as T from './three.js'
 import * as Life from './life.js'
 import {quays} from './quays.js'
 import {getProduction,refreshProduction,productionDown,cycleSummary,ageText} from './city.js'
+import {openFiche,openProduction,productionSummaryHtml,liveDeliveryButton} from './outputs.js'
+import {DASH,dash,numDash,countDash,valueDash,clockDash,deliveryView,officeAgentView,zoneName} from './atelier-model.js'
 const $=id=>document.getElementById(id),C=document.querySelector('canvas'),rand=i=>Math.abs(Math.sin(i*736.11+2)*15467)%1
 const endpoint='/api/bay'
 let s={cash:18000,day:1},rev=0,ready=false,dirty=false,saving=false,night=false,err=''
@@ -9,6 +11,58 @@ let msgTimer
 function message(msg){const n=$('note');if(!n)return;n.textContent=msg||'';clearTimeout(msgTimer);if(msg)msgTimer=setTimeout(()=>{if(n.textContent===msg)n.textContent=''},6000)}
 function logCity(text){
  s.events??=[];s.events.unshift({day:s.day,text});s.events.length=Math.min(60,s.events.length)
+}
+// ── Production réelle visible dans la ville : journal, compteur, trajets et primes ──
+function themeIsland(key){
+ const c=s.life,g=c?.growth||{},land=Math.max(1,g.land||c?.land||1)
+ const k=(g.themes||[]).findIndex(t=>t.key===key)
+ return k>=0?k%land:district
+}
+function agentIsland(d){
+ const id=d?.agent?.id,name=d?.agent?.name
+ const a=citizens.find(c=>c.charId===id||c.name===name)
+ return a?a.zone:district
+}
+function spawnFlight(d){
+ const v=deliveryView(d)
+ if(!v.id)return
+ const oi=agentIsland(d),di=themeIsland(d.theme)
+ const [ox,oz]=Life.origin(oi),[tx,tz]=Life.origin(di)
+ const palette=[0xffd166,0x8ff0d0,0xff9f6e,0xb79cff,0x7be0ff]
+ const color=palette[[...String(v.theme)].reduce((n,c)=>n+c.charCodeAt(0),0)%palette.length]
+ flights.push({id:v.id,start:clock,dur:5200,from:{x:ox+2.45,z:oz-2.35},to:{x:tx+4.7,z:tz-2.25},color})
+}
+function handleProduction(p){
+ if(!p||typeof p!=='object')return false
+ if(typeof p.total==='number'&&Number.isFinite(p.total))liveTotal=p.total
+ const recent=Array.isArray(p.recent)?p.recent:[]
+ if(!deliveriesReady){
+  deliveriesReady=true
+  for(const d of recent)if(d?.id)seenDeliveries.add(d.id)
+  liveFeed=recent.slice(0,12).map(d=>({id:d.id,at:d.writtenAt||d.at||d.measuredAt,delivery:d})).filter(x=>x.id)
+  return false
+ }
+ const fresh=recent.filter(d=>d&&d.id&&!seenDeliveries.has(d.id))
+ if(!fresh.length)return false
+ for(const d of fresh.slice().reverse()){
+  seenDeliveries.add(d.id)
+  const v=deliveryView(d)
+  liveFeed.unshift({id:d.id,at:d.writtenAt||d.at||d.measuredAt||Date.now(),delivery:d})
+  liveFeed=liveFeed.slice(0,30)
+  if(s.life&&typeof s.cash==='number')s.cash+=DELIVERY_BOUNTY
+  const isl=themeIsland(d.theme)
+  for(const a of citizens.filter(x=>x.zone===isl)){
+   const r=s.life?.records?.[a.key]
+   if(r){r[0]=Math.min(100,r[0]+4);r[1]=Math.min(100,r[1]+2)}
+  }
+  logCity(`${v.agent} · ${v.value} → ${v.zone} · +${DELIVERY_BOUNTY} ₳`)
+  spawnFlight(d)
+  message(`${v.agent} a livré ${v.value} → ${v.zone}`)
+ }
+ dirty=true;stamp=''
+ checkObjectives()
+ if(typeof refreshFacts==='function')refreshFacts()
+ return true
 }
 async function save(){
  if(!ready||saving||!dirty||s.life?.count&&!citizens.length)return
@@ -143,7 +197,86 @@ const floors={
  'Entreprise':['Accueil','Bureaux','Réunions','Production','Ventes','Comptabilité'],
  'Habitation':['Entrée','Cuisine','Séjour','Chambre','Bureau','Terrasse'],
  'Hôpital':['Urgences','Accueil','Consultation','Laboratoire','Soins','Pharmacie'],
- 'Réseaux':['Énergie','Eau','Transport','Port','Atelier','Régulation']
+ 'Réseaux':['Énergie','Eau','Transport','Port','Atelier','Régulation'],
+ 'Bureau de quartier':['Accueil','Bureau des sources','Analyses','Mairie','Bases','Nuit']
+}
+// ── Bureaux visitables : données réelles de l'organisation et de la production ──
+const OFFICE_BUILDINGS=new Set(['Centre Data','Mairie','Informatique','Siège ATLAS','StarNet','Bureau de quartier'])
+let org=null,villePeople=[]
+let officeState={building:'',loading:false,error:'',at:0,bureaux:[],agents:[],deliveries:[]}
+const officeStatusLabels={ready:'disponible',working:'en cours',done:'a livré',blocked:'bloqué'}
+function officesForBuilding(name){
+ const list=Array.isArray(org?.bureaux)?org.bureaux:[]
+ if(name==='Bureau de quartier'){
+  const ids=new Set()
+  for(const a of citizens.filter(c=>c.zone===district)){
+   const raw=a.office||''
+   const b=list.find(x=>x.id===raw||x.label===raw||x.channel===raw||x.building===raw)
+   if(b)ids.add(b.id)
+  }
+  return ids.size?list.filter(b=>ids.has(b.id)):list.slice()
+ }
+ return list.filter(b=>b.building===name)
+}
+function buildOfficeAgents(bureaux){
+ const prod=getProduction()
+ const workingMap=new Map((prod?.working?.agents||[]).map(w=>[w.agent?.id,w]))
+ const prodMap=new Map((prod?.agents||[]).map(a=>[a.id,a]))
+ const liveMap=new Map((villePeople||[]).map(p=>[p.id,p]))
+ const ids=new Set((bureaux||[]).map(b=>b.id))
+ const labels=new Map((org?.bureaux||[]).map(b=>[b.id,b.label]))
+ return (org?.personnages||[]).filter(p=>ids.has(p.office)).map(p=>{
+  const v=officeAgentView(p,liveMap.get(p.id),workingMap.get(p.id),prodMap.get(p.id))
+  v.bureauId=p.office||''
+  v.bureauLabel=labels.get(p.office)||v.bureau||DASH
+  return v
+ })
+}
+function monitorAgentsForRoom(name,roomName){
+ if(!OFFICE_BUILDINGS.has(name))return []
+ return buildOfficeAgents(officesForBuilding(name)).filter(a=>a.room===roomName)
+}
+function officeDeliveries(bureaux){
+ const ids=new Set((bureaux||[]).map(b=>b.id))
+ const prod=getProduction()
+ const seen=new Set(),out=[]
+ for(const d of (officeState.deliveries||[]).concat(prod?.recent||[])){
+  if(!d||!d.id||seen.has(d.id))continue
+  const bureauId=d.bureau?.id||''
+  const agentId=d.agent?.id||''
+  if((bureauId&&ids.has(bureauId))||(agentId&&officeState.agents.some(a=>a.id===agentId))){
+   seen.add(d.id);out.push(d)
+  }
+ }
+ return out.sort((a,b)=>String(b.writtenAt||b.at||'').localeCompare(String(a.writtenAt||a.at||''))).slice(0,12)
+}
+async function refreshOffice(force=false){
+ const name=building
+ if(!OFFICE_BUILDINGS.has(name))return
+ if(!force&&((officeState.building===name&&Date.now()-officeState.at<6000)||officeState.loading))return
+ if(officeState.building!==name)officeState={building:name,loading:true,error:'',at:0,bureaux:[],agents:[],deliveries:[]}
+ else officeState.loading=true
+ try{
+  const [p,people]=await Promise.all([
+   refreshProduction(),
+   fetch('/api/ville/personnages',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)
+  ])
+  if(!org){try{const r=await fetch('/api/ville/organisation',{cache:'no-store'});if(r.ok)org=await r.json()}catch{}}
+  if(people?.personnages)villePeople=people.personnages
+  if(building!==name)return
+  const bureaux=officesForBuilding(name)
+  const details=await Promise.all(bureaux.map(b=>fetch('/api/ville/edict/production?kind=bureau&id='+encodeURIComponent(b.id),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)))
+  if(building!==name)return
+  officeState.bureaux=bureaux
+  officeState.agents=buildOfficeAgents(bureaux)
+  officeState.deliveries=details.flatMap(d=>d?.deliveries||[])
+  officeState.error=p?'':(productionDown()?'Production indisponible':'Lecture de la production…')
+  officeState.at=Date.now()
+ }catch(e){officeState.error=String(e?.message||e)}
+ finally{
+  officeState.loading=false
+  if(building===name){stamp='';panel()}
+ }
 }
 let building='',room=0,previous
 const safe=str=>String(str).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -163,15 +296,15 @@ function addMonitor(x,z,a){
  const ctx=c.getContext('2d')
  ctx.fillStyle='#061720';ctx.fillRect(0,0,512,256)
  const call=a.calls?.at(-1)
- const lines=[a.name+'  /  '+a.state,call?.tool||a.task||a.office,a.note,JSON.stringify(call?.output??a.proof??call?.input??'')]
+ const lines=[a.name+'  /  '+(officeStatusLabels[a.status]||a.state||DASH),a.action||call?.tool||a.task||a.office||DASH,a.zone?('→ '+a.zone):(a.note||DASH),a.detail||call?.output||a.proof||DASH]
  for(const [n,line] of lines.entries()){
   ctx.font=n?'24px monospace':'bold 32px system-ui'
   ctx.fillStyle=n===0?'#74f5ce':n===3?'#ffd995':'#ecfaff'
-  ctx.fillText(String(line||'').slice(0,35),16,48+n*55,480)
+  ctx.fillText(String(line||DASH).slice(0,35),16,48+n*55,480)
  }
  const map=new T.CanvasTexture(c)
  const mesh=new T.Mesh(new T.PlaneGeometry(.76,.39),new T.MeshBasicMaterial({map}))
- mesh.position.set(x,1.17,z-.108);mesh.userData.agent=a.i;screens.add(mesh)
+ mesh.position.set(x,1.17,z-.108);mesh.userData.agentId=a.id||null;mesh.userData.agent=a.i??null;screens.add(mesh)
 }
 function interior(){
  const ink=0x203a50,oak=0xd5ad7b
@@ -179,6 +312,7 @@ function interior(){
  for(let j=0;j<6;j++){
  lot=1000+j
  const x=9+4*(j%3),z=11+4*(j>=3),hue=colors[j]
+ const roomAgents=OFFICE_BUILDINGS.has(building)?monitorAgentsForRoom(building,floors[building][j]):[]
  box(x,-.04,z,3.98,.08,3.98,room===j?0xd3eadf:0xb1c3cc)
  box(x,.04,z-1.91,4,1.48,.12,ink)
  box(x-1.94,.04,z,.1,.8,3.9,0x617a86)
@@ -229,7 +363,7 @@ function interior(){
  box(X,.7,z,1.46,.09,.82,oak)
  box(X,.79,z-.16,.08,.23,.1,ink);box(X,.93,z-.18,.84,.48,.07,ink)
  box(X,.98,z-.13,.75,.39,.02,0x244759)
- if(building==="Centre Data")addMonitor(X,z,membersAt(j)[side<0?0:1])
+ if(OFFICE_BUILDINGS.has(building))addMonitor(X,z,roomAgents[side<0?0:1])
  else for(let r=0;r<4;r++)box(X-.09,1+r*.085,z-.11,.25+.28*rand(j+r),.025,.02,hue,glow)
  box(X,.79,z+.19,.55,.025,.18,ink)
  box(X,.05,z+.8,.1,.4,.1,ink);box(X,.45,z+.8,.54,.12,.52,ink)
@@ -242,37 +376,92 @@ function interior(){
  }
  add(round,x+1.52,.04,z-1.23,.41,.39,.41,0xe5dec7)
  add(ball,x+1.52,.42,z-1.23,.68,.89,.68,0x418962)
- if(j===room)box(x,.055,z+1.85,3.89,.045,.09,hue,glow)
+ if(j===room){
+  box(x,.055,z+1.85,3.89,.045,.09,hue,glow)
+  // Les agents réellement présents dans la pièce travaillent à leur poste.
+  for(const [idx,a] of roomAgents.slice(0,2).entries()){
+   const X=x+(idx?.76:-.76),col=[0xf15842,0x16758c,0xffbd44,0x7745aa,0x2f976b,0xff737f][(a.id||idx).length%6]
+   add(round,X,.08,z+.55,.25,.46,.22,col)
+   add(ball,X,.59,z+.55,.27,.28,.27,[0xecaa72,0x955638,0xffc69b][(a.id||'').length%3])
+   add(round,X,.84,z+.55,.16,.05,.16,0x3a2c31)
+  }
+ }
  }
 }
-function enter(name,j=0){
+function enter(name,j){
+ if(!floors[name])return
+ if(j==null||!Number.isInteger(j)){
+  if(name==='Bureau de quartier')j=0
+  else{const b=officesForBuilding(name)[0],k=b?floors[name].indexOf(b.room):-1;j=k>=0?k:0}
+ }
  if(!building){previous=[angle,pitch,radius,target.clone(),night];night=false}
  building=name;room=j;document.body.classList.add('inside');$('note').replaceChildren()
  angle=.23;pitch=.75;radius=innerWidth<650?10:13;target.set(innerWidth<650?9+4*(j%3):13,.32,innerWidth<650?11+4*(j>=3)+.6:14)
  stamp='';panel()
- if(name==='Centre Data')refreshOffices()
+ if(OFFICE_BUILDINGS.has(name))refreshOffice(true)
 }
 function leave(){
  if(!building)return
- if(location.hash==='#italie')history.replaceState(null,'',location.pathname);building='';[angle,pitch,radius,target,night]=previous;document.body.classList.remove('inside');stamp='';renderHud()
+ if(location.hash==='#italie'||location.hash==='#production')history.replaceState(null,'',location.pathname)
+ building='';[angle,pitch,radius,target,night]=previous;document.body.classList.remove('inside');stamp='';renderHud()
+}
+function officePanelHtml(name){
+ const bureaux=officeState.building===name?officeState.bureaux:officesForBuilding(name)
+ const agents=officeState.building===name?officeState.agents:buildOfficeAgents(bureaux)
+ const deliveries=officeDeliveries(bureaux)
+ const label=floors[name][room]
+ const bureauBtns=bureaux.map(b=>`<button type="button" class="officeChip" data-fiche="bureau:${esc(b.id)}"><small>Bureau</small><b>${esc(dash(b.label))}</b></button>`).join('')
+ const agentHtml=agents.map(a=>{
+  const ri=floors[name].indexOf(a.room)
+  return `<article class="officeAgent${a.room===label?' here':''}">
+   <button type="button" class="officeAgentMain" data-fiche="agent:${esc(a.id)}">
+    <span class="glyph">${esc(a.glyph)}</span>
+    <span class="who"><b>${esc(a.name)}</b><small>${esc(a.role)} · ${esc(a.bureauLabel)}</small></span>
+    <span class="st ${esc(a.status)}">${esc(officeStatusLabels[a.status]||dash(a.status))}</span>
+   </button>
+   <dl class="officeFacts">
+    <div><dt>Poste</dt><dd>${esc(dash(a.room))}${a.room===label?' · ici':''}</dd></div>
+    <div><dt>Tâche en cours</dt><dd>${a.taskId?`<button type="button" class="inlineLink" data-fiche="task:${esc(a.taskId)}">${esc(a.task)}</button>`:esc(a.task)}</dd></div>
+    <div><dt>Ce qu’il fait</dt><dd>${esc(a.action)}</dd></div>
+    <div><dt>Détail</dt><dd>${esc(a.detail)}</dd></div>
+    <div><dt>Zone</dt><dd>${a.zoneKey?`<button type="button" class="inlineLink" data-fiche="zone:${esc(a.zoneKey)}">${esc(a.zone)}</button>`:esc(a.zone)}</dd></div>
+    <div><dt>Dernière action</dt><dd>${esc(a.atText)}</dd></div>
+   </dl>
+   ${ri>=0&&a.room!==label?`<button type="button" class="mini" data-room="${ri}">Voir le poste · ${esc(a.room)}</button>`:''}
+  </article>`
+ }).join('')
+ const delHtml=deliveries.map(liveDeliveryButton).join('')||'<p class="muted">Aucune livraison récente pour ce bureau.</p>'
+ const state=officeState.building===name?officeState:null
+ const note=state?.loading?'Actualisation en cours…':state?.error?esc(state.error):state?.at?'Dernière lecture '+esc(clockDash(state.at)):'Lecture des données réelles…'
+ return `<div class="roomHead"><div><small>${esc(name)} / ${esc(label)}</small><b>${esc(bureaux.map(b=>b.label).join(' · ')||name)}</b></div><button id="out">Ville ↗</button></div>
+  <div class="officeActions">${bureauBtns}<button type="button" class="officeChip" data-open-production><small>Jeu</small><b>Atelier de production</b></button></div>
+  <p class="muted">${note}</p>
+  <p class="muted">${esc(bureaux.map(b=>b.mission).filter(Boolean).join(' · ')||'—')}</p>
+  <h3>Agents présents · ${esc(numDash(agents.length))}</h3>
+  <div class="officeAgents">${agentHtml||'<p class="muted">Aucun agent enregistré dans ce bureau.</p>'}</div>
+  <h3>Livraisons récentes · destination et heure</h3>
+  <div class="officeDeliveries">${delHtml}</div>`
 }
 function panel(){
- const dest=$('rooms'),data=building==='Centre Data',label=floors[building][room]
- dest.innerHTML='<div><b>'+building+' / '+label+'</b><button id="out">Ville ↗</button></div><nav>'+floors[building].map((n,j)=>'<button class="'+(j===room?'active':'')+'">'+(j+1)+' · '+n+'</button>').join('')+'</nav><section></section>'
+ const dest=$('rooms')
+ if(!building||!floors[building])return
+ const label=floors[building][room]
+ const office=OFFICE_BUILDINGS.has(building)
+ let html=`<div class="roomHead"><div><small>${esc(building)} / ${esc(label)}</small><b>${esc(building)}</b></div><button id="out">Ville ↗</button></div>`
+ if(office)html=officePanelHtml(building)
+ else{
+  const people=(org?.personnages||[]).filter(p=>p.building===building)
+  const legacy=(feed.personnages||[]).filter(p=>p.building===building)
+  html+=`<p>Jour ${s.day} · ${citizens.length} habitants · ${Math.round(s.cash).toLocaleString('fr-FR')} ₳ · Réseaux ${Math.round(Life.services(s,citizens).supply*100)} %</p>
+   <h3>Pièces · ${floors[building].length}</h3>
+   <div class="roomGrid">${floors[building].map((n,j)=>`<button type="button" data-room="${j}" class="${j===room?'active':''}"><small>Pièce ${j+1}</small><b>${esc(n)}</b></button>`).join('')}</div>`
+  const list=people.length?people.map(p=>`<p class="muted"><button type="button" data-fiche="agent:${esc(p.id)}">${esc(p.glyph||'●')} ${esc(p.name)} · fiche</button> <small>${esc(dash(p.role))} · ${esc(dash(p.room))}</small></p>`).join(''):legacy.map(p=>`<p class="muted"><button type="button" data-parler="${esc(p.characterId)}">${esc(p.glyph||'●')} ${esc(p.name)} · Parler</button> <small>${esc(dash(p.role))}</small></p>`).join('')
+  html+=list||'<p class="muted">Aucun personnage rattaché à ce bâtiment dans l’organisation.</p>'
+ }
+ dest.innerHTML=html
  $('out').onclick=leave
- dest.querySelectorAll('nav button').forEach((b,j)=>b.onclick=()=>enter(building,j))
- let section=dest.querySelector('section')
- if(data){
- const staff=feed.staff
- const results=membersAt(room)
- section.innerHTML='<small>'+safe(staff?'P0 · Mairie → JARVIS · Italie · '+feed.message:orderText)+'</small>'+results.map(x=>'<p style="margin:5px 0;color:'+(x.state==='ok'?'#aef4dc':'#ffbc88')+'"><button data-post="'+x.i+'">'+safe(x.name)+' ↗</button> · '+safe(x.note)+'</p>').join('')+'<a href="/productions">Productions ↗</a> <button id="staffAll">Tous les postes ↗</button> <a target="_blank" rel="noopener" href="https://atlas-world-prototype.advent-8694.chatgpt.site/#italie">Globe · archive ↗</a>'
- section.querySelectorAll('[data-post]').forEach(el=>el.onclick=()=>window.dispatchEvent(new CustomEvent('open-desk',{detail:+el.dataset.post})))
- $('staffAll').onclick=()=>$('control').click()
-
-   }else{
-   const people=(feed.personnages||[]).filter(p=>p.building===building)
-   section.innerHTML='<p>Jour '+s.day+' · '+citizens.length+' habitants · '+Math.round(s.cash).toLocaleString('fr-FR')+' ₳ · Réseaux '+Math.round(Life.services(s,citizens).supply*100)+' %</p>'+(people.length?'<p><b>Personnages du bâtiment</b></p>'+people.map(p=>'<p style="margin:5px 0"><button data-parler="'+safe(p.characterId)+'">'+safe(p.glyph||'●')+' '+safe(p.name)+' · Parler</button> <small style="color:#b8ced6">'+safe(p.role)+'</small></p>').join(''):'')
-  }
+ dest.querySelectorAll('[data-room]').forEach(b=>b.onclick=()=>enter(building,+b.dataset.room))
+ dest.querySelectorAll('[data-open-production]').forEach(b=>b.onclick=()=>openProduction())
 }
 let orderText='Mairie · lecture des mandats…'
 fetch('/api/mayor').then(r=>r.json()).then(m=>{
@@ -299,6 +488,8 @@ function rebuild(){
  renderer.shadowMap.needsUpdate=true
 }
 let citizens=[],rosterCache,selected='',following=false,district=0,elapsed=0,facts=null,lastTick=0,lastDay=0
+let liveFeed=[],liveTotal=null,seenDeliveries=new Set(),deliveriesReady=false,flights=[]
+const DELIVERY_BOUNTY=15
 let tab='city',residentOpen=false,busy=false,hydrated=false
 const hour=()=>elapsed/Life.HOUR
 const peopleMesh=new T.InstancedMesh(cube,mat,4096)
@@ -436,6 +627,10 @@ function cityTab(c,happy){
  <div class="event"><b>${esc(Life.event(s.day))}</b><small>Aujourd'hui : réunir les habitants autour d'un espace « ${esc(goalName)} ». ${partyNote}</small><div class="row"><button class="warm" data-act="party" ${partyDone||!hasGoalZone||s.cash<Life.PARTY_COST?'disabled':''}>${partyDone?'Fête faite':'Organiser la fête · +180 ₳'}</button></div></div>
  <h3>Îles · ${g.land||c.land||1}</h3>
  <div class="chips">${Array.from({length:c.land||1},(_,i)=>`<button data-island="${i}" aria-pressed="${district===i}">${esc(Life.islandName(i))} · ${citizens.filter(x=>x.zone===i).length} hab.</button>`).join('')}</div>
+ <h3>Production en direct · ${esc(liveTotal!=null?fmt(liveTotal):fmt(facts?.deliveries??null))}</h3>
+ <p class="muted">Dernière livraison réelle ${whenAgo(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
+ <div class="stack">${liveRows(5).map(liveDeliveryButton).join('')||'<p class="empty">Aucune livraison récente lue pour le moment.</p>'}</div>
+ <div class="row wide"><button data-act="production">Atelier de production</button><button data-act="officeMap">Bureaux de la ville</button></div>
  <h3>La ville grandit</h3>
  <ol class="log">${(c.log||[]).slice(0,8).map(e=>`<li><time>${esc(logDate(e.at))}</time><span>${esc(e.text)}</span><span class="tag">${LOG_TAGS[e.kind]||'Ville'}</span></li>`).join('')||'<li><span>La croissance apparaîtra dès la première livraison lue.</span></li>'}</ol>`
 }
@@ -491,10 +686,20 @@ function buildingsTab(c){
  <p>Entre dans un bâtiment réel pour voir ses pièces et les personnages.</p>
  <div class="stack">${Object.keys(floors).map(name=>`<button data-door="${esc(name)}"><span>${esc(name)}</span><small>Visiter →</small></button>`).join('')}</div>`
 }
+function liveErrorText(){
+ const p=getProduction()
+ if(productionDown())return 'production momentanément indisponible'
+ const n=p?.working?.agents?.length
+ return n!=null?`${n} agent(s) en action`:'lecture de la production…'
+}
+function liveRows(limit){
+ const p=getProduction()
+ const list=liveFeed.length?liveFeed.map(x=>x.delivery):(p?.recent||[])
+ return (list||[]).slice(0,limit)
+}
 function dataTab(c){
  const p=getProduction(),cyc=cycleSummary(p),g=c.growth||{},f=facts
  const themes=g.themes||[],land=Math.max(1,g.land||c.land||1)
- const recent=f?.recent||p?.recent||[]
  return `
  <div class="cards">
   <div class="card"><small>Livraisons réelles</small><b>${fmt(f?.deliveries??p?.total)}</b></div>
@@ -510,9 +715,8 @@ function dataTab(c){
  ${cyc?`<div class="goal"><small>ATLAS · ${cyc.id!=null?'Cycle n°'+cyc.id:'Production'}${cyc.time?' · '+esc(cyc.time):''}${cyc.incidents?' · '+cyc.incidents+' incident'+(cyc.incidents>1?'s':'')+' réel'+(cyc.incidents>1?'s':''):''}</small><b title="${esc(cyc.utcTitle)}">${esc(cyc.metric)}</b>${cyc.at?`<small>Heure locale ${esc(cyc.full)} · UTC ${esc(cyc.utc)}</small>`:''}</div>`:productionDown()?'<p class="bad">Production momentanément indisponible.</p>':'<p class="muted">Lecture du dernier cycle…</p>'}
  <h3>Quartiers de données · ${themes.length} thèmes</h3>
  <div class="stack">${themes.map((t,k)=>`<button data-theme="${esc(t.key)}"><span>${esc(t.label)} · ${fmt(t.count)} mesure${t.count>1?'s':''}</span><small>${esc(Life.islandName(k%land))}${t.firstAt?' · depuis le '+esc(logDay(t.firstAt)):''}</small></button>`).join('')||'<p class="empty">Aucun thème livré pour le moment.</p>'}</div>
- <h3>Dernières livraisons</h3>
- ${recent.slice(0,6).map(r=>`<div class="delivery"><b>${esc(r.zone?.title||r.zone?.label||r.zone||'—')} · ${esc(fmt(r.value))} ${esc(r.unit||'')}</b><small>${esc(Life.themeLabel(r.theme))} · ${esc(r.agent?.name||r.agent||'—')} · ${whenAgo(r.at||r.writtenAt)}</small></div>`).join('')||'<p class="empty">Aucune livraison lue.</p>'}
- <div class="footlinks"><a class="btn" href="/productions">Toutes les productions ↗</a><a class="btn" href="/travaux">Analyses ↗</a></div>`
+ ${productionSummaryHtml(p)}
+ <div class="footlinks"><button class="btn" data-act="production">Atelier de production</button><a class="btn" href="/travaux">Analyses ↗</a></div>`
 }
 function settingsTab(){
  return `
@@ -553,7 +757,7 @@ function renderHud(scrollTop){
  const old=root.querySelector('.sheet'),keep=typeof scrollTop==='number'?scrollTop:(old?old.scrollTop:0)
  root.innerHTML=`
  <header class="hudtop">
-  <div class="brand"><small>Idle City</small><b id="hudDay">Jour ${s.day}</b></div>
+  <div class="brand"><small>Idle City · <span id="hudProd">${fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)} livr.</span></small><b id="hudDay">Jour ${s.day}</b></div>
   <div class="clock"><b id="hudClock">${clockH()}</b><small id="hudPhase">${Life.phase(h)}</small></div>
   <div class="purse"><small>Budget</small><b id="hudCash">${fmt(s.cash)} ₳</b></div>
   <button class="speed ${rate?'':'paused'}" data-act="speed" aria-label="Vitesse du temps">${s.life.paused?'▶':s.life.fast?'×2':'×1'}</button>
@@ -568,6 +772,7 @@ function paintTop(){
  const set=(id,v)=>{const el=$(id);if(el&&el.textContent!==v)el.textContent=v}
  const h=hour()
  set('hudDay','Jour '+s.day);set('hudClock',clockH());set('hudPhase',Life.phase(h));set('hudCash',fmt(s.cash)+' ₳')
+ set('hudProd',fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)+' livr.')
  const live=$('hudActivity')
  if(live){const a=citizens.find(x=>x.key===selected);if(a)live.textContent=Life.islandName(a.zone)+' · '+portrait(a).activity}
  const sp=document.querySelector('.hudtop .speed')
@@ -669,8 +874,29 @@ $('hud').addEventListener('click',e=>{
  else if(act==='observatory')$('desk').click()
  else if(act==='talkAll')$('parler').click()
  else if(act==='offices')$('control').click()
+ else if(act==='production')openProduction()
+ else if(act==='officeMap'){tab='buildings';residentOpen=false;renderHud(0)}
 })
-window.addEventListener('city-production',()=>{if(ready&&tab==='data')renderHud()})
+window.addEventListener('city-production',e=>{
+ const changed=handleProduction(e.detail?.production)
+ if(ready&&(changed||tab==='data'||tab==='city'))renderHud()
+ if(building&&OFFICE_BUILDINGS.has(building))refreshOffice()
+})
+window.addEventListener('visit-office',e=>{
+ const id=e.detail?.bureauId
+ const b=(org?.bureaux||[]).find(x=>x.id===id)
+ if(!b)return
+ const target=b.building==='Bureau de quartier'?'Bureau de quartier':b.building
+ if(!floors[target])return
+ const k=floors[target].indexOf(b.room)
+ enter(target,k>=0?k:0)
+})
+window.addEventListener('focus-agent',e=>{
+ const id=e.detail?.id
+ const a=citizens.find(c=>c.charId===id|| (id&&org?.personnages?.find(p=>p.id===id)?.name===c.name))
+ if(!a)return
+ selected=a.key;district=a.zone;following=true;radius=5;pitch=.51;residentOpen=true;tab='people';stamp='';renderHud(0)
+})
 const traffic=new T.InstancedMesh(cube,mat,4096);traffic.frustumCulled=false;scene.add(traffic)
 function move(t){
  let n=0
@@ -732,6 +958,29 @@ function move(t){
    for(const [h,w,d,color] of [[.025,1.12,.43,0xf5f1d9],[.151,.63,.35,boat%2?0xe46d43:0x318ea9],[.236,.68,.36,0xfff5dc]]){
     tmp.position.set(x,h,z);tmp.rotation.set(0,0,0);tmp.scale.set(w,h===.025?.19:.11,d);tmp.updateMatrix()
     traffic.setMatrixAt(n,tmp.matrix);traffic.setColorAt(n++,new T.Color(color))
+   }
+  }
+  // Trajet des livraisons réelles : départ du bureau, vol vers l'île du thème, arrivée.
+  flights=flights.filter(f=>t-f.start<f.dur)
+  for(const f of flights){
+   if(n>=4050)break
+   const p=Math.max(0,Math.min(1,(t-f.start)/f.dur)),col=f.color
+   if(p<.18){
+    const r=.22+p*2.4
+    for(let k=0;k<8;k++){const a=k*Math.PI/4;piece(f.from.x+Math.cos(a)*r,.12,f.from.z+Math.sin(a)*r,.07,.07,.07,col)}
+   }else if(p<.88){
+    const u=(p-.18)/.70
+    const x=f.from.x+(f.to.x-f.from.x)*u,z=f.from.z+(f.to.z-f.from.z)*u,y=.42+Math.sin(u*Math.PI)*1.15
+    piece(x,y,z,.17,.12,.17,col)
+    piece(x,y+.055,z,.26,.03,.08,0xfff3cf)
+    piece(x,y-.085,z,.06,.06,.06,night?0x8ff0d0:0x143749)
+    for(let k=1;k<=4;k++){
+     const uu=Math.max(0,u-k*.035),tx=f.from.x+(f.to.x-f.from.x)*uu,tz=f.from.z+(f.to.z-f.from.z)*uu
+     piece(tx,.42+Math.sin(uu*Math.PI)*1.15,tz,.05,.05,.05,col)
+    }
+   }else{
+    const u=(p-.88)/.12,r=.2+u*1.6
+    for(let k=0;k<10;k++){const a=k*Math.PI/5;piece(f.to.x+Math.cos(a)*r,.18+Math.sin(u*Math.PI)*.42,f.to.z+Math.sin(a)*r,.06,.06,.06,k%2?0xfff0a8:col)}
    }
   }
  }
@@ -804,13 +1053,17 @@ C.onpointerup=e=>{
   const a=peopleMesh.userData.people[person.instanceId]
   selected=a.key;district=a.zone;residentOpen=true;tab='people';following=true;radius=5;pitch=.51;stamp='';renderHud(0);return
  }
- const screen=ray.intersectObjects(screens.children,false)[0]
- if(screen&&(!hit||screen.distance<=hit.distance+.03))return window.dispatchEvent(new CustomEvent('open-desk',{detail:screen.object.userData.agent}))
+   const screen=ray.intersectObjects(screens.children,false)[0]
+ if(screen&&(!hit||screen.distance<=hit.distance+.03)){
+  if(screen.object.userData.agentId)return openFiche('agent',screen.object.userData.agentId)
+  return window.dispatchEvent(new CustomEvent('open-desk',{detail:screen.object.userData.agent}))
+ }
  if(hit){let idx=hit.object.userData.lots[hit.instanceId];if(!building&&idx<=-2){
   const zone=-idx-2,[x,z]=Life.origin(zone),dx=hit.point.x-x,dz=hit.point.z-z
   if(zone===district&&radius<(innerWidth<700?43:26)&&citizens.some(a=>a.zone===zone)){
    if(dx>3.9&&Math.abs(dz+2.25)<1)return enter('Centre Data')
    if(dx>3.9&&Math.abs(dz-2.15)<1.2){tab='buildings';residentOpen=false;renderHud(0);return}
+   if(Math.abs(dx-2.45)<.78&&Math.abs(dz+2.35)<.68)return enter('Bureau de quartier')
    if(Math.abs(dx-.17)<.85&&Math.abs(dz+2.5)<.76)return enter('Université',2)
    if(Math.abs(dz+4.55)<.8&&Math.abs(dx)<4.5)return enter('Habitation')
   }
@@ -854,6 +1107,8 @@ async function start(){
  }
  try{rosterCache=await (await fetch('/api/staff/runtime')).json()}catch{}
  try{const fr=await fetch('/api/ville/city',{cache:'no-store'});if(fr.ok)facts=await fr.json()}catch{}
+ try{const or=await fetch('/api/ville/organisation',{cache:'no-store'});if(or.ok)org=await or.json()}catch{}
+ try{const pr=await fetch('/api/ville/personnages',{cache:'no-store'});if(pr.ok)villePeople=(await pr.json()).personnages||[]}catch{}
  syncPeople()
  if(!citizens.length){
   message('Registre indisponible. Nouvelle lecture dans 15 secondes.')
@@ -867,11 +1122,13 @@ async function start(){
  if(!citizens.some(a=>a.key===selected))selected=citizens[0]?.key||''
  district=citizens.find(a=>a.key===selected)?.zone??0
  checkObjectives()
- faceDistrict();renderHud();tick()
+ faceDistrict();handleProduction(getProduction());renderHud();tick()
  refreshProduction(true)
  if(location.hash==='#italie')enter('Centre Data')
+ if(location.hash==='#production')openProduction()
  setInterval(tick,1000)
  setInterval(()=>{refreshFacts()},15000)
+ setInterval(()=>{if(building&&OFFICE_BUILDINGS.has(building))refreshOffice()},8000)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})
  addEventListener('pagehide',save)
  requestAnimationFrame(draw)
@@ -913,6 +1170,7 @@ function placePins(){
   }else if(radius>9){
    const [x,z]=Life.origin(district)
    pin(x+4.71,2.2,z-2.25,'Centre de données',()=>enter('Centre Data'))
+   pin(x+2.45,1.55,z-2.35,'Bureau de quartier',()=>enter('Bureau de quartier'))
    pin(x+.3,.3,z+3.58,Life.projects[Life.venue(s.life,district)][0],()=>{tab='buildings';residentOpen=false;renderHud(0)})
    if(citizens.some(a=>a.zone===district))pin(x-2.3,1.9,z-4.55,'Logements',()=>enter('Habitation'))
   }

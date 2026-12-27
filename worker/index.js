@@ -58,7 +58,7 @@ export default {workTick,atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(.
  }
  if(p==='/mcp')return atlasRPC(req,env.DB)
  if(p==='/api/observatory')return observatory(req,env.DB,url)
- if(p==='/productions')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Production en direct · Idle City</title><link rel=stylesheet href=/src/outputs.css><body><main id="app"><p class="muted">Lecture de la production…</p></main><script type=module src=/src/outputs.js></script>',{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})
+ if(p==='/productions')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Production en direct · Idle City</title><link rel=stylesheet href=/src/outputs.css><meta http-equiv=refresh content="0;url=/#production"><body><main id="app"><p class="muted">Ouverture de la production dans la ville…</p><p><a href="/#production">Continuer vers Idle City</a></p></main><script>location.replace("/#production")</script><script type=module src=/src/outputs.js></script>',{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})
  if(p==='/api/staff/outputs'&&req.method==='GET')return productionFeed(env.DB,url)
  if(p==='/api/staff/relay')return relay(req,env)
  if(['/api/staff/runtime','/api/staff/desk'].includes(p))env=await withRelay(env,url)
