@@ -390,8 +390,10 @@ async function villeApi(req, env, url) {
         if (!ch) return villeError('Personnage inconnu', 404)
         const org = villeOrg()
         const bureau = org.bureaux.find(b => b.id === ch.office)
+        const prod = await villeAtlasProductionDetail(db, env, url.href, 'agent', id).catch(() => null)
         return VILLE_JSON({
           personnage: ch, bureau,
+          livraisons: prod ? { count: prod.count, items: prod.deliveries.slice(0, 60) } : { count: 0, items: [] },
           memoire: await villeMemory(db, id, 30),
           executions: (await sql(db, 'SELECT * FROM ville_executions WHERE personnage=? ORDER BY id DESC LIMIT 20', id).all()).results,
           livrables: (await sql(db, 'SELECT id,at,connector,query,summary,rows,run_id FROM ville_outputs WHERE personnage=? ORDER BY id DESC LIMIT 15', id).all()).results,

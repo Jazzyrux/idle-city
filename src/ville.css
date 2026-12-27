@@ -85,4 +85,31 @@ article{background:#102a38;border:1px solid #274653;border-radius:12px;padding:1
 .trace li b{color:#ffd99b;font-size:12px}
 .rapport{margin-top:4px;padding:8px 10px;border-left:3px solid #67efd4;background:#0e2633;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
 .edictRules{display:grid;gap:8px}
+.prodList{display:grid;gap:5px}
+.prodRow{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:8px 10px!important;min-height:52px!important;background:#12303f!important;border:1px solid #274653!important}
+.prodRow .prodNum{display:flex;flex-direction:column;align-items:flex-end;min-width:82px;flex:0 0 auto}
+.prodRow .prodNum b{font-size:15px;color:#b6f8e2}
+.prodRow .prodTxt{min-width:0;flex:1}
+.prodRow .prodTxt b{display:block;font-size:13px;overflow-wrap:anywhere}
+.prodRow .prodTxt small{font-size:11px;color:#9dc3c3}
+.prodLinks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:6px}
+.prodLink{display:grid;gap:2px;text-align:left;background:#12303f!important;border:1px solid #335364!important;padding:8px 10px!important}
+.prodLink small{color:#8fc4bd;font-size:10px;text-transform:uppercase;letter-spacing:.04em}
+.prodLink b{font-size:13px;color:#d9f7ee;overflow-wrap:anywhere}
+.prodChips{display:flex;flex-wrap:wrap;gap:6px}
+.prodChips .chip{min-height:44px;padding:7px 11px;font-size:12px;background:#173d4a;text-align:left}
+.prodChips .prodCount b{color:#ffd58a;margin-right:4px}
+.prodChips .prodCount small{display:inline;margin-left:5px;font-size:10px;color:#9dc3c3}
+.prodZone{min-height:38px!important;padding:6px 10px!important;font-size:12px}
+.prodWork{display:grid;gap:4px}
+.prodWork p{margin:2px 0;font-size:13px;color:#cfe6e6;overflow-wrap:anywhere}
+.prodInline{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0}
+.prodFact{display:grid;gap:3px}
+.prodFact b{font-size:18px;color:#b6f8e2}
+.prodAtlas{display:grid;gap:6px}
+.prodChecks{list-style:none;padding:0;margin:4px 0;display:grid;gap:4px;font-size:12px}
+.prodChecks li{background:#12303f;border-radius:8px;padding:6px 8px;overflow-wrap:anywhere}
+.prodChecks li.ok{color:#b9ecd9}
+.prodChecks li.ko{color:#ffc08f;border-left:3px solid #ffc08f}
+.mono{font-family:ui-monospace,monospace;font-size:11px;overflow-wrap:anywhere}
 @media(max-width:600px){.vbody{padding:8px 10px 14px}.cards{grid-template-columns:1fr}.perso{min-height:60px}.msg{max-width:100%}}

@@ -85,6 +85,11 @@ Les bureaux qui mesurent la ville livrent leurs données réelles à ATLAS dans 
 agent producteur et tâche Taizi d'origine. Le pipeline ATLAS lit ce dossier comme une source ordinaire
 et pose une couche unique sur la carte.
 
+L'écran `Production` du panneau Personnages relie chaque livraison à son agent, son bureau, sa
+tâche, sa zone, sa source et sa mesure, jusqu'au calque ATLAS (`/api/ville/edict/production`,
+`/api/ville/edict/atlas`). Il montre aussi qui travaille en ce moment et les comptes réels de
+livraisons par agent et par bureau.
+
 Un ordre « Produire les données de la ville pour ATLAS » (écran « Ordonner · Taizi » ou
 `POST /api/ville/edict/ordre`) rend son identifiant tout de suite, puis traverse en arrière-plan la
 chaîne réelle : taizi → zhongshu → menxia (peut rejeter) → shangshu → hubu, bingbu, libu_hr et gongbu.

@@ -87,3 +87,30 @@ sont aussi lisibles par `GET /api/ville/edict/livraisons` (vue légère par déf
 Côté ATLAS, le service `pipeline` lit ce dossier comme un dossier de livraison ordinaire
 (`GEV_DELIVERIES_DIR`) et publie une couche unique sur la carte, vérifiable par
 `GET /api/pipeline/deliveries/layer` (chaque fiche porte agent, source et date).
+
+## Écran unique de production et liens réels
+
+L'écran `Production` (onglet du panneau Personnages, bouton `Production` sur la carte, API
+`GET /api/ville/edict/production`) montre le travail en train de se faire et relie chaque
+livraison à ses entités réelles par identifiants : agent, bureau, tâche du cycle, zone avec son
+type, source avec son URL, mesure et date. Tout est calculé depuis la base
+(`ville_livraisons`, `ville_edict_taches`, `ville_personnages`), le catalogue des zones et
+l'organisation ; aucun libellé n'est deviné et aucun chiffre n'est inventé.
+
+- En tête : tâches ouvertes du cycle (rôles, étape, zone en cours) et agents dont la dernière
+exécution est récente (bureau, action, tâche, zone). Les comptes réels par agent et par bureau
+sortent de `ville_livraisons` (un agent sans livraison reste à 0).
+- « Vient d'être livré » : les dernières livraisons de la base, cliquables.
+- Fiches liées : `?kind=delivery&id=…`, `?kind=agent&id=…`, `?kind=bureau&id=…`,
+`?kind=zone&id=…` (clé `pays:type:code`), `?kind=source&id=…` (fichier ou jeu),
+`?kind=task&id=…`. Chaque fiche liste en retour les livraisons produites ; une zone du
+catalogue sans mesure affiche « Aucune mesure pour le moment. ». Le fil d'un agent
+(`GET /api/ville/personnages?id=…`) liste aussi ses livraisons ATLAS.
+- Source : l'URL déjà portée par la source, sinon le fichier servi par la ville (`/data/…`),
+sinon l'API interne qui expose la mesure (`/api/ville/personnages`, `/api/ville/edict`).
+- ATLAS : depuis une livraison, `GET /api/ville/edict/atlas?id=…` lit le calque
+`/api/pipeline/deliveries/layer` (mis en cache 30 s, sans géométrie) et compare champ par champ
+ce qu'Idle City a livré à ce que la carte reçoit ; `&geometry=1` demande le contour à la carte
+via `/api/pipeline/deliveries/geometry?zone=…` et vérifie le nombre de points et les
+identifiants liés. L'adresse du pipeline vient de `ATLAS_PIPELINE_URL`, sinon de l'hôte public
+(`bureaux.<hôte>` → `pipeline.<hôte>`). La géométrie n'est jamais chargée avec le calque.

@@ -70,6 +70,20 @@ async function edictApi(req, env, url) {
     const list = await villeAtlasReadDeliveries()
     return VILLE_JSON({ ok: true, dossier: 'data/atlas/idle-it', geometry, livraisons: geometry ? list : list.map(d => ({ ...d, zone: villeAtlasSlimZone(d.zone) })) })
   }
+  if (req.method === 'GET' && pathname === '/production') {
+    // Écran unique de production : qui travaille, ce qui vient d'être livré, comptes réels,
+    // et fiches liées (agent, bureau, tâche, zone, source) avec retour vers chaque livraison.
+    const kind = url.searchParams.get('kind')
+    const out = kind
+      ? await villeAtlasProductionDetail(db, env, req.url, kind, url.searchParams.get('id') || '')
+      : await villeAtlasProductionOverview(db, env, req.url)
+    return Response.json(out, { status: out.ok ? 200 : (out.status || 404), headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
+  }
+  if (req.method === 'GET' && pathname === '/atlas') {
+    // Calque ATLAS (sans géométrie) et contour servi à la demande par le pipeline.
+    const out = await villeAtlasAtlasView(db, env, req.url, url.searchParams)
+    return Response.json(out, { status: out.ok ? 200 : (out.status || 502), headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
+  }
   if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
   if (req.headers.get('x-city') !== '1' || !villeEdictOrigineOk(req, url)) return villeError('Origine refusée', 403)
   let body

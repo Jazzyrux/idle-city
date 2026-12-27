@@ -34,7 +34,7 @@ async function ensureSchema(db){
  }
  await ready
 }
-export default {workTick,atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(...args),atlasMigrateTypedIds:(...args)=>villeAtlasMigrateTypedIds(...args),atlasDeliveryId:(...args)=>villeAtlasDeliveryId(...args),atlasRegenZoneContours:(...args)=>villeAtlasRegenZoneContours(...args),atlasPendingZones:(...args)=>villeAtlasPendingZones(...args),async fetch(req,env,ctx){
+export default {workTick,atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(...args),atlasMigrateTypedIds:(...args)=>villeAtlasMigrateTypedIds(...args),atlasDeliveryId:(...args)=>villeAtlasDeliveryId(...args),atlasRegenZoneContours:(...args)=>villeAtlasRegenZoneContours(...args),atlasPendingZones:(...args)=>villeAtlasPendingZones(...args),atlasProductionOverview:(...args)=>villeAtlasProductionOverview(...args),atlasProductionDetail:(...args)=>villeAtlasProductionDetail(...args),atlasAtlasView:(...args)=>villeAtlasAtlasView(...args),async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
  await ensureSchema(env.DB)
  if(p==='/api/ville/edict'||p.startsWith('/api/ville/edict/'))return edictApi(req,env,url)

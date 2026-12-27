@@ -53,6 +53,19 @@ function villeAtlasSlimZone(zone) {
   return { ...rest, geometryPoints: villeAtlasGeometryPoints(geometry) }
 }
 
+// URL réelle d'une source : l'URL déjà portée par la livraison, sinon le fichier de
+// source servi par la ville (/data/...), sinon l'API interne qui expose la table citée.
+function villeAtlasSourceUrl(source) {
+  if (!source) return ''
+  if (source.url) return String(source.url)
+  const file = String(source.file || '')
+  if (file.startsWith('public/data/')) return '/data/' + file.slice('public/data/'.length)
+  const dataset = String(source.dataset || '')
+  if (/\bville_personnages\b/.test(dataset)) return '/api/ville/personnages'
+  if (/\bville_edict_robots\b/.test(dataset)) return '/api/ville/edict'
+  return ''
+}
+
 // Une zone dont la source fournit un contour complet ne peut jamais être livrée en simple point.
 function villeAtlasCheckZoneGeometry(zone) {
   let expected = null
@@ -88,7 +101,7 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
   const id = villeAtlasDeliveryId(agent.office, unit, zone, measuredAt)
   const record = {
     schema: ATLAS_DELIVERY_SCHEMA, id, theme, zone, value, unit, measuredAt, writtenAt: now,
-    source: { name: source.name, ...(source.dataset ? { dataset: source.dataset } : {}), ...(source.url ? { url: source.url } : {}), ...(source.file ? { file: source.file } : {}), ...(source.licence ? { licence: source.licence } : {}), ...(source.releve ? { releve: source.releve } : {}) },
+    source: { name: source.name, ...(source.dataset ? { dataset: source.dataset } : {}), ...(villeAtlasSourceUrl(source) ? { url: villeAtlasSourceUrl(source) } : {}), ...(source.file ? { file: source.file } : {}), ...(source.licence ? { licence: source.licence } : {}), ...(source.releve ? { releve: source.releve } : {}) },
     bureau: { id: b?.id || agent.office, label: b?.label || agent.office },
     agent: { id: agent.id, name: agent.name, role: agent.role },
     task: tache ? { id: tache, titre: tacheTitre } : null,
@@ -657,6 +670,403 @@ function villeEdictDeliveryItems(texte) {
   return items
 }
 
+// ── Liens réels : livraison ↔ agent ↔ bureau ↔ tâche ↔ zone ↔ source ↔ carte ATLAS ──
+// Tout est calculé depuis la base (ville_livraisons, ville_edict_taches, ville_personnages)
+// et le catalogue des zones ; aucun libellé n'est deviné et aucun chiffre n'est inventé.
+const ATLAS_DELIVERY_COLS = 'id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at'
+
+function villeAtlasZoneKey(zone) {
+  const type = String(zone?.type || zone?.scope || 'zone')
+  const code = String(zone?.code ?? zone?.region ?? '')
+  return `${zone?.country || 'ZZ'}:${type}:${code}`
+}
+
+function villeAtlasSourceKey(source) {
+  return String(source?.file || source?.dataset || source?.name || '')
+}
+
+// Adresse du service ATLAS : réglée par ATLAS_PIPELINE_URL, sinon déduite de l'hôte public
+// de la ville (bureaux.<hôte> → pipeline.<hôte>). Aucune adresse en dur.
+function villeAtlasPipelineBase(env, requestUrl) {
+  const conf = env?.ATLAS_PIPELINE_URL || globalThis.process?.env?.ATLAS_PIPELINE_URL
+  if (conf) return String(conf).replace(/\/+$/, '')
+  try {
+    const u = new URL(requestUrl)
+    if (/^bureaux\./.test(u.host)) return u.protocol + '//pipeline.' + u.host.replace(/^bureaux\./, '')
+  } catch {}
+  return ''
+}
+
+async function villeAtlasProdContext(db, env, requestUrl) {
+  const org = villeOrg()
+  const chars = await getPersonnages(db).catch(() => [])
+  const agents = new Map(chars.map(c => [c.id, c]))
+  const bureaux = new Map(org.bureaux.map(b => [b.id, { id: b.id, label: b.label, mission: b.mission, building: b.building, room: b.room }]))
+  const taskRows = (await sql(db, 'SELECT id,titre,etat,auteur,cree,maj FROM ville_edict_taches').all()).results
+  const tasks = new Map(taskRows.map(t => [Number(t.id), { id: t.id, titre: t.titre || '', etat: t.etat || '', auteur: t.auteur || '', cree: t.cree, maj: t.maj }]))
+  const zones = new Map()
+  try {
+    for (const e of villeAtlasZoneCatalog()) {
+      const k = villeAtlasZoneKey(e.zone)
+      if (zones.has(k)) continue
+      zones.set(k, {
+        key: k, label: e.zone.label || '', title: villeAtlasZoneTitle(e),
+        country: e.zone.country || '', type: String(e.zone.type || e.zone.scope || 'zone'),
+        code: String(e.zone.code ?? e.zone.region ?? ''),
+        hasContour: Boolean(e.zone.geometry && e.zone.contourSource),
+        geometryPoints: Number(e.zone.contourSource?.points) || null,
+      })
+    }
+  } catch {}
+  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl) }
+}
+
+function villeAtlasLinkedDelivery(row, ctx) {
+  let z = {}
+  try { z = JSON.parse(row.zone || '{}') } catch {}
+  let rawSource = {}
+  try { rawSource = JSON.parse(row.source || '{}') } catch {}
+  const agent = ctx.agents.get(row.agent) || null
+  const officeId = row.bureau || agent?.office || ''
+  const bureau = ctx.bureaux.get(officeId) || (agent?.office ? ctx.bureaux.get(agent.office) : null)
+  const task = row.tache != null ? ctx.tasks.get(Number(row.tache)) || null : null
+  const type = String(z.type || z.scope || 'zone')
+  const code = String(z.code ?? z.region ?? '')
+  const key = villeAtlasZoneKey(z)
+  if (!ctx.zones.has(key)) ctx.zones.set(key, {
+    key, label: z.label || code || z.country || '', title: villeAtlasZoneTitle({ zone: z }),
+    country: z.country || '', type, code,
+    hasContour: Boolean(z.contourSource && Number(z.geometryPoints) > 2),
+    geometryPoints: Number(z.geometryPoints) || z.contourSource?.points || null,
+  })
+  const base = ctx.pipeline || ''
+  const label = z.label || code || z.country || ''
+  return {
+    id: row.id, theme: row.theme, value: row.valeur, unit: row.unite,
+    measuredAt: row.mesure_le, writtenAt: new Date(Number(row.at)).toISOString(),
+    zone: {
+      key, country: z.country || '', type, code, label,
+      title: villeAtlasZoneTitle({ zone: z }),
+      contourSource: z.contourSource || null,
+      geometryPoints: Number(z.geometryPoints) || z.contourSource?.points || null,
+      hasContour: Boolean(z.contourSource && Number(z.geometryPoints) > 2),
+      ...(Number.isFinite(z.lat) ? { lat: z.lat } : {}), ...(Number.isFinite(z.lon) ? { lon: z.lon } : {}),
+    },
+    source: {
+      key: villeAtlasSourceKey(rawSource), name: rawSource.name || '', dataset: rawSource.dataset || '',
+      file: rawSource.file || '', url: villeAtlasSourceUrl(rawSource), licence: rawSource.licence || '', releve: rawSource.releve || '',
+    },
+    agent: agent
+      ? { id: agent.id, name: agent.name, role: agent.role || '', bureau: agent.office || officeId }
+      : { id: row.agent, name: row.agent, role: '', bureau: officeId },
+    bureau: bureau ? { id: bureau.id, label: bureau.label } : { id: officeId, label: officeId },
+    task: row.tache != null ? { id: Number(row.tache), titre: task?.titre || '', etat: task?.etat || '', exists: Boolean(task) } : null,
+    fichier: row.fichier || '',
+    atlas: {
+      layerUrl: base + '/api/pipeline/deliveries/layer',
+      geometryUrl: base + '/api/pipeline/deliveries/geometry?zone=' + encodeURIComponent(label),
+    },
+  }
+}
+
+async function villeAtlasProdRows(db) {
+  return (await sql(db, 'SELECT ' + ATLAS_DELIVERY_COLS + ' FROM ville_livraisons ORDER BY at DESC, id DESC').all()).results
+}
+
+// Qui travaille en ce moment : tâches ouvertes du cycle, rôles engagés, zone en cours, et
+// agents dont la dernière exécution est récente (ou dont l'état est « en cours »).
+async function villeAtlasWorking(db, ctx) {
+  const parse = (v, d) => { try { return v ? JSON.parse(v) : d } catch { return d } }
+  const openRows = (await sql(db, "SELECT * FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id DESC LIMIT 10").all()).results
+  const traceRows = (await sql(db, 'SELECT tache,role,action,detail,ok,at FROM ville_edict_trace ORDER BY id DESC LIMIT 120').all()).results
+  const execs = (await sql(db, 'SELECT personnage,kind,tool,input,output,ok,at,ms FROM ville_executions ORDER BY id DESC LIMIT 100').all()).results
+  const now = Date.now()
+  const LIVE = 120000
+  const zoneOf = key => {
+    if (!key || !ctx.zones.has(key)) return null
+    const z = ctx.zones.get(key)
+    return { key: z.key, label: z.label, title: z.title, country: z.country, type: z.type, code: z.code }
+  }
+  const bureauOf = role => {
+    const ch = ctx.agents.get(role)
+    const b = ctx.bureaux.get(ch?.office)
+    return b ? { id: b.id, label: b.label } : { id: ch?.office || '', label: ch?.office || '' }
+  }
+  const openTasks = []
+  for (const t of openRows) {
+    const plan = parse(t.plan, [])
+    const trace = traceRows.filter(x => Number(x.tache) === Number(t.id))
+    const withZone = execs.find(e => { const inp = parse(e.input, {}); return Number(inp.tache) === Number(t.id) && inp.zone })
+    let zoneKey = withZone ? parse(withZone.input, {}).zone : null
+    if (!zoneKey) {
+      const zr = await sql(db, 'SELECT zone FROM ville_livraisons WHERE tache=? ORDER BY at DESC LIMIT 1', t.id).first()
+      if (zr) { try { zoneKey = villeAtlasZoneKey(JSON.parse(zr.zone || '{}')) } catch {} }
+    }
+    openTasks.push({
+      id: t.id, titre: t.titre || '', etat: t.etat || '', auteur: t.auteur || '', maj: t.maj,
+      zone: zoneOf(zoneKey),
+      roles: plan.map(p => {
+        const latest = trace.find(x => x.role === p.role)
+        return { role: p.role, name: ctx.agents.get(p.role)?.name || p.role, titre: p.titre || '', bureau: bureauOf(p.role), latest: latest ? { action: latest.action, detail: latest.detail, ok: latest.ok, at: latest.at } : null }
+      }),
+      latest: trace[0] ? { role: trace[0].role, name: ctx.agents.get(trace[0].role)?.name || trace[0].role, action: trace[0].action, detail: trace[0].detail, ok: trace[0].ok, at: trace[0].at } : null,
+    })
+  }
+  const lastByChar = new Map()
+  for (const e of execs) if (!lastByChar.has(e.personnage)) lastByChar.set(e.personnage, e)
+  const active = []
+  for (const ch of ctx.agents.values()) {
+    const e = lastByChar.get(ch.id)
+    const at = Number(ch.lastExecutionAt || ch.lastAt || e?.at || 0) || null
+    const isLive = ch.status === 'working' || (at != null && now - at <= LIVE)
+    if (!isLive) continue
+    const inp = e ? parse(e.input, {}) : {}
+    let zoneKey = inp.zone || null
+    if (!zoneKey && inp.garde && inp.query && ctx.zones.has('IT:region:' + inp.query)) zoneKey = 'IT:region:' + inp.query
+    const taskId = inp.tache != null && Number.isFinite(Number(inp.tache)) ? Number(inp.tache) : null
+    active.push({
+      agent: { id: ch.id, name: ch.name, role: ch.role || '' }, bureau: bureauOf(ch.id),
+      status: ch.status || 'ready', action: ch.lastAction || '', detail: ch.lastResult || '',
+      kind: e?.kind || '', tool: e?.tool || '', ok: e ? Boolean(e.ok) : null,
+      task: taskId ? { id: taskId, titre: ctx.tasks.get(taskId)?.titre || '', etat: ctx.tasks.get(taskId)?.etat || '' } : null,
+      zone: zoneOf(zoneKey), at, live: at != null && now - at <= LIVE,
+    })
+  }
+  active.sort((a, b) => Number(b.live) - Number(a.live) || Number(b.at || 0) - Number(a.at || 0))
+  return { openTasks, agents: active, lastCycleAt: execs.find(e => e.kind === 'autonome')?.at || null }
+}
+
+async function villeAtlasProductionOverview(db, env, requestUrl) {
+  const ctx = await villeAtlasProdContext(db, env, requestUrl)
+  const rows = await villeAtlasProdRows(db)
+  const deliveries = rows.map(r => villeAtlasLinkedDelivery(r, ctx))
+  const themes = {}
+  const agentCount = new Map(), bureauCount = new Map(), zoneMap = new Map(), sourceMap = new Map(), taskMap = new Map()
+  const linked = { total: deliveries.length, agent: 0, bureau: 0, task: 0, zone: 0, source: 0, sourceUrl: 0, measure: 0 }
+  for (const [k, meta] of ctx.zones) zoneMap.set(k, { ...meta, count: 0, lastAt: null })
+  for (const d of deliveries) {
+    themes[d.theme] = (themes[d.theme] || 0) + 1
+    if (ctx.agents.has(d.agent.id) && d.agent.name) linked.agent++
+    if (ctx.bureaux.has(d.bureau.id)) linked.bureau++
+    if (d.task && d.task.exists && d.task.titre) linked.task++
+    if (d.zone.key && d.zone.label) linked.zone++
+    if (d.source.key && d.source.name) linked.source++
+    if (d.source.url) linked.sourceUrl++
+    if (typeof d.value === 'number' && Number.isFinite(d.value) && d.unit && d.measuredAt) linked.measure++
+    const a = agentCount.get(d.agent.id) || { ...d.agent, count: 0, lastAt: null }
+    a.count++; a.lastAt = a.lastAt || d.writtenAt
+    agentCount.set(d.agent.id, a)
+    const b = bureauCount.get(d.bureau.id) || { id: d.bureau.id, label: d.bureau.label, count: 0, agents: new Set() }
+    b.count++; b.agents.add(d.agent.id)
+    bureauCount.set(d.bureau.id, b)
+    const z = zoneMap.get(d.zone.key)
+    if (z) { z.count++; z.lastAt = z.lastAt || d.writtenAt }
+    const s = sourceMap.get(d.source.key) || {
+      key: d.source.key, name: d.source.name, dataset: d.source.dataset, file: d.source.file,
+      url: d.source.url, licence: d.source.licence, releve: d.source.releve, count: 0, lastAt: null, themes: {}, zones: new Set(),
+    }
+    s.count++; s.lastAt = s.lastAt || d.writtenAt
+    if (!s.url && d.source.url) s.url = d.source.url
+    s.themes[d.theme] = (s.themes[d.theme] || 0) + 1
+    s.zones.add(d.zone.key)
+    sourceMap.set(d.source.key, s)
+    if (d.task) {
+      const t = taskMap.get(d.task.id) || { ...d.task, auteur: ctx.tasks.get(d.task.id)?.auteur || '', cree: ctx.tasks.get(d.task.id)?.cree || null, maj: ctx.tasks.get(d.task.id)?.maj || null, count: 0, lastAt: null }
+      t.count++; t.lastAt = t.lastAt || d.writtenAt
+      taskMap.set(d.task.id, t)
+    }
+  }
+  const agentsOut = []
+  const seenAgents = new Set()
+  for (const c of ctx.agents.values()) {
+    const a = agentCount.get(c.id)
+    const b = ctx.bureaux.get(c.office)
+    agentsOut.push({ id: c.id, name: c.name, role: c.role || '', bureau: b ? { id: b.id, label: b.label } : { id: c.office || '', label: c.office || '' }, count: a?.count || 0, lastAt: a?.lastAt || null, status: c.status || 'ready' })
+    seenAgents.add(c.id)
+  }
+  for (const [id, a] of agentCount) if (!seenAgents.has(id)) agentsOut.push({ ...a, status: 'unknown' })
+  agentsOut.sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)))
+  const bureauxOut = [...ctx.bureaux.values()].map(b => ({
+    id: b.id, label: b.label, mission: b.mission || '', building: b.building || '', room: b.room || '',
+    count: bureauCount.get(b.id)?.count || 0,
+    agents: [...(bureauCount.get(b.id)?.agents || [])].map(id => ({ id, name: ctx.agents.get(id)?.name || id, count: agentCount.get(id)?.count || 0 })),
+  }))
+  for (const [id, b] of bureauCount) if (!ctx.bureaux.has(id)) bureauxOut.push({ id, label: b.label, count: b.count, agents: [...b.agents].map(a => ({ id: a, name: ctx.agents.get(a)?.name || a, count: agentCount.get(a)?.count || 0 })) })
+  const zonesOut = [...zoneMap.values()]
+    .map(z => ({ key: z.key, label: z.label, title: z.title, country: z.country, type: z.type, code: z.code, hasContour: Boolean(z.hasContour), geometryPoints: z.geometryPoints || null, count: z.count, hasMeasure: z.count > 0, message: z.count > 0 ? '' : 'Aucune mesure pour le moment.', lastAt: z.lastAt }))
+    .sort((a, b) => b.count - a.count || String(a.title).localeCompare(String(b.title)))
+  const sourcesOut = [...sourceMap.values()]
+    .map(s => ({ ...s, zones: s.zones.size }))
+    .sort((a, b) => b.count - a.count || String(a.key).localeCompare(String(b.key)))
+  const tasksOut = [...taskMap.values()].sort((a, b) => b.count - a.count || b.id - a.id)
+  const working = await villeAtlasWorking(db, ctx)
+  return {
+    ok: true, at: Date.now(), pipeline: ctx.pipeline || '',
+    total: deliveries.length,
+    lastDeliveredAt: deliveries[0]?.writtenAt || null,
+    counts: {
+      deliveries: deliveries.length,
+      agents: agentCount.size,
+      bureaux: [...bureauCount.values()].filter(b => b.count > 0).length,
+      zones: zonesOut.filter(z => z.count > 0).length,
+      sources: sourcesOut.length,
+      tasks: tasksOut.length,
+    },
+    linked, themes, working,
+    recent: deliveries.slice(0, 30),
+    agents: agentsOut, bureaux: bureauxOut, zones: zonesOut, sources: sourcesOut, tasks: tasksOut,
+  }
+}
+
+async function villeAtlasProductionDetail(db, env, requestUrl, kind, id) {
+  const ctx = await villeAtlasProdContext(db, env, requestUrl)
+  const cleanId = String(id || '')
+  if (!cleanId) return { ok: false, status: 400, error: 'identifiant manquant' }
+  if (kind === 'delivery') {
+    const row = await sql(db, 'SELECT ' + ATLAS_DELIVERY_COLS + ' FROM ville_livraisons WHERE id=?', cleanId).first()
+    if (!row) return { ok: false, status: 404, error: 'Livraison inconnue : ' + cleanId }
+    return { ok: true, kind, delivery: villeAtlasLinkedDelivery(row, ctx), pipeline: ctx.pipeline || '' }
+  }
+  const all = await villeAtlasProdRows(db)
+  const deliveries = all.map(r => villeAtlasLinkedDelivery(r, ctx))
+  if (kind === 'agent') {
+    const ch = ctx.agents.get(cleanId)
+    if (!ch) return { ok: false, status: 404, error: 'Agent inconnu : ' + cleanId }
+    const list = deliveries.filter(d => d.agent.id === cleanId)
+    const b = ctx.bureaux.get(ch.office)
+    return {
+      ok: true, kind, count: list.length,
+      agent: {
+        id: ch.id, name: ch.name, role: ch.role || '', office: ch.office || '',
+        bureau: b ? { id: b.id, label: b.label } : { id: ch.office || '', label: ch.office || '' },
+        status: ch.status || 'ready', lastAction: ch.lastAction || '', lastResult: ch.lastResult || '', lastAt: ch.lastExecutionAt || ch.lastAt || null,
+      },
+      deliveries: list,
+    }
+  }
+  if (kind === 'bureau') {
+    const b = ctx.bureaux.get(cleanId)
+    if (!b) return { ok: false, status: 404, error: 'Bureau inconnu : ' + cleanId }
+    const list = deliveries.filter(d => d.bureau.id === cleanId)
+    const counts = new Map()
+    for (const d of list) {
+      const cur = counts.get(d.agent.id) || { id: d.agent.id, name: d.agent.name, role: d.agent.role, count: 0 }
+      cur.count++; counts.set(d.agent.id, cur)
+    }
+    return { ok: true, kind, count: list.length, bureau: b, agents: [...counts.values()].sort((x, y) => y.count - x.count), deliveries: list }
+  }
+  if (kind === 'zone') {
+    const list = deliveries.filter(d => d.zone.key === cleanId)
+    const meta = ctx.zones.get(cleanId)
+    if (!meta && !list.length) return { ok: false, status: 404, error: 'Zone inconnue : ' + cleanId }
+    let contourSource = list.find(d => d.zone.contourSource)?.zone.contourSource || null
+    if (!contourSource) { try { contourSource = villeAtlasZoneCatalog().find(x => villeAtlasZoneKey(x.zone) === cleanId)?.zone?.contourSource || null } catch {} }
+    const zone = { ...meta, contourSource, hasContour: Boolean(contourSource), geometryPoints: list.find(d => d.zone.geometryPoints)?.zone.geometryPoints || meta?.geometryPoints || null }
+    return { ok: true, kind, count: list.length, zone, deliveries: list, message: list.length ? '' : 'Aucune mesure pour le moment.' }
+  }
+  if (kind === 'source') {
+    const list = deliveries.filter(d => d.source.key === cleanId)
+    if (!list.length) return { ok: false, status: 404, error: 'Source inconnue : ' + cleanId }
+    const themes = {}
+    for (const d of list) themes[d.theme] = (themes[d.theme] || 0) + 1
+    return { ok: true, kind, count: list.length, source: { ...list[0].source, themes, zones: new Set(list.map(d => d.zone.key)).size }, deliveries: list }
+  }
+  if (kind === 'task') {
+    const t = await sql(db, 'SELECT id,titre,etat,auteur,cree,maj,rapport,revue FROM ville_edict_taches WHERE id=?', Number(cleanId)).first()
+    if (!t) return { ok: false, status: 404, error: 'Tâche inconnue : ' + cleanId }
+    const list = deliveries.filter(d => d.task && d.task.id === Number(cleanId))
+    return {
+      ok: true, kind, count: list.length,
+      task: { id: t.id, titre: t.titre || '', etat: t.etat || '', auteur: t.auteur || '', cree: t.cree, maj: t.maj, revue: t.revue || '', rapport: t.rapport || '' },
+      deliveries: list, message: list.length ? '' : 'Aucune livraison pour cette tâche.',
+    }
+  }
+  return { ok: false, status: 400, error: 'Type de lien inconnu : ' + kind }
+}
+
+// Calque ATLAS (sans géométrie, mis en cache 30 s côté ville) et géométrie servie à la
+// demande par le pipeline : /api/pipeline/deliveries/geometry?zone=… Jamais 350 Mo au chargement.
+let __villeAtlasLayerCache = null
+async function villeAtlasLayer(env, requestUrl) {
+  const base = villeAtlasPipelineBase(env, requestUrl)
+  if (!base) throw Error('adresse du pipeline ATLAS inconnue')
+  const layerUrl = base + '/api/pipeline/deliveries/layer'
+  if (__villeAtlasLayerCache && __villeAtlasLayerCache.base === base && __villeAtlasLayerCache.data && Date.now() - __villeAtlasLayerCache.at < 30000) {
+    return { ...__villeAtlasLayerCache.data, url: layerUrl }
+  }
+  const r = await fetch(layerUrl, { signal: AbortSignal.timeout(20000) })
+  if (!r.ok) throw Error('pipeline ATLAS HTTP ' + r.status)
+  const data = await r.json()
+  __villeAtlasLayerCache = { base, at: Date.now(), data }
+  return { ...data, url: layerUrl }
+}
+
+async function villeAtlasAtlasView(db, env, requestUrl, params) {
+  const id = String(params.get('id') || '')
+  const wantGeometry = params.get('geometry') === '1'
+  const base = villeAtlasPipelineBase(env, requestUrl)
+  const row = await sql(db, 'SELECT ' + ATLAS_DELIVERY_COLS + ' FROM ville_livraisons WHERE id=?', id).first()
+  if (!row) return { ok: false, status: 404, error: 'Livraison inconnue : ' + id }
+  const ctx = await villeAtlasProdContext(db, env, requestUrl)
+  const delivery = villeAtlasLinkedDelivery(row, ctx)
+  let layer
+  try { layer = await villeAtlasLayer(env, requestUrl) } catch (error) {
+    return { ok: false, status: 502, error: 'Calque ATLAS illisible : ' + String(error?.message || error), layerUrl: (base || '') + '/api/pipeline/deliveries/layer', delivery }
+  }
+  const features = Array.isArray(layer.features) ? layer.features : []
+  const feature = features.find(f => f.id === id) || null
+  const checks = []
+  const cmp = (field, local, atlas) => checks.push({ field, local: local ?? null, atlas: atlas ?? null, ok: String(local ?? '') === String(atlas ?? '') })
+  if (!feature) checks.push({ field: 'feature', local: id, atlas: null, ok: false })
+  else {
+    cmp('id', id, feature.id)
+    cmp('value', delivery.value, feature.value)
+    cmp('unit', delivery.unit, feature.unit)
+    cmp('zone', delivery.zone.label, feature.zoneLabel ?? feature.zone)
+    cmp('zoneType', delivery.zone.type, feature.zoneType)
+    cmp('agent', delivery.agent.name, feature.agent ?? feature.producer)
+    cmp('geometryPoints', delivery.zone.geometryPoints, feature.geometryPoints)
+    cmp('contourPoints', delivery.zone.contourSource?.points, feature.contourSource?.points)
+  }
+  const geometryUrl = feature?.geometryUrl ? (base + feature.geometryUrl) : ((base || '') + '/api/pipeline/deliveries/geometry?zone=' + encodeURIComponent(delivery.zone.label))
+  const out = {
+    ok: true, id, delivery,
+    layer: {
+      url: layer.url, readAt: layer.readAt || null, count: Number(layer.count) || features.length,
+      feature, embedsGeometry: features.some(f => Boolean(f.geometry)),
+    },
+    checks, same: checks.length > 0 && checks.every(c => c.ok), geometryUrl,
+  }
+  if (!wantGeometry) return out
+  if (!feature?.geometryUrl && !delivery.zone.hasContour) {
+    return { ...out, geometry: { ok: true, available: false, message: 'Aucun contour livré pour cette zone (position seule).', geometryUrl } }
+  }
+  try {
+    const r = await fetch(geometryUrl, { signal: AbortSignal.timeout(30000) })
+    if (!r.ok) throw Error('HTTP ' + r.status)
+    const g = await r.json()
+    const items = Array.isArray(g.items) ? g.items : []
+    const item = items.find(x => Array.isArray(x.ids) && x.ids.includes(id)) || items[0] || null
+    const geometry = item?.geometry || null
+    const points = geometry ? villeAtlasGeometryPoints(geometry) : 0
+    const gchecks = []
+    const gcmp = (field, local, atlas) => gchecks.push({ field, local: local ?? null, atlas: atlas ?? null, ok: String(local ?? '') === String(atlas ?? '') })
+    gcmp('geometryPoints', delivery.zone.geometryPoints, points || null)
+    gcmp('ids', id, Array.isArray(item?.ids) && item.ids.includes(id) ? id : null)
+    gchecks.push({ field: 'geometryUrl', local: delivery.zone.label, atlas: geometryUrl, ok: /[?&]zone=/.test(geometryUrl) })
+    return {
+      ...out,
+      geometry: {
+        ok: true, available: Boolean(geometry), geometryUrl, requested: g.requested || null,
+        count: g.count ?? items.length, ids: item?.ids || [], zone: item?.zone || delivery.zone.label,
+        points, geometryType: geometry?.type || null, geometry, checks: gchecks, same: gchecks.every(c => c.ok),
+      },
+    }
+  } catch (error) {
+    return { ...out, geometry: { ok: false, error: 'Géométrie ATLAS illisible : ' + String(error?.message || error), geometryUrl } }
+  }
+}
+
 async function villeAtlasReadDeliveries() {
   const fs = await villeFs()
   const path = await import('node:path')
@@ -666,7 +1076,10 @@ async function villeAtlasReadDeliveries() {
   for (const name of fs.readdirSync(dir).filter(n => n.endsWith('.json')).sort()) {
     try {
       const item = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
-      if (item?.schema === ATLAS_DELIVERY_SCHEMA) out.push({ ...item, fichier: path.join('data/atlas/idle-it', name) })
+      if (item?.schema === ATLAS_DELIVERY_SCHEMA) {
+        const url = villeAtlasSourceUrl(item.source)
+        out.push({ ...item, ...(item.source && url && !item.source.url ? { source: { ...item.source, url } } : {}), fichier: path.join('data/atlas/idle-it', name) })
+      }
     } catch {}
   }
   return out
