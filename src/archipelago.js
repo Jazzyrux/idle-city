@@ -4,6 +4,7 @@ import {quays} from './quays.js'
 import {getProduction,refreshProduction,productionDown,cycleSummary,ageText} from './city.js'
 import {openFiche,openProduction,productionSummaryHtml,liveDeliveryButton} from './outputs.js'
 import {openOrganisation,hierarchieSummaryHtml} from './organisation.js'
+import {refreshAutonomie,autonomieSummaryHtml,officeAutonomieHtml} from './autonomie.js'
 import {DASH,dash,numDash,countDash,valueDash,clockDash,deliveryView,officeAgentView,zoneName,hierarchyState} from './atelier-model.js'
 const $=id=>document.getElementById(id),C=document.querySelector('canvas'),rand=i=>Math.abs(Math.sin(i*736.11+2)*15467)%1
 const endpoint='/api/bay'
@@ -449,10 +450,11 @@ function officePanelHtml(name){
  const state=officeState.building===name?officeState:null
  const note=state?.loading?'Actualisation en cours…':state?.error?esc(state.error):state?.at?'Dernière lecture '+esc(clockDash(state.at)):'Lecture des données réelles…'
  return `<div class="roomHead"><div><small>${esc(name)} / ${esc(label)}</small><b>${esc(bureaux.map(b=>b.label).join(' · ')||name)}</b></div><button id="out">Ville ↗</button></div>
-  <div class="officeActions">${bureauBtns}<button type="button" class="officeChip" data-open-production><small>Jeu</small><b>Atelier de production</b></button><button type="button" class="officeChip" data-open-organisation="goal:atlas-sources"><small>STARNET</small><b>Organisation</b></button></div>
+  <div class="officeActions">${bureauBtns}<button type="button" class="officeChip" data-open-production><small>Jeu</small><b>Atelier de production</b></button><button type="button" class="officeChip" data-open-organisation="goal:atlas-sources"><small>STARNET</small><b>Organisation</b></button><button type="button" class="officeChip" data-open-autonomie="toutes"><small>Autonomie</small><b>Décisions autonomes</b></button></div>
   <p class="muted">${note}</p>
   <p class="muted">${esc(bureaux.map(b=>b.mission).filter(Boolean).join(' · ')||'—')}</p>
   ${officeHierarchyHtml(bureaux)}
+  ${officeAutonomieHtml(bureaux)}
   <h3>Agents présents · ${esc(numDash(agents.length))}</h3>
   <div class="officeAgents">${agentHtml||'<p class="muted">Aucun agent enregistré dans ce bureau.</p>'}</div>
   <h3>Livraisons récentes · destination et heure</h3>
@@ -685,7 +687,8 @@ function cityTab(c,happy){
  <p class="muted">Dernière livraison réelle ${whenAgo(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
  <div class="stack">${liveRows(5).map(liveDeliveryButton).join('')||'<p class="empty">Aucune livraison récente lue pour le moment.</p>'}</div>
  ${hierarchieSummaryHtml(getProduction()?.hierarchie)}
- <div class="row wide"><button data-act="production">Atelier de production</button><button data-act="officeMap">Bureaux de la ville</button></div>
+ ${autonomieSummaryHtml()}
+ <div class="row wide"><button data-act="production">Atelier de production</button><button data-act="officeMap">Bureaux de la ville</button><button data-open-autonomie="toutes">Décisions autonomes</button></div>
  <h3>La ville grandit</h3>
  <ol class="log">${(c.log||[]).slice(0,8).map(e=>`<li><time>${esc(logDate(e.at))}</time><span>${esc(e.text)}</span><span class="tag">${LOG_TAGS[e.kind]||'Ville'}</span></li>`).join('')||'<li><span>La croissance apparaîtra dès la première livraison lue.</span></li>'}</ol>`
 }
@@ -1180,10 +1183,13 @@ async function start(){
  checkObjectives()
  faceDistrict();handleProduction(getProduction());renderHud();tick()
  refreshProduction(true)
+ refreshAutonomie()
+ window.addEventListener('autonomie-updated',()=>{if(ready&&tab==='city')renderHud()})
  if(location.hash==='#italie')enter('Centre Data')
  if(location.hash==='#production')openProduction()
  setInterval(tick,1000)
  setInterval(()=>{refreshFacts()},15000)
+ setInterval(()=>{refreshAutonomie()},15000)
  setInterval(()=>{if(building&&OFFICE_BUILDINGS.has(building))refreshOffice()},8000)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})
  addEventListener('pagehide',save)
