@@ -309,6 +309,118 @@ async function villeEdictExecuteCreation(db, env, { item, tacheId, par, texte })
   })
 }
 
+// Contrôle des chiffres d'un rapport : chaque nombre doit être retrouvé dans une
+// livraison ou une trace déterministe de la tâche en cours, avec sa zone réelle.
+// Un nombre absent ou rattaché à une autre zone fait rejeter le texte du modèle.
+function villeEdictNorm(text) {
+  return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+}
+
+function villeEdictNumberTokens(text) {
+  const out = []
+  const re = /\d+(?:[\s\u00a0\u202f'’]\d{3})*(?:[.,]\d+)?/g
+  const s = String(text || '')
+  let m
+  while ((m = re.exec(s))) {
+    out.push({
+      raw: m[0], index: m.index,
+      norm: m[0].replace(/[\s\u00a0\u202f'’]/g, '').replace(',', '.'),
+    })
+  }
+  return out
+}
+
+function villeEdictReportZoneList() {
+  const names = new Set()
+  try {
+    const release = JSON.parse(files['/data/it-release.json'])
+    for (const row of release.rows || []) if (row.name) names.add(String(row.name))
+  } catch {}
+  return [...names].map(label => {
+    const norm = villeEdictNorm(label)
+    const keys = new Set([norm])
+    for (const word of norm.split(/[^a-z0-9]+/).filter(Boolean)) if (word.length >= 5) keys.add(word.slice(0, 5))
+    return { label, keys: [...keys] }
+  })
+}
+
+function villeEdictReportAudit(text, { livraisons = [], trace = [], counts = [] } = {}) {
+  const allowed = new Set()
+  for (const n of counts) allowed.add(String(n))
+  for (const tok of villeEdictNumberTokens(new Date().toISOString())) allowed.add(tok.norm)
+  const byValue = new Map()
+  for (const l of livraisons) {
+    for (const tok of villeEdictNumberTokens(JSON.stringify(l))) allowed.add(tok.norm)
+    if (l.value === null || l.value === undefined) continue
+    const label = l.zone?.label || l.zone?.region || l.zone?.country
+    if (!label) continue
+    const key = String(l.value)
+    if (!byValue.has(key)) byValue.set(key, new Set())
+    byValue.get(key).add(villeEdictNorm(label))
+  }
+  for (const x of trace) for (const tok of villeEdictNumberTokens(x.detail || '')) allowed.add(tok.norm)
+  const zones = villeEdictReportZoneList()
+  const str = String(text || '')
+  const invalid = []
+  for (const tok of villeEdictNumberTokens(str)) {
+    if (!allowed.has(tok.norm)) { invalid.push({ token: tok.raw, reason: 'absent' }); continue }
+    const expected = byValue.get(tok.norm)
+    if (!expected || !zones.length) continue
+    // Contexte : la phrase qui contient le nombre.
+    const before = str.slice(0, tok.index)
+    const start = Math.max(before.lastIndexOf('\n') + 1, before.lastIndexOf('.') + 1, before.lastIndexOf(';') + 1, before.lastIndexOf('!') + 1, before.lastIndexOf('?') + 1)
+    const after = str.slice(tok.index + tok.raw.length)
+    const ends = ['\n', '.', ';', '!', '?'].map(c => after.indexOf(c)).filter(i => i >= 0)
+    const end = tok.index + tok.raw.length + (ends.length ? Math.min(...ends) : after.length)
+    const ctx = villeEdictNorm(str.slice(start, end))
+    const rel = tok.index - start
+    let nearest = null
+    for (const z of zones) for (const key of z.keys) {
+      let at = ctx.indexOf(key)
+      while (at >= 0) {
+        const dist = Math.abs(at - rel)
+        if (!nearest || dist < nearest.dist) nearest = { dist, label: z.label }
+        at = ctx.indexOf(key, at + 1)
+      }
+    }
+    if (!nearest) continue
+    const want = villeEdictNorm(nearest.label)
+    const okZone = [...expected].some(z => z === want || z.includes(want) || want.includes(z))
+    if (!okZone) invalid.push({ token: tok.raw, reason: 'zone', attendu: [...expected], trouve: nearest.label })
+  }
+  return { ok: invalid.length === 0, invalid }
+}
+
+// Rapport de repli : uniquement les livraisons réelles de la tâche, avec leur zone.
+function villeEdictSafeReport(resultats) {
+  if (!resultats.length) return 'Aucun résultat réel dans la trace de cette tâche.'
+  const lignes = resultats.map((r, i) => {
+    const livs = Array.isArray(r.livraisons) ? r.livraisons : []
+    const etat = r.ok ? 'réussi' : 'échec'
+    if (livs.length) {
+      const mesures = livs.map(l => `${l.value} ${l.unit} (${l.zone?.label || l.zone?.region || l.zone?.country || 'zone inconnue'})`).join(' ; ')
+      return `${i + 1}. ${r.role} · ${r.titre} : ${etat} — ${mesures}.`
+    }
+    if (etat === 'échec') return `${i + 1}. ${r.role} · ${r.titre} : échec — voir la trace de la tâche.`
+    return `${i + 1}. ${r.role} · ${r.titre} : réussi — aucun chiffre livré dans la trace pour cette sous-tâche.`
+  })
+  return `Rapport compilé depuis la trace réelle de la tâche (tout chiffre hors livraison ou hors exécution est écarté) :\n${lignes.join('\n')}`
+}
+
+async function villeEdictReportFacts(db, tacheId, resultats, plan) {
+  const dbLivs = (await sql(db, 'SELECT id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at FROM ville_livraisons WHERE tache=?', tacheId).all()).results
+    .map(l => ({ id: l.id, theme: l.theme, value: l.valeur, unit: l.unite, zone: JSON.parse(l.zone || '{}'), measuredAt: l.mesure_le, source: JSON.parse(l.source || '{}'), fichier: l.fichier, at: l.at }))
+  const livraisons = [...resultats.flatMap(r => Array.isArray(r.livraisons) ? r.livraisons : []), ...dbLivs]
+  const traceRows = (await sql(db, 'SELECT role,action,detail,ok FROM ville_edict_trace WHERE tache=?', tacheId).all()).results
+    .filter(x => ['livraison', 'distribution', 'rapport', 'refus'].includes(x.action) || String(x.action || '').startsWith('creer_'))
+  const reussies = resultats.filter(r => r.ok).length
+  return {
+    livraisons,
+    trace: traceRows,
+    counts: [tacheId, resultats.length, reussies, plan.length],
+  }
+}
+
 async function villeEdictRun(db, env, tacheId, texte) {
   const rules = await villeEdictRules(db)
   const roles = await villeEdictRoles(db)
@@ -426,7 +538,20 @@ async function villeEdictRun(db, env, tacheId, texte) {
       const compPrompt = `Résultats réels des ministères (${reussies}/${total} sous-tâches réussies) :\n${lignes}\n\nCompile le rapport final pour le propriétaire. Commence par le compte exact ${reussies}/${total}. N'invente rien.`
       const compOut = await villeEdictModel(db, env, tacheId, 'shangshu', compPrompt, `Directive de shangshu : ${sRole?.directive || ''}`, 'rapport')
       const entete = `Bilan shangshu : ${reussies}/${total} sous-tâche(s) réussie(s).`
-      rapport = `${entete}\n${compOut.ok ? compOut.text : lignes}`
+      const compText = compOut.ok ? String(compOut.text || '').trim() : ''
+      let audit = { ok: false, invalid: [{ token: '', reason: 'vide' }] }
+      if (compText) {
+        try { audit = villeEdictReportAudit(compText, await villeEdictReportFacts(db, tacheId, resultats, plan)) } catch { audit = { ok: false, invalid: [{ token: '', reason: 'contrôle indisponible' }] } }
+      }
+      if (compText && audit.ok) {
+        rapport = `${entete}\n${compText}`
+      } else {
+        if (compText) {
+          const motifs = audit.invalid.map(x => `${x.token || '?'}${x.reason === 'zone' ? ` (zone ${x.trouve || '?'})` : x.reason === 'absent' ? ' (absent de la trace)' : ' (' + x.reason + ')'}`).join(', ').slice(0, 240)
+          await villeEdictTrace(db, tacheId, 'shangshu', 'rapport', `Rapport du modèle rejeté : ${motifs}.`, 0)
+        }
+        rapport = `${entete}\n${villeEdictSafeReport(resultats)}`
+      }
       await villeEdictTrace(db, tacheId, 'shangshu', 'rapport', `${entete} ${resultats.map(r => `${r.role}:${r.ok ? 'ok' : 'échec'}`).join(', ')}`, reussies > 0 ? 1 : 0)
       if (canTalk.has('taizi')) await villeEdictTrace(db, tacheId, 'shangshu', 'restitution', 'Rapport final transmis à taizi.', reussies > 0 ? 1 : 0)
       etat = reussies > 0 ? 'terminee' : 'bloquee'

@@ -102,6 +102,45 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
   }
 })
 
+test('ATLAS · un rapport qui cite un chiffre absent de la trace est rejeté et remplacé par les vrais chiffres', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-atlas-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  try {
+    const DB = openDB()
+    const model = async input => {
+      const id = input.personnage.id
+      if (id === 'taizi' || id === 'main') return { text: 'Taizi crée la tâche réelle.', model: 'mock-edict' }
+      if (id === 'zhongshu') return { text: JSON.stringify({ taches: [{ role: 'hubu', titre: 'Lire ISTAT', consigne: 'Mesurer les pharmacies de la région 18' }] }), model: 'mock-edict' }
+      if (id === 'menxia') return { text: JSON.stringify({ approuve: true, motif: 'Plan réel et complet.' }), model: 'mock-edict' }
+      if (id === 'shangshu') return { text: 'Rapport final : 772 pharmacies, 575 parapharmacies et 390 communes en Calabre.', model: 'mock-edict' }
+      return { text: `${input.personnage.name} a livré sa mesure réelle.`, model: 'mock-edict' }
+    }
+    const env = { DB, VILLE_MODEL: model }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+    const getJson = async path => (await request(path)).json()
+    // Premier ordre : Calabre (772/575/390). Le rapport du modèle est alors dans la trace.
+    const r1 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS.' })).json()
+    const t1 = await waitTask(getJson, r1.tache)
+    assert.equal(t1.etat, 'terminee')
+    assert.match(t1.rapport, /772 pharmacies/)
+    // Second ordre : Piemonte (1680/379/809). Le modèle recopie encore les chiffres de Calabre.
+    const r2 = await (await request('/edict/ordre', { text: 'Produire les données de la ville pour ATLAS.' })).json()
+    const t2 = await waitTask(getJson, r2.tache)
+    assert.equal(t2.etat, 'terminee')
+    assert.ok(!/\b772\b|\b575\b|\b390\b/.test(t2.rapport), 'aucun chiffre d’un tour précédent : ' + t2.rapport)
+    assert.match(t2.rapport, /1680 pharmacies/)
+    assert.match(t2.rapport, /379 parapharmacies/)
+    assert.match(t2.rapport, /809 communes/)
+    assert.match(t2.rapport, /Piemonte/)
+    assert.ok(t2.trace.some(x => x.role === 'shangshu' && x.action === 'rapport' && x.ok === 0 && /rejeté/.test(x.detail)), 'le rapport fautif est rejeté et tracé')
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('ATLAS · un plan vide rejeté par menxia n’écrit aucune livraison', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'idle-atlas-'))
   const previous = process.env.IDLE_ATLAS_DIR
