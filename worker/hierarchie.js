@@ -602,9 +602,11 @@ async function villeHierarchyDetail(ctx, kind, cleanId, deliveries) {
     const objectives = hier.objectiveByMission.get(m.id) || []
     const tasks = [...hier.works.values()].filter(w => w.mission === m.id && w.kind === 'tache')
     const related = deliveries.filter(d => d.hierarchie?.mission?.id === m.id).slice(0, 40)
+    let affectations = []
+    try { affectations = (await sql(ctx.db, 'SELECT id,agent,role,bureau,projet,motif,statut,at,fin FROM ville_autonomie_affectations WHERE mission=? ORDER BY id DESC LIMIT 10', m.id).all()).results } catch {}
     const crumbs = [...villeHierarchyCrumbs(hier, m.projet), { kind: 'mission', id: m.id, label: m.label }]
     return {
-      ok: true, kind, mission: m, project, root, goal: hier.goal, objectives, tasks, deliveries: related,
+      ok: true, kind, mission: m, project, root, goal: hier.goal, objectives, tasks, deliveries: related, affectations,
       bureau: m.bureau ? ctx.bureaux.get(m.bureau) || { id: m.bureau, label: m.bureau } : null,
       breadcrumbs: crumbs,
     }

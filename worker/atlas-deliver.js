@@ -923,7 +923,7 @@ async function villeAtlasProdContext(db, env, requestUrl, headers) {
       })
     }
   } catch {}
-  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl, headers), hier: await villeHierarchyMaps(db) }
+  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl, headers), hier: await villeHierarchyMaps(db), db }
 }
 
 function villeAtlasLinkedDelivery(row, ctx) {
@@ -1203,12 +1203,15 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
     if (!ch) return { ok: false, status: 404, error: 'Agent inconnu : ' + cleanId }
     const list = deliveries.filter(d => d.agent.id === cleanId)
     const b = ctx.bureaux.get(ch.office)
+    let affectations = []
+    try { affectations = (await sql(ctx.db, 'SELECT id,mission,role,bureau,projet,motif,statut,at,fin FROM ville_autonomie_affectations WHERE agent=? ORDER BY id DESC LIMIT 12', cleanId).all()).results } catch {}
     return {
       ok: true, kind, count: list.length,
       agent: {
-        id: ch.id, name: ch.name, role: ch.role || '', office: ch.office || '',
+        id: ch.id, name: ch.name, role: ch.role || '', office: ch.office || '', kind: ch.kind || null, parent: ch.parent || null, createdBy: ch.createdBy || null,
         bureau: b ? { id: b.id, label: b.label } : { id: ch.office || '', label: ch.office || '' },
         status: ch.status || 'ready', lastAction: ch.lastAction || '', lastResult: ch.lastResult || '', lastAt: ch.lastExecutionAt || ch.lastAt || null,
+        hr: ch.hr || null, affectations,
       },
       deliveries: list,
     }

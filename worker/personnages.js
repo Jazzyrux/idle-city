@@ -378,9 +378,12 @@ async function villeApi(req, env, url) {
     if (pathname === '/organisation') {
       const org = villeOrg()
       await ensureVille(db)
+      const chars = await getPersonnages(db)
+      const known = new Map(org.personnages.map(p => [p.id, p]))
+      const personnages = chars.map(c => ({ ...(known.get(c.id) || {}), ...c, id: c.id, name: c.name, role: c.role, office: c.office, chef: Boolean(c.chef) }))
       const counts = {}
-      for (const b of org.bureaux) counts[b.id] = org.personnages.filter(p => p.office === b.id).length
-      return VILLE_JSON({ ...org, counts })
+      for (const b of org.bureaux) counts[b.id] = personnages.filter(p => p.office === b.id).length
+      return VILLE_JSON({ ...org, personnages, counts })
     }
     if (pathname === '/personnages') {
       await ensureVille(db)
@@ -406,11 +409,13 @@ async function villeApi(req, env, url) {
       return VILLE_JSON({
         personnages: chars.map(c => ({
           id: c.id, name: c.name, role: c.role, office: c.office, chef: Boolean(c.chef), status: c.status, model: c.model,
+          kind: c.kind || null, parent: c.parent || null, createdBy: c.createdBy || null,
           temperament: c.temperament, speech: c.speech, instruction: c.instruction, tools: c.tools, connectors: c.connectors,
           permissions: c.permissions, shift: c.shift, building: c.building, room: c.room, glyph: c.glyph,
           bureau: org.bureaux.find(b => b.id === c.office)?.label || c.office, lastAt: c.lastAt || null,
           lastAction: c.lastAction || null, lastExecutionAt: c.lastExecutionAt || c.lastAt || null,
           lastOk: c.lastOk ?? null, lastResult: c.lastResult || null, updated: c.updated || null,
+          hr: c.hr || null, grade: Number(c.hr?.grade) || null, xp: Number.isFinite(Number(c.hr?.xp)) ? Number(c.hr.xp) : null,
         })),
         bureaux: org.bureaux,
       })

@@ -81,8 +81,17 @@ async function ensureVille(db) {
         c.id, JSON.stringify(base), 'ready', c.model || 'auto', now, now).run()
     } else {
       const old = JSON.parse(existing.data || '{}')
-      // La définition de l'organisation fait foi ; l'état (statut, modèle choisi, historique) reste.
+      // La définition de l'organisation fait foi ; l'état (statut, modèle choisi, historique)
+      // et les décisions RH persistantes (mutation de bureau, grade, XP) restent.
       const merged = { ...old, ...base, model: existing.model || base.model || 'auto', history: old.history || [], lastAt: old.lastAt || null }
+      const hrOffice = old.hr?.office
+      const hrBureau = org.bureaux.find(b => b.id === hrOffice)
+      if (hrBureau) {
+        merged.office = hrBureau.id
+        merged.building = hrBureau.building
+        merged.room = hrBureau.room
+        merged.shift = hrBureau.id === 'nuit' ? 'night' : 'day'
+      }
       await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?', JSON.stringify(merged), now, c.id).run()
     }
   }
