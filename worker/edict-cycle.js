@@ -127,6 +127,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
   const running = globalThis.__villeEdictEnCours ||= new Set()
   try {
     await ensureVille(db)
+    await villeAtlasMigrateTypedIds(db).catch(() => null)
     await villeAtlasRegenZoneContours(db).catch(() => null)
     await villeAtlasPruneLegacyUnits(db).catch(() => 0)
     const resumed = []

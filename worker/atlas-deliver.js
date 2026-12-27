@@ -20,9 +20,21 @@ function villeAtlasDay(iso) {
   return (Number.isFinite(date.getTime()) ? date : new Date()).toISOString().slice(0, 10).replaceAll('-', '')
 }
 
+// Identifiant d'une livraison : bureau, unité, pays, type de zone, code de zone, date.
+// Le type est découvert dans la zone elle-même (`type` : region, departement, province… ;
+// `scope` : country, ville…), sans liste ni table de correspondance : valable pour tout pays.
+// Le type historique `region` garde son identifiant sans type pour laisser intactes les fiches
+// de régions existantes ; tout autre type porte son type, donc un département 11 et une
+// région 11 (ou deux types de même code dans un pays) ne partagent plus jamais un identifiant.
+function villeAtlasZoneKind(zone) {
+  return String(zone?.type || zone?.scope || '').trim()
+}
+
 function villeAtlasDeliveryId(office, unit, zone, measuredAt) {
   const date = villeAtlasDay(measuredAt)
-  return `idle-${office}-${villeAtlasSlug(unit)}-${villeAtlasSlug(zone?.country || 'zz')}${zone?.region ? '-' + villeAtlasSlug(zone.region) : ''}-${date}`
+  const kind = villeAtlasZoneKind(zone)
+  const typePart = kind && kind !== 'region' ? '-' + villeAtlasSlug(kind) : ''
+  return `idle-${office}-${villeAtlasSlug(unit)}-${villeAtlasSlug(zone?.country || 'zz')}${typePart}${zone?.region ? '-' + villeAtlasSlug(zone.region) : ''}-${date}`
 }
 
 function villeAtlasGeometryPoints(geometry) {
@@ -158,11 +170,72 @@ function villeAtlasZoneWithContour(catalog, z) {
   return null
 }
 
+// Migrations des identifiants déjà écrits avant l'ajout du type de zone : chaque fiche dont
+// l'identifiant ne suit pas encore la règle actuelle (province, département, pays, ville…)
+// est renommée vers son identifiant typé, avec le même contenu et la même mesure. Les fiches
+// de régions gardent leur identifiant. La base est sauvegardée avant tout renommage ; la
+// migration est idempotente (une fiche déjà typée n'est jamais retouchée).
+async function villeAtlasMigrateTypedIds(db) {
+  const fs = await villeFs()
+  const path = await import('node:path')
+  const dir = await villeAtlasDir()
+  if (!fs.existsSync(dir)) return { renamed: 0, backup: null, skipped: [] }
+  const rows = (await sql(db, 'SELECT id, zone, unite, mesure_le, agent FROM ville_livraisons').all()).results
+  const known = new Set(rows.map(r => r.id))
+  const officeById = new Map((await getPersonnages(db).catch(() => [])).map(p => [p.id, p.office]))
+  const plan = []
+  // Premier filtre sans lire les fichiers : seules les zones dont le type entre dans
+  // l'identifiant (tout sauf le type historique region et les zones sans type, déjà conformes)
+  // sont examinées ; l'identifiant attendu se calcule depuis la ligne légère de la base.
+  // Seules les fiches réellement antérieures à la règle typée sont ouvertes.
+  for (const row of rows) {
+    let z = null
+    try { z = JSON.parse(row.zone || '{}') } catch { continue }
+    const kind = villeAtlasZoneKind(z)
+    if (!kind || kind === 'region' || !z?.country || !row.unite || !row.mesure_le || !row.agent) continue
+    const office = officeById.get(row.agent)
+    if (!office) continue
+    if (villeAtlasDeliveryId(office, row.unite, z, row.mesure_le) === row.id) continue
+    let d = null
+    try { d = JSON.parse(fs.readFileSync(path.join(dir, row.id + '.json'), 'utf8')) } catch { continue }
+    if (d?.schema !== ATLAS_DELIVERY_SCHEMA || !d.zone || !d.unit || !d.measuredAt || !d.agent?.id) continue
+    const ownerOffice = officeById.get(d.agent.id) || office
+    const id = villeAtlasDeliveryId(ownerOffice, d.unit, d.zone, d.measuredAt)
+    if (id === row.id) continue
+    if (known.has(id) || fs.existsSync(path.join(dir, id + '.json'))) { plan.push({ id: row.id, skipped: 'identifiant cible déjà pris' }); continue }
+    plan.push({ id: row.id, newId: id, record: d })
+  }
+  const todo = plan.filter(p => p.newId)
+  if (!todo.length) return { renamed: 0, backup: null, skipped: plan.filter(p => p.skipped).map(p => p.id + ' : ' + p.skipped) }
+  const backup = await villeAtlasBackupDb(db, 'city-avant-migration-id')
+  if (!backup) return { renamed: 0, backup: null, error: 'sauvegarde de la base impossible : aucun renommage', skipped: todo.map(p => p.id) }
+  let renamed = 0
+  const skipped = plan.filter(p => p.skipped).map(p => p.id + ' : ' + p.skipped)
+  for (const { id: oldId, newId, record } of todo) {
+    const from = path.join(dir, oldId + '.json')
+    const to = path.join(dir, newId + '.json')
+    try {
+      await villeWriteJson(to, JSON.stringify({ ...record, id: newId }))
+      await sql(db, 'UPDATE ville_livraisons SET id=?, fichier=? WHERE id=?', newId, to, oldId).run()
+      known.delete(oldId)
+      known.add(newId)
+      try { fs.unlinkSync(from) } catch {}
+      renamed++
+    } catch (error) {
+      try { if (fs.existsSync(to)) fs.unlinkSync(to) } catch {}
+      skipped.push(oldId + ' : ' + String(error?.message || error).slice(0, 120))
+    }
+  }
+  return { renamed, backup, skipped }
+}
+
 // Régénère les anciennes livraisons de zones (régions italiennes, départements français…)
 // dont la fiche n'a pas le contour complet du relevé (zone sans géométrie, donc contour
 // géocodé simplifié côté carte) : même identifiant, même mesure, même source, même date,
 // avec l'écrivain unique, le MultiPolygon complet et le contourSource du relevé en clair.
 // La base est sauvegardée avant toute réécriture ; la reprise est idempotente.
+// Les fiches déjà renommées par la migration des identifiants typés sont reprises sous leur
+// nouvel identifiant, sans changer la mesure.
 async function villeAtlasRegenZoneContours(db) {
   const fs = await villeFs()
   const path = await import('node:path')

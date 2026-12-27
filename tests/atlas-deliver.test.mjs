@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {openDB} from '../scripts/db.mjs'
@@ -350,12 +350,17 @@ test('ATLAS · les anciennes livraisons de zones (régions italiennes, départem
       DB.prepare('INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
         .bind(o.id, o.theme, JSON.stringify(record.zone), o.value, o.unit, o.measuredAt, JSON.stringify(o.source), o.bureau.id, o.agent.id, o.task.id, join(dir, o.id + '.json'), Date.now()).run()
     }
-    // Le cycle autonome commence par la reprise : sauvegarde de la base, puis réécriture avec l'écrivain unique.
+    // Le cycle autonome commence par la migration des identifiants typés, puis par la reprise :
+    // sauvegarde de la base, renommage des fiches typées (département) et réécriture du contour.
     const c = await (await request('/edict/cycle', {})).json()
     assert.equal(c.ok, true)
+    const migBackups = readdirSync(backupDir).filter(n => /^city-avant-migration-id-.*\.sqlite$/.test(n))
+    assert.equal(migBackups.length, 1, 'une sauvegarde de la base avant la migration des identifiants')
+    assert.equal(readFileSync(join(backupDir, migBackups[0])).subarray(0, 15).toString(), 'SQLite format 3', 'sauvegarde SQLite valide')
     const backups = readdirSync(backupDir).filter(n => /^city-avant-reprise-contours-.*\.sqlite$/.test(n))
     assert.equal(backups.length, 1, 'une sauvegarde de la base avant la reprise')
     assert.equal(readFileSync(join(backupDir, backups[0])).subarray(0, 15).toString(), 'SQLite format 3', 'sauvegarde SQLite valide')
+    const deptOldId = id => id.replace('-fr-05-', '-fr-departement-05-')
     for (const o of old) {
       const d = JSON.parse(readFileSync(join(dir, o.id + '.json'), 'utf8'))
       assert.equal(d.id, o.id, 'même identifiant')
@@ -381,11 +386,13 @@ test('ATLAS · les anciennes livraisons de zones (régions italiennes, départem
       assert.equal(z.geometry, undefined, 'base légère sans coordonnées')
     }
     // Les anciennes livraisons du département français reçoivent le MultiPolygon Etalab complet
-    // et leur contourSource en clair, avec le même identifiant et la même mesure.
+    // et leur contourSource en clair, sous leur identifiant typé (type de zone), même mesure.
     assert.equal(points(dept.geometry), dept.contourSource.points)
     for (const o of frOld) {
-      const d = JSON.parse(readFileSync(join(dir, o.id + '.json'), 'utf8'))
-      assert.equal(d.id, o.id, 'même identifiant')
+      const id = deptOldId(o.id)
+      assert.equal(existsSync(join(dir, o.id + '.json')), false, 'ancien identifiant sans type retiré')
+      const d = JSON.parse(readFileSync(join(dir, id + '.json'), 'utf8'))
+      assert.equal(d.id, id, 'identifiant typé conservé')
       assert.equal(d.zone.country, 'FR')
       assert.equal(d.zone.type, 'departement')
       assert.equal(d.zone.code, '05')
@@ -402,16 +409,107 @@ test('ATLAS · les anciennes livraisons de zones (régions italiennes, départem
       assert.equal(d.source.file, o.source.file)
       assert.equal(d.agent.id, o.agent.id)
       assert.equal(d.task.id, o.task.id)
-      const row = DB.prepare('SELECT zone FROM ville_livraisons WHERE id=?').bind(o.id).first()
+      assert.equal(DB.prepare('SELECT id FROM ville_livraisons WHERE id=?').bind(o.id).first(), undefined, 'ancienne ligne retirée')
+      const row = DB.prepare('SELECT zone FROM ville_livraisons WHERE id=?').bind(id).first()
       const z = JSON.parse(row.zone)
       assert.equal(z.geometryPoints, dept.contourSource.points)
       assert.equal(z.contourSource.dataset, dept.contourSource.dataset)
       assert.equal(z.geometry, undefined, 'base légère sans coordonnées')
     }
-    // Une seconde reprise ne réécrit rien et ne refait pas de sauvegarde.
+    // Une seconde reprise et une seconde migration ne réécrivent rien et ne refont pas de sauvegarde.
     const again = await worker.atlasRegenZoneContours(DB)
     assert.equal(again.rewritten, 0)
     assert.equal(again.backup, null)
+    const againMig = await worker.atlasMigrateTypedIds(DB)
+    assert.equal(againMig.renamed, 0)
+    assert.equal(againMig.backup, null)
+    assert.equal(readdirSync(backupDir).filter(n => /\.sqlite$/.test(n)).length, 2)
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    if (previousBackup === undefined) delete process.env.IDLE_BACKUP_DIR
+    else process.env.IDLE_BACKUP_DIR = previousBackup
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(backupDir, { recursive: true, force: true })
+  }
+})
+
+test('ATLAS · le type de zone entre dans l identifiant de livraison : un département 11 et une région 11 ont chacun leur fiche, la région reste intacte', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-type-id-'))
+  const backupDir = mkdtempSync(join(tmpdir(), 'idle-type-id-backup-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  const previousBackup = process.env.IDLE_BACKUP_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  process.env.IDLE_BACKUP_DIR = backupDir
+  try {
+    const fr = JSON.parse(readFileSync('public/data/france-zones.json', 'utf8'))
+    const region = fr.regions.find(r => r.code === '11')
+    const dept = fr.departements.find(d => d.code === '11')
+    assert.ok(region?.geometry && dept?.geometry, 'région 11 et département 11 avec contour')
+    const italy = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
+    const province = italy.provinces.find(p => p.code === '002')
+    const itRegion = italy.regions.find(r => r.code === '02')
+    assert.ok(province?.geometry && itRegion?.geometry)
+    const source = { name: 'Idle City', dataset: 'test', file: 'public/data/france-zones.json', licence: 'Licence Ouverte 2.0', releve: '2026-12-27' }
+    const DB = openDB()
+    const env = { DB, VILLE_MODEL: async () => ({ text: 'ok', model: 'mock' }) }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+    assert.equal((await request('/edict')).status, 200, 'schéma de la base prêt')
+    const zoneRegion = { country: 'FR', type: 'region', region: '11', code: '11', label: region.nom, geometry: region.geometry, contourSource: region.contourSource }
+    const zoneDept = { country: 'FR', type: 'departement', region: '11', code: '11', label: dept.nom, regionParent: dept.codeRegion, geometry: dept.geometry, contourSource: dept.contourSource }
+    const zoneProvince = { country: 'IT', type: 'province', region: '002', code: '002', label: province.nom, geometry: province.geometry, contourSource: province.contourSource }
+    const zoneItRegion = { country: 'IT', type: 'region', region: '02', code: '02', label: itRegion.nom, geometry: itRegion.geometry, contourSource: itRegion.contourSource }
+    // Identifiants construits par la règle unique, découverts dans la zone : le type est dans
+    // l'identifiant pour tout type autre que le type historique region.
+    const at = '2026-12-27T01:15:00.000Z'
+    assert.equal(worker.atlasDeliveryId('analyses', 'habitants', zoneRegion, at), 'idle-analyses-habitants-fr-11-20261227')
+    assert.equal(worker.atlasDeliveryId('analyses', 'habitants', zoneDept, at), 'idle-analyses-habitants-fr-departement-11-20261227')
+    assert.equal(worker.atlasDeliveryId('source', 'communes', zoneProvince, at), 'idle-source-communes-it-province-002-20261227')
+    assert.equal(worker.atlasDeliveryId('analyses', 'communes', zoneItRegion, at), 'idle-analyses-communes-it-02-20261227')
+    assert.equal(worker.atlasDeliveryId('source', 'registres', { country: 'BG', scope: 'country', code: 'BG', label: 'Bulgaria' }, '2026-11-12T00:00:00.000Z'), 'idle-source-registres-bg-country-20261112')
+    // Écriture réelle de la région 11 puis du département 11 : deux fiches distinctes.
+    const regionWrite = await worker.atlasWriteDelivery(DB, { theme: 'population', zone: zoneRegion, value: region.population, unit: 'habitants', measuredAt: at, source, bureau: 'analyses', agentId: 'hubu' })
+    assert.equal(regionWrite.id, 'idle-analyses-habitants-fr-11-20261227')
+    const regionBytes = readFileSync(join(dir, regionWrite.id + '.json'), 'utf8')
+    const deptWrite = await worker.atlasWriteDelivery(DB, { theme: 'population', zone: zoneDept, value: dept.population, unit: 'habitants', measuredAt: at, source, bureau: 'analyses', agentId: 'hubu' })
+    assert.equal(deptWrite.id, 'idle-analyses-habitants-fr-departement-11-20261227')
+    assert.equal(readFileSync(join(dir, regionWrite.id + '.json'), 'utf8'), regionBytes, 'fiche de la région 11 intacte après écriture du département 11')
+    const deptRecord = JSON.parse(readFileSync(join(dir, deptWrite.id + '.json'), 'utf8'))
+    const regionRecord = JSON.parse(regionBytes)
+    assert.equal(regionRecord.zone.type, 'region')
+    assert.equal(regionRecord.zone.label, region.nom)
+    assert.equal(deptRecord.zone.type, 'departement')
+    assert.equal(deptRecord.zone.label, dept.nom)
+    assert.deepEqual(deptRecord.zone.geometry, dept.geometry, 'MultiPolygon Etalab complet du département')
+    assert.deepEqual(deptRecord.zone.contourSource, dept.contourSource)
+    assert.equal(deptRecord.value, dept.population)
+    // Migration idempotente des fiches déjà écrites avant le type : une province et une région
+    // italiennes sous leur ancien identifiant sans type ; la région n'est pas retouchée.
+    const legacyProv = { schema: 'atlas-delivery/1', id: 'idle-source-communes-it-002-20261227', theme: 'territoire', zone: { ...zoneProvince, geometry: undefined }, value: 82, unit: 'communes', measuredAt: at, writtenAt: '2026-12-27T02:37:57.268Z', source, bureau: { id: 'source', label: 'Bureau des sources' }, agent: { id: 'libu', name: 'Libu', role: 'Ministère des sources' }, task: null }
+    const legacyReg = { schema: 'atlas-delivery/1', id: 'idle-analyses-communes-it-02-20261227', theme: 'sante', zone: zoneItRegion, value: itRegion.communes, unit: 'communes', measuredAt: at, writtenAt: '2026-12-27T02:00:00.000Z', source, bureau: { id: 'analyses', label: 'Bureau des analyses et des cartes' }, agent: { id: 'hubu', name: 'Hubu', role: 'Ministère des données' }, task: null }
+    for (const rec of [legacyProv, legacyReg]) {
+      writeFileSync(join(dir, rec.id + '.json'), JSON.stringify(rec))
+      DB.prepare('INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(rec.id, rec.theme, JSON.stringify(rec.zone), rec.value, rec.unit, rec.measuredAt, JSON.stringify(rec.source), rec.bureau.id, rec.agent.id, null, join(dir, rec.id + '.json'), Date.now()).run()
+    }
+    const regBytes = readFileSync(join(dir, legacyReg.id + '.json'), 'utf8')
+    const mig = await worker.atlasMigrateTypedIds(DB)
+    assert.equal(mig.renamed, 1, 'seule la fiche de province est renommée')
+    const migBackups = readdirSync(backupDir).filter(n => /^city-avant-migration-id-.*\.sqlite$/.test(n))
+    assert.equal(migBackups.length, 1)
+    assert.equal(readFileSync(join(backupDir, migBackups[0])).subarray(0, 15).toString(), 'SQLite format 3')
+    assert.equal(existsSync(join(dir, 'idle-source-communes-it-002-20261227.json')), false, 'ancien fichier de province retiré')
+    const migrated = JSON.parse(readFileSync(join(dir, 'idle-source-communes-it-province-002-20261227.json'), 'utf8'))
+    assert.equal(migrated.id, 'idle-source-communes-it-province-002-20261227')
+    assert.equal(migrated.value, 82)
+    assert.equal(migrated.zone.code, '002')
+    assert.equal(migrated.zone.type, 'province')
+    assert.equal(DB.prepare('SELECT fichier FROM ville_livraisons WHERE id=?').bind('idle-source-communes-it-province-002-20261227').first().fichier, join(dir, 'idle-source-communes-it-province-002-20261227.json'))
+    assert.equal(DB.prepare('SELECT id FROM ville_livraisons WHERE id=?').bind('idle-source-communes-it-002-20261227').first(), undefined)
+    assert.equal(readFileSync(join(dir, legacyReg.id + '.json'), 'utf8'), regBytes, 'fiche de la région italienne intacte')
+    const migAgain = await worker.atlasMigrateTypedIds(DB)
+    assert.equal(migAgain.renamed, 0)
+    assert.equal(migAgain.backup, null)
     assert.equal(readdirSync(backupDir).filter(n => /\.sqlite$/.test(n)).length, 1)
   } finally {
     if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
