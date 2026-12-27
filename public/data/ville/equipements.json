@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "title": "Objets et équipements réels des pièces de la ville",
+  "rule": "Chaque type d'objet accorde un outil précis à la pièce où il est posé. Le décor de la scène n'accorde aucun droit.",
+  "objets": [
+    { "type": "imprimante", "label": "Imprimante", "outil": "documents", "icone": "▤", "description": "Imprime et dépose les documents et registres de la pièce." },
+    { "type": "atelier", "label": "Atelier", "outil": "production", "icone": "⚒", "description": "Fabrique et assemble les livrables réels de la pièce." },
+    { "type": "tableau_factions", "label": "Tableau des factions", "outil": "factions", "icone": "▦", "description": "Suit les équipes, les rôles et l'avancement des factions." },
+    { "type": "serveur", "label": "Serveur", "outil": "runtime", "icone": "▥", "description": "Exécute les services et les diagnostics d'exécution." },
+    { "type": "poste_ville", "label": "Poste de pilotage de la ville", "outil": "ville", "icone": "⌂", "description": "Pilote l'état réel de la ville et ses habitants." },
+    { "type": "baie", "label": "Baie de connecteurs", "outil": "connectors", "icone": "▤", "description": "Qualifie et contrôle les connecteurs natifs." },
+    { "type": "tableau_chantier", "label": "Tableau de chantier", "outil": "chantier", "icone": "▧", "description": "Suit les chantiers et leurs livrables réels." },
+    { "type": "registre_sources", "label": "Registre des sources", "outil": "sources", "icone": "▥", "description": "Tient l'inventaire des sources publiques autorisées." },
+    { "type": "capteur_observations", "label": "Capteur d'observations", "outil": "observations", "icone": "◎", "description": "Relève et vérifie les observations datées." },
+    { "type": "sonde_mcp", "label": "Sonde MCP", "outil": "mcp", "icone": "⌘", "description": "Appelle les outils MCP autorisés de la ville." },
+    { "type": "poste_mesure", "label": "Poste de mesure", "outil": "istat", "icone": "◈", "description": "Lit et recoupe les mesures ISTAT réelles." },
+    { "type": "carte_roadmap", "label": "Carte de feuille de route", "outil": "roadmap", "icone": "◈", "description": "Affiche la feuille de route et les étapes réelles." },
+    { "type": "terminal_edict", "label": "Terminal Édict", "outil": "edict", "icone": "☰", "description": "Ouvre la chaîne Édict : plan, revue, distribution et rapport." },
+    { "type": "scanner_ckan", "label": "Scanner CKAN", "outil": "ckan", "icone": "◫", "description": "Interroge le catalogue CKAN dati.gov.it." },
+    { "type": "annuaire_entreprises", "label": "Annuaire des entreprises", "outil": "annuaire", "icone": "▤", "description": "Interroge l'annuaire réel des entreprises." }
+  ]
+}
