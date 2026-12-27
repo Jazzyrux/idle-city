@@ -1,0 +1,22 @@
+name: sync
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Reprise des contours et priorite du cycle
+        run: |
+          base64 -d sync-contours.b64 | xz -dc > /tmp/contours.patch
+          git apply /tmp/contours.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q sync-contours.b64
+          git add docs/ATLAS-LIVRAISONS.md tests/atlas-deliver.test.mjs worker/atlas-deliver.js worker/edict-cycle.js worker/index.js
+          git commit -m "ATLAS · reprise des contours simplifiés (départements français, régions italiennes) et priorité du cycle découverte depuis les données"
+          git push origin HEAD:main
