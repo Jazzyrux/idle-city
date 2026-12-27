@@ -36,6 +36,11 @@ get('staffList').onclick=()=>get('control').click()
 const finite=v=>typeof v==='number'&&Number.isFinite(v)
 const fmtNum=v=>finite(v)?v.toLocaleString('fr-FR'):null
 const asDate=t=>{if(t==null)return null;const d=new Date(t);return Number.isFinite(d.getTime())?d:null}
+const tzShort=d=>{try{return new Intl.DateTimeFormat('fr-FR',{timeZoneName:'short'}).formatToParts(d).find(p=>p.type==='timeZoneName')?.value||''}catch{return ''}}
+const localTime=d=>[d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}),tzShort(d)].filter(Boolean).join(' ')
+const localFull=d=>[d.toLocaleString('fr-FR'),tzShort(d)].filter(Boolean).join(' ')
+const utcFull=d=>d.toLocaleString('fr-FR',{timeZone:'UTC'})+' UTC'
+const utcTime=d=>d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'})
 function ageText(ms){
  if(!Number.isFinite(ms))return null
  const s=Math.max(0,Math.round(ms/1000))
@@ -64,7 +69,8 @@ function showCycle(){
  const lcAt=asDate(lc?.at)
  const lcDeliveries=finite(lc?.deliveries)?lc.deliveries:null
  const incidents=finite(lc?.incidents)?lc.incidents:null
- title.textContent='ATLAS   /   '+(lc?'Cycle n°'+lc.id:'Production')+(lcAt?'   ·   '+lcAt.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):'')
+ title.textContent='ATLAS   /   '+(lc?'Cycle n°'+lc.id:'Production')+(lcAt?'   ·   '+localTime(lcAt):'')
+ receipt.title=lcAt?'Heure UTC : '+utcFull(lcAt):''
  if(lc&&lcDeliveries!=null){
   const n=lcDeliveries
   metric.textContent=fmtNum(n)+' livraison'+(n===1?'':'s')+' au dernier cycle'
@@ -74,7 +80,8 @@ function showCycle(){
  receipt.classList.toggle('warning',Boolean(prodDown||(incidents&&incidents>0)))
  if(lcAt||lc?.titre){
   const p1=document.createElement('p')
-  p1.textContent=[lcAt?lcAt.toLocaleString('fr-FR'):null,lc?.titre||null].filter(Boolean).join(' · ')
+  p1.textContent=[lcAt?localFull(lcAt):null,lcAt?'UTC '+utcTime(lcAt):null,lc?.titre||null].filter(Boolean).join(' · ')
+  if(lcAt)p1.title='Heure UTC : '+utcFull(lcAt)
   details.append(p1)
  }
  const facts=[]

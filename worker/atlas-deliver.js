@@ -382,7 +382,8 @@ function villeAtlasZoneCatalog() {
           if (Number.isFinite(n) && n > 0) measures.push({ role: 'libu', theme, unit, office: 'source', value: n, sourceKind: 'zones', measuredAt: italyZonesAt })
         }
       }
-      out.push({ key: `IT:region:${code}`, countryName: 'Italia', zone, measuredAt: at, source: baseSource, sources: { hubu: hubuSource, bingbu: bingbuSource, ...(italyZonesSource ? { zones: italyZonesSource } : {}) }, measures })
+      const fields = admin ? { population: admin.population, superficie_km2: admin.superficie_km2, communes: admin.communes, provinces: admin.provinces } : {}
+      out.push({ key: `IT:region:${code}`, countryName: 'Italia', zone, measuredAt: at, source: baseSource, sources: { hubu: hubuSource, bingbu: bingbuSource, ...(italyZonesSource ? { zones: italyZonesSource } : {}) }, measures, _fields: fields, _fieldsAt: italyZonesAt })
     }
   } catch {}
   // 2. Zones administratives françaises : lues dans le relevé de la source publique geo.api.gouv.fr.
@@ -413,7 +414,7 @@ function villeAtlasZoneCatalog() {
         const n = Number(value)
         if (Number.isFinite(n) && n > 0) measures.push({ role: theme === 'population' ? 'hubu' : 'libu', theme, unit, office: theme === 'population' ? 'analyses' : 'source', value: n })
       }
-      if (measures.length) out.push({ key: `${country.code}:region:${code}`, countryName: country.name || country.code, zone, measuredAt: at, source, measures })
+      if (measures.length) out.push({ key: `${country.code}:region:${code}`, countryName: country.name || country.code, zone, measuredAt: at, source, measures, _fields: { population: r.population, superficie_km2: r.superficie_km2, communes: r.communes, departements: r.departements }, _fieldsAt: at })
     }
     for (const d of fr.departements || []) {
       const code = String(d.code || '')
@@ -429,7 +430,7 @@ function villeAtlasZoneCatalog() {
         const n = Number(value)
         if (Number.isFinite(n) && n > 0) measures.push({ role: theme === 'population' ? 'hubu' : 'libu', theme, unit, office: theme === 'population' ? 'analyses' : 'source', value: n })
       }
-      if (measures.length) out.push({ key: `${country.code}:departement:${code}`, countryName: country.name || country.code, zone, measuredAt: at, source, measures })
+      if (measures.length) out.push({ key: `${country.code}:departement:${code}`, countryName: country.name || country.code, zone, measuredAt: at, source, measures, _fields: { population: d.population, superficie_km2: d.superficie_km2, communes: d.communes }, _fieldsAt: at })
     }
   } catch {}
   // 3. Autres pays déjà présents dans les données de la ville (registres et sources sans clé).
@@ -484,11 +485,13 @@ function villeAtlasZoneCatalog() {
         const n = Number(value)
         if (Number.isFinite(n) && n > 0) measures.push({ role: 'libu', theme, unit, office: 'source', value: n, sourceKind: 'zones' })
       }
-      if (measures.length) out.push({ key: `${country.code}:province:${code}`, countryName: country.name || country.code, zone, measuredAt: italyZonesAt, source: italyZonesSource, measures })
+      if (measures.length) out.push({ key: `${country.code}:province:${code}`, countryName: country.name || country.code, zone, measuredAt: italyZonesAt, source: italyZonesSource, measures, _fields: { population: p.population, superficie_km2: p.superficie_km2, communes: p.communes }, _fieldsAt: italyZonesAt })
     }
   }
   // 5. Mesures découvertes dans les schémas des sources déjà branchées.
   try { villeAtlasDiscoverSchemaMeasures(out) } catch {}
+  // 6. Ratios recalculés depuis deux champs réels de la même zone.
+  try { villeAtlasDiscoverDerivedMeasures(out) } catch {}
   __villeAtlasCatalog = out
   return out
 }
@@ -569,6 +572,32 @@ function villeAtlasDiscoverSchemaMeasures(out) {
       villeAtlasAddMeasure(e, sante('bingbu', `communes sans ${sing}`, towns - withKind))
     }
   }
+  // 5b bis. Recoupement santé × population : habitants et communes par pharmacie, recalculés
+  // depuis la population réelle de la zone et les lignes réelles de la table de santé.
+  const pharmacyKind = Number(Object.keys(unitByKind).find(k => unitByKind[k] === 'pharmacies'))
+  if (Number.isFinite(pharmacyKind)) {
+    for (const e of out) {
+      if (!countries.has(e.zone?.country)) continue
+      const type = e.zone?.type
+      let list
+      if (type === 'region') list = rows.filter(r => r[1] === String(e.zone.code ?? e.zone.region ?? ''))
+      else if (type === 'province') {
+        const code = String(e.zone.codeProvince || e.zone.code || '')
+        if (!code) continue
+        list = rows.filter(r => r[2].startsWith(code) && (!e.zone.regionParent || r[1] === String(e.zone.regionParent)))
+      } else continue
+      const pharmacies = list.filter(r => r[0] === pharmacyKind).length
+      const population = Number(e._fields?.population), communes = Number(e._fields?.communes)
+      if (pharmacies <= 0 || !Number.isFinite(population) || population <= 0) continue
+      const fieldsAt = e._fieldsAt || releaseAt
+      e.sources = {
+        ...(e.sources || {}),
+        croise: { name: 'Idle City', dataset: 'Recoupement ISTAT · Ministero della Salute (population, superficie et communes × pharmacies)', file: 'public/data/it-health.json', licence: 'IODL 2.0', releve: String(fieldsAt).slice(0, 10) },
+      }
+      villeAtlasAddMeasure(e, { role: 'libu', theme: 'sante', unit: 'habitants par pharmacie', office: 'source', value: Math.round(population / pharmacies), measuredAt: fieldsAt, sourceKind: 'croise' })
+      if (Number.isFinite(communes) && communes > 0) villeAtlasAddMeasure(e, { role: 'libu', theme: 'sante', unit: 'communes par pharmacie', office: 'source', value: Math.round(communes / pharmacies * 10) / 10, measuredAt: fieldsAt, sourceKind: 'croise' })
+    }
+  }
   // 5c. Compteurs numériques du relevé : thème = section, unité = section + champ.
   const countryCode = [...countries][0]
   const countryEntry = out.find(e => e.zone?.country === countryCode && e.zone?.scope === 'country')
@@ -584,6 +613,63 @@ function villeAtlasDiscoverSchemaMeasures(out) {
   for (const [theme, section] of Object.entries(release.report?.results || {})) {
     if (typeof section === 'number' && Number.isFinite(section)) villeAtlasAddMeasure(countryEntry, { role: 'libu', theme, unit: theme, office: 'source', value: section, measuredAt: releaseAt, sourceKind: 'release' })
     else if (section && typeof section === 'object' && !Array.isArray(section)) leaves(section, theme, [])
+  }
+  // 5d. Recoupement des lots du relevé (report.joined) : pour chaque couche mesurée par le
+  // relevé, objets rattachés (lus moins hors limites) et objets hors limites ; puis les
+  // entrées restées en attente (report.pending). Les couches sont reconnues par les unités
+  // déjà déclarées pour les observed_layers, sans liste de zones ni de pays.
+  const layerMeta = new Map(ATLAS_TERRITOIRE_UNITS.map(x => [x.key, x]))
+  const layerSums = new Map()
+  for (const [key, arr] of Object.entries(release.report?.joined || {})) {
+    if (!Array.isArray(arr) || arr.length < 2 || !arr.slice(0, 2).every(v => typeof v === 'number' && Number.isFinite(v))) continue
+    const layer = String(key).split('-')[0]
+    if (!layerMeta.has(layer)) continue
+    const cur = layerSums.get(layer) || { read: 0, lost: 0 }
+    cur.read += arr[0]; cur.lost += arr[1]
+    layerSums.set(layer, cur)
+  }
+  for (const [layer, sum] of layerSums) {
+    const meta = layerMeta.get(layer)
+    for (const [unit, value] of [[`rattachés · ${meta.unit}`, sum.read - sum.lost], [`hors limites · ${meta.unit}`, sum.lost]]) {
+      if (!Number.isFinite(value)) continue
+      villeAtlasAddMeasure(countryEntry, { role: 'libu', theme: meta.theme, unit, office: 'source', value, measuredAt: releaseAt, sourceKind: 'release' })
+    }
+  }
+  const pendingByLayer = new Map()
+  for (const item of release.report?.pending || []) {
+    const layer = Array.isArray(item) ? String(item[1] || '') : ''
+    if (!layerMeta.has(layer)) continue
+    pendingByLayer.set(layer, (pendingByLayer.get(layer) || 0) + 1)
+  }
+  for (const [layer, n] of pendingByLayer) {
+    villeAtlasAddMeasure(countryEntry, { role: 'libu', theme: layerMeta.get(layer).theme, unit: `en attente · ${layerMeta.get(layer).unit}`, office: 'source', value: n, measuredAt: releaseAt, sourceKind: 'release' })
+  }
+}
+
+// Ratios recalculés depuis deux champs numériques réels de la même zone (population,
+// superficie, communes…), sans libellé de zone ni de pays écrit ici. La valeur est recalculée
+// à chaque lecture ; un nouveau relevé daté produit une nouvelle livraison, pas un doublon.
+const ATLAS_DERIVED_RATIOS = [
+  { a: 'population', b: 'superficie_km2', theme: 'population', unit: 'habitants par km²', digits: 1 },
+  { a: 'population', b: 'communes', theme: 'population', unit: 'habitants par commune', digits: 0 },
+  { a: 'superficie_km2', b: 'communes', theme: 'territoire', unit: 'km² par commune', digits: 2 },
+]
+function villeAtlasDiscoverDerivedMeasures(out) {
+  for (const entry of out) {
+    const f = entry._fields
+    if (!entry.zone || !f) continue
+    for (const rule of ATLAS_DERIVED_RATIOS) {
+      const a = Number(f[rule.a]), b = Number(f[rule.b])
+      if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) continue
+      const factor = 10 ** rule.digits
+      const value = Math.round(a / b * factor) / factor
+      if (!Number.isFinite(value) || value <= 0) continue
+      villeAtlasAddMeasure(entry, {
+        role: 'libu', theme: rule.theme, unit: rule.unit, office: 'source', value,
+        measuredAt: entry._fieldsAt || entry.measuredAt,
+        sourceKind: entry.sources?.zones ? 'zones' : undefined,
+      })
+    }
   }
 }
 

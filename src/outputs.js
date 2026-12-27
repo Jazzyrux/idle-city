@@ -5,8 +5,13 @@ const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;'
 const fin = v => typeof v === 'number' && Number.isFinite(v)
 const num = v => fin(v) ? v.toLocaleString('fr-FR') : null
 const asDate = t => { if (t == null) return null; const d = new Date(t); return Number.isFinite(d.getTime()) ? d : null }
-const clock = t => { const d = asDate(t); return d ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : null }
-const fullTime = t => { const d = asDate(t); return d ? d.toLocaleString('fr-FR') : null }
+// Heure locale du visiteur avec son fuseau ; l'UTC reste lisible en infobulle ou à côté.
+const tzShort = d => {
+  try { return new Intl.DateTimeFormat('fr-FR', { timeZoneName: 'short' }).formatToParts(d).find(p => p.type === 'timeZoneName')?.value || '' } catch { return '' }
+}
+const clock = t => { const d = asDate(t); return d ? [d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }), tzShort(d)].filter(Boolean).join(' ') : null }
+const utcClock = t => { const d = asDate(t); return d ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'UTC' }) + ' UTC' : null }
+const fullTime = t => { const d = asDate(t); return d ? [d.toLocaleString('fr-FR'), tzShort(d)].filter(Boolean).join(' ') : null }
 function age(ms) {
   if (!Number.isFinite(ms)) return null
   const s = Math.max(0, Math.round(ms / 1000))
@@ -90,10 +95,25 @@ function clientRate() {
 }
 
 function statusText() {
-  if (state.error && state.prod) return `Connexion interrompue · dernière lecture à ${clock(state.lastOk) || '—'}`
+  if (state.error && state.prod) return `Connexion interrompue · dernière lecture à ${clock(state.lastOk) || '—'} (${utcClock(state.lastOk) || '—'})`
   if (state.error) return `Lecture impossible : ${state.error}`
   if (!state.prod) return 'Lecture de la production…'
   return `Mis à jour à ${clock(Date.now())} · actualisation automatique toutes les 8 s`
+}
+
+// Durée réelle d'arrêt depuis la dernière livraison ; null tant qu'on n'a pas dépassé
+// la fenêtre de mesure du débit (5 min) ou sans date connue.
+function stoppedSince(last) {
+  const d = asDate(last)
+  if (!d) return null
+  const ms = Date.now() - d.getTime()
+  if (!Number.isFinite(ms)) return null
+  const m = Math.floor(ms / 60000)
+  if (m < 5) return null
+  if (m < 60) return `à l'arrêt depuis ${m} min`
+  const h = Math.floor(m / 60), r = m % 60
+  if (h < 48) return `à l'arrêt depuis ${h} h${r ? ' ' + r + ' min' : ''}`
+  return `à l'arrêt depuis ${Math.floor(h / 24)} j`
 }
 
 function renderCards(p) {
@@ -101,11 +121,13 @@ function renderCards(p) {
   setCard('cardTotal', total || '—',
     p.lastDeliveredAt ? `dernière livraison ${ageSpan(p.lastDeliveredAt)}` : 'aucune livraison datée',
     'Livraisons livrées')
-  const r = p.rate && fin(p.rate.perMinute) ? p.rate : clientRate()
-  const rateValue = r ? `${num(r.perMinute)} / min` : '—'
+  const measured = p.rate && fin(p.rate.perMinute) ? p.rate : clientRate()
+  const r = measured && measured.perMinute > 0 ? measured : null
+  const stopped = !r ? stoppedSince(p.lastDeliveredAt) : null
+  const rateValue = r ? `${num(r.perMinute)} livraison/min` : stopped ? '0 livraison/min' : '—'
   const rateSub = r
     ? `sur ${num(r.minutes) ?? '—'} min · ${num(r.deliveries) ?? '—'} livraison(s)`
-    : 'mesure en cours sur les dernières minutes'
+    : stopped || (fin(p.total) && p.total === 0 ? 'aucune livraison enregistrée' : 'mesure en cours sur les dernières minutes')
   setCard('cardRate', rateValue, rateSub, 'Débit mesuré')
   const d = p.discovery
   const pm = fin(d?.pendingMeasures) ? num(d.pendingMeasures) : null
@@ -118,6 +140,8 @@ function renderCards(p) {
   setCard('cardCycle', lc ? `n°${esc(lc.id)}` : '—',
     lc ? [ageSpan(lc.at, 'heure inconnue'), `${num(lc.deliveries) ?? '—'} livraison(s)`, `${num(lc.incidents) ?? '—'} incident(s)`].join(' · ') : 'aucun cycle enregistré',
     'Dernier cycle')
+  el('cardCycle').title = lc ? 'Dernier cycle en UTC : ' + (utcClock(lc.at) || 'heure inconnue') : ''
+  el('cardTotal').title = p.lastDeliveredAt ? 'Dernière livraison en UTC : ' + (utcClock(p.lastDeliveredAt) || 'heure inconnue') : ''
 }
 
 function lastDeliveryLine(d, { withButton = true } = {}) {
@@ -190,7 +214,7 @@ function rowHtml(d, layerUrl) {
       <div class="rowZone"><b>${esc(zoneName(z))}</b><small>${esc(zoneMeta(z))}</small></div>
       <div class="rowMid"><span class="theme">${esc(d.theme || 'thème inconnu')}</span><small>${esc(agent.name || 'agent inconnu')} · ${esc(bureau.label || 'bureau inconnu')}</small></div>
     </div>
-    <div class="rowMeasure"><b>${esc(num(d.value) ?? '—')}</b><small>${esc(d.unit || '')}</small><small>${d.measuredAt ? 'mesuré le ' + esc(fullTime(d.measuredAt) || '—') : 'date inconnue'}</small><small>écrit ${ageSpan(d.writtenAt)}</small></div>
+    <div class="rowMeasure"><b>${esc(num(d.value) ?? '—')}</b><small>${esc(d.unit || '')}</small><small${d.measuredAt ? ` title="UTC : ${esc(utcClock(d.measuredAt) || '—')}"` : ''}>${d.measuredAt ? 'mesuré le ' + esc(fullTime(d.measuredAt) || '—') : 'date inconnue'}</small><small>écrit ${ageSpan(d.writtenAt)}</small></div>
     <div class="rowActions">
       <button type="button" class="btn small" data-open="${esc(d.id)}">Fiche ATLAS</button>
       ${layerUrl ? `<a class="btn small ghost" href="${esc(layerUrl)}" target="_blank" rel="noopener noreferrer">Calque ATLAS ↗</a>` : ''}
@@ -221,6 +245,7 @@ function renderFeed(p) {
 function render() {
   const p = state.prod
   el('status').textContent = statusText()
+  el('status').title = state.lastOk ? 'Heure UTC : ' + (utcClock(state.lastOk) || '—') : ''
   el('status').classList.toggle('err', Boolean(state.error))
   if (!p) {
     if (state.error) {

@@ -180,7 +180,22 @@ test('Production · une livraison relie agent, bureau, tâche, zone, source et m
     const list2 = (await getJson('/edict/livraisons')).livraisons.filter(d => d.zone?.type === 'province' && String(d.zone.code) === '002')
     const health = list2.filter(d => Object.hasOwn(expected, d.unit))
     assert.equal(health.length, 6, 'six mesures de santé découvertes pour la province : ' + list2.map(d => d.unit).join(','))
-    assert.equal(list2.length, 9, 'mesures historiques de la province + mesures découvertes')
+    assert.equal(list2.length, 14, 'mesures historiques + santé + ratios et recoupements recalculés')
+    assert.equal(new Set(list2.map(d => d.id)).size, list2.length, 'aucun doublon de mesure')
+    // Ratios recalculés depuis les champs réels de la source et recoupement santé × population.
+    const itZones = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
+    const provSource = itZones.provinces.find(p => p.code === '002')
+    const ratio = Object.fromEntries(list2.filter(d => d.unit.includes('par ')).map(d => [d.unit, d.value]))
+    assert.equal(ratio['habitants par km²'], Math.round(provSource.population / provSource.superficie_km2 * 10) / 10)
+    assert.equal(ratio['habitants par commune'], Math.round(provSource.population / provSource.communes))
+    assert.equal(ratio['km² par commune'], Math.round(provSource.superficie_km2 / provSource.communes * 100) / 100)
+    assert.equal(ratio['habitants par pharmacie'], Math.round(provSource.population / expected['pharmacies']))
+    assert.equal(ratio['communes par pharmacie'], Math.round(provSource.communes / expected['pharmacies'] * 10) / 10)
+    const cross = list2.find(d => d.unit === 'habitants par pharmacie')
+    assert.equal(cross.theme, 'sante')
+    assert.match(cross.source.dataset, /Recoupement ISTAT · Ministero della Salute/)
+    assert.equal(cross.source.url, '/data/it-health.json')
+    assert.equal(cross.measuredAt, new Date(itZones.source.fetchedAt).toISOString())
     for (const d of health) {
       assert.equal(d.theme, 'sante')
       assert.equal(d.zone.label, 'Vercelli')
@@ -210,8 +225,13 @@ test('Écran production en direct · branché sur les données réelles Édict, 
   assert.match(js, /geometry=1/)
   assert.match(js, /noContour/)
   assert.doesNotMatch(js, /\/api\/staff\/outputs|Lignes santé|Modules actifs|Cycle 0|notices/)
+  assert.match(js, /à l'arrêt depuis/, 'débit nul : durée réelle affichée')
+  assert.match(js, /timeZoneName/, 'heure locale avec fuseau du visiteur')
+  assert.match(js, /utcClock/, 'UTC rappelé en infobulle ou à côté')
   const city = await (await get('/src/city.js')).text()
   assert.match(city, /\/api\/ville\/edict\/production/)
+  assert.match(city, /timeZoneName/, 'bandeau ville en heure locale avec fuseau')
+  assert.match(city, /UTC/, 'bandeau ville : UTC rappelé')
   assert.doesNotMatch(city, /\/api\/staff\/outputs/)
 })
 
@@ -285,4 +305,18 @@ test('ATLAS · le calque et la géométrie servie à la demande confirment ce qu
     globalThis.fetch = realFetch
     cleanup()
   }
+})
+
+
+test('Découverte · les sources en main offrent plus de 200 nouvelles mesures réelles, sans doublon', async () => {
+  const DB = openDB()
+  const env = { DB }
+  const getJson = async path => (await worker.fetch(new Request('https://local/api/ville' + path), env)).json()
+  await getJson('/edict')
+  const p = await getJson('/edict/production')
+  assert.ok(p.discovery.pendingMeasures >= 200, 'mesures réelles restant à livrer : ' + p.discovery.pendingMeasures)
+  assert.ok(p.discovery.pendingZones >= 100, 'zones concernées : ' + p.discovery.pendingZones)
+  const themes = new Set(p.discovery.themes.map(t => t.theme))
+  assert.ok(themes.has('population') && themes.has('sante') && themes.has('territoire'), 'thèmes réels : ' + [...themes].join(','))
+  assert.ok(p.discovery.next.missing.includes('habitants par km²') && p.discovery.next.missing.includes('habitants par pharmacie'))
 })
