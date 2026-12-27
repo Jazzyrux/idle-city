@@ -62,7 +62,7 @@ Champs obligatoires :
 Aucune liste de pays ni de régions n'est écrite en dur. Le catalogue de zones lit les fichiers de source :
 
 - `public/data/it-release.json` : régions italiennes (`it_regione`, `name`), couches `observed_layers` et `catalogue_entries` ;
-- `public/data/france-zones.json` : zones administratives françaises officielles (régions et départements avec leur code officiel, population, superficie et nombre de communes), relevées par `scripts/build-france-zones.mjs` depuis `geo.api.gouv.fr` ;
+- `public/data/france-zones.json` : zones administratives françaises officielles (régions et départements avec leur code officiel, population, superficie, nombre de communes et `geometry` `MultiPolygon` complet), relevées par `scripts/build-france-zones.mjs` depuis `geo.api.gouv.fr`. Le champ `contour` n'étant pas rendu par l'API pour les régions et départements, la géométrie vient du jeu officiel « Contours administratifs » (Etalab / data.gouv.fr, niveau `100m`) sans aucune simplification, arrondi ni plafond de points ; chaque zone porte un `contourBlockage` daté et la fiche de livraison le reprend dans `zone.contourBlockage`. Si une zone n'a aucun contour, le blocage daté est écrit dans le fichier (`blockages`) et dans la fiche, jamais présenté comme une limite acceptée. Une livraison de zone sans `MultiPolygon` complet est refusée quand la source en fournit un ;
 - `public/data/starnet-catalog.json` : pays présents dans les registres et sources sans clé.
 
 Après les 20 régions italiennes, le cycle autonome découvre seul les zones françaises puis les autres pays et les nouveaux thèmes (`donnees`, `population`, `economie`, `numerique`). Les zones jamais mesurées passent avant les zones dont seul un nouveau thème manque.

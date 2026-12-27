@@ -25,10 +25,40 @@ function villeAtlasDeliveryId(office, unit, zone, measuredAt) {
   return `idle-${office}-${villeAtlasSlug(unit)}-${villeAtlasSlug(zone?.country || 'zz')}${zone?.region ? '-' + villeAtlasSlug(zone.region) : ''}-${date}`
 }
 
+function villeAtlasGeometryPoints(geometry) {
+  if (!geometry || geometry.type !== 'MultiPolygon' || !Array.isArray(geometry.coordinates)) return 0
+  let n = 0
+  for (const polygon of geometry.coordinates) for (const ring of polygon) if (Array.isArray(ring)) n += ring.length
+  return n
+}
+
+// Une zone dont la source fournit un contour complet ne peut jamais être livrée en simple point.
+function villeAtlasCheckZoneGeometry(zone) {
+  let expected = null
+  try {
+    const entry = villeAtlasZoneCatalog().find(e => e.zone && String(e.zone.country) === String(zone.country) &&
+      String(e.zone.code || e.zone.region || '') === String(zone.code || zone.region || '') &&
+      (!zone.type || String(e.zone.type || '') === String(zone.type)))
+    expected = entry?.zone?.geometry || null
+  } catch {}
+  if (!expected) return
+  const got = zone.geometry
+  const label = zone.label || zone.code || zone.region || 'zone'
+  if (!got || got.type !== 'MultiPolygon' || !Array.isArray(got.coordinates) || !got.coordinates.length) {
+    throw Error(`géométrie absente pour ${label} : la source fournit un contour complet (MultiPolygon), livraison refusée`)
+  }
+  const expectedPoints = villeAtlasGeometryPoints(expected)
+  const gotPoints = villeAtlasGeometryPoints(got)
+  if (gotPoints < expectedPoints) {
+    throw Error(`géométrie incomplète pour ${label} : ${gotPoints} points au lieu des ${expectedPoints} de la source`)
+  }
+}
+
 async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredAt, source, bureau, agentId, tache = null, tacheTitre = '', extra = {} }) {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw Error('valeur non numérique : aucune livraison inventée')
   if (!theme || !unit || !measuredAt || !source?.name || !agentId) throw Error('livraison incomplète')
   if (!zone || (!zone.country && !zone.lat && !zone.lon && !zone.geometry)) throw Error('zone absente')
+  villeAtlasCheckZoneGeometry(zone)
   const org = villeOrg()
   const agent = await getPersonnage(db, agentId)
   if (!agent) throw Error('agent inconnu : ' + agentId)
@@ -99,7 +129,9 @@ function villeAtlasZoneTitle(entry) {
   return z.label || z.code || z.country || 'Zone'
 }
 
+let __villeAtlasCatalog = null
 function villeAtlasZoneCatalog() {
+  if (__villeAtlasCatalog) return __villeAtlasCatalog
   const out = []
   // 1. Régions italiennes : santé, territoire et jeux de données du relevé.
   try {
@@ -135,7 +167,7 @@ function villeAtlasZoneCatalog() {
     const fr = JSON.parse(files['/data/france-zones.json'])
     const source = {
       name: 'Idle City',
-      dataset: `${fr.source?.name || 'source'} · ${fr.source?.dataset || 'zones administratives'}`,
+      dataset: `${fr.source?.name || 'source'} · ${fr.source?.dataset || 'zones administratives'}${fr.source?.contour?.fallback?.dataset ? ' · ' + fr.source.contour.fallback.dataset : ''}`,
       url: fr.source?.url, licence: fr.source?.licence, file: 'public/data/france-zones.json',
       releve: String(fr.source?.fetchedAt || '').slice(0, 10),
     }
@@ -146,6 +178,9 @@ function villeAtlasZoneCatalog() {
       const code = String(r.code || '')
       if (!code) continue
       const zone = { country: country.code, type: 'region', region: code, code, label: r.nom || code }
+      if (r.geometry) zone.geometry = r.geometry
+      if (r.contourSource) zone.contourSource = r.contourSource
+      if (r.contourBlockage) zone.contourBlockage = r.contourBlockage
       const measures = []
       for (const [theme, unit, value] of [
         ['population', 'habitants', r.population], ['territoire', 'km²', r.superficie_km2],
@@ -160,6 +195,9 @@ function villeAtlasZoneCatalog() {
       const code = String(d.code || '')
       if (!code) continue
       const zone = { country: country.code, type: 'departement', region: code, code, label: d.nom || code, regionParent: d.codeRegion || null }
+      if (d.geometry) zone.geometry = d.geometry
+      if (d.contourSource) zone.contourSource = d.contourSource
+      if (d.contourBlockage) zone.contourBlockage = d.contourBlockage
       const measures = []
       for (const [theme, unit, value] of [
         ['population', 'habitants', d.population], ['territoire', 'km²', d.superficie_km2], ['territoire', 'communes', d.communes],
@@ -191,6 +229,7 @@ function villeAtlasZoneCatalog() {
       out.push({ key: `${code}:country`, countryName: info.name, zone, measuredAt: at, source, measures })
     }
   } catch {}
+  __villeAtlasCatalog = out
   return out
 }
 

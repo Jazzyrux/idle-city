@@ -34,7 +34,7 @@ async function ensureSchema(db){
  }
  await ready
 }
-export default {workTick,async fetch(req,env,ctx){
+export default {workTick,atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(...args),async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
  await ensureSchema(env.DB)
  if(p==='/api/ville/edict'||p.startsWith('/api/ville/edict/'))return edictApi(req,env,url)

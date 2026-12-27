@@ -351,7 +351,12 @@ function villeEdictReportAudit(text, { livraisons = [], trace = [], counts = [] 
   for (const tok of villeEdictNumberTokens(new Date().toISOString())) allowed.add(tok.norm)
   const byValue = new Map()
   for (const l of livraisons) {
-    for (const tok of villeEdictNumberTokens(JSON.stringify(l))) allowed.add(tok.norm)
+    const light = {
+      id: l.id, value: l.value, unit: l.unit, measuredAt: l.measuredAt,
+      source: { name: l.source?.name, dataset: l.source?.dataset },
+      zone: { label: l.zone?.label, country: l.zone?.country, region: l.zone?.region, code: l.zone?.code },
+    }
+    for (const tok of villeEdictNumberTokens(JSON.stringify(light))) allowed.add(tok.norm)
     if (l.value === null || l.value === undefined) continue
     const label = l.zone?.label || l.zone?.region || l.zone?.country
     if (!label) continue

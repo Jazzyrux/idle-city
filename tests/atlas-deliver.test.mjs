@@ -183,6 +183,67 @@ test('ATLAS · un ordre qui nomme une zone déjà livrée le dit et mesure la zo
   }
 })
 
+test('ATLAS · une zone française porte son MultiPolygon complet, sa superficie et le blocage daté du champ contour', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-atlas-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  try {
+    const source = JSON.parse(readFileSync('public/data/france-zones.json', 'utf8'))
+    const region = source.regions.find(r => r.geometry)
+    assert.ok(region, 'la source fournit une région avec contour')
+    assert.equal(region.geometry.type, 'MultiPolygon')
+    assert.ok(source.blockages.some(b => b.zoneType === 'region' && b.code === region.code && b.at && /contour non rendu/.test(b.raison)), 'blocage daté du champ contour dans le fichier')
+    assert.ok(region.contourBlockage?.at && region.contourBlockage.resolution?.points > 2, 'blocage daté dans la zone source')
+    const expectedPoints = region.geometry.coordinates.reduce((n, poly) => n + poly.reduce((m, ring) => m + ring.length, 0), 0)
+    const DB = openDB()
+    const { model } = makeModel()
+    const env = { DB, VILLE_MODEL: model }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+    const getJson = async path => (await request(path)).json()
+    const r = await (await request('/edict/ordre', { text: `Produire les données de la ville pour ATLAS pour ${region.nom}.` })).json()
+    const t = await waitTask(getJson, r.tache)
+    assert.equal(t.etat, 'terminee')
+    const deliveries = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+    const zoneDeliveries = deliveries.filter(d => d.zone.country === source.country.code && d.zone.code === region.code)
+    assert.ok(zoneDeliveries.length >= 4, 'livraisons de la zone française : ' + zoneDeliveries.length)
+    for (const d of zoneDeliveries) {
+      assert.equal(d.zone.geometry.type, 'MultiPolygon')
+      assert.deepEqual(d.zone.geometry, region.geometry, 'MultiPolygon complet, sans simplification')
+      assert.equal(d.zone.geometry.coordinates.reduce((n, poly) => n + poly.reduce((m, ring) => m + ring.length, 0), 0), expectedPoints)
+      assert.equal(d.zone.contourBlockage.at, source.source.fetchedAt)
+      assert.match(d.zone.contourBlockage.raison, /contour non rendu/)
+      assert.equal(d.source.file, 'public/data/france-zones.json')
+    }
+    const area = zoneDeliveries.find(d => d.theme === 'territoire' && d.unit === 'km²')
+    assert.ok(area, 'livraison de la superficie')
+    assert.equal(area.value, region.superficie_km2)
+    const pop = zoneDeliveries.find(d => d.theme === 'population' && d.unit === 'habitants')
+    assert.ok(pop && pop.value === region.population)
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ATLAS · refuse une livraison de zone sans géométrie ou tronquée quand la source fournit un contour', async () => {
+  const source = JSON.parse(readFileSync('public/data/france-zones.json', 'utf8'))
+  const region = source.regions.find(r => r.geometry)
+  assert.ok(region)
+  const DB = openDB()
+  const measuredAt = '2026-12-27T00:00:00.000Z'
+  const base = {
+    theme: 'territoire', value: 1, unit: 'test', measuredAt,
+    source: { name: 'Idle City', dataset: 'test' }, agentId: 'libu', bureau: 'source',
+  }
+  const bare = { country: source.country.code, type: 'region', code: region.code, region: region.code, label: region.nom }
+  await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: bare }), /géométrie absente/)
+  const truncated = { ...region.geometry, coordinates: region.geometry.coordinates.map(poly => poly.map(ring => ring.slice(0, 1))) }
+  await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: { ...bare, geometry: truncated } }), /géométrie incomplète/)
+  const single = { type: 'Point', coordinates: [2.35, 48.85] }
+  await assert.rejects(() => worker.atlasWriteDelivery(DB, { ...base, zone: { ...bare, geometry: single } }), /géométrie absente/)
+})
+
 test('ATLAS · un plan vide rejeté par menxia n’écrit aucune livraison', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'idle-atlas-'))
   const previous = process.env.IDLE_ATLAS_DIR
