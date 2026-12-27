@@ -1247,18 +1247,38 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
 // Calque ATLAS (sans géométrie, mis en cache 30 s côté ville) et géométrie servie à la
 // demande par le pipeline : /api/pipeline/deliveries/geometry?zone=… Jamais 350 Mo au chargement.
 let __villeAtlasLayerCache = null
-async function villeAtlasLayer(env, requestUrl, headers) {
+// Le pipeline répond parfois 502/503/504 pendant qu'il reconstruit son calque : on retente
+// ces erreurs passagères avant de déclarer l'audit indisponible.
+async function villeAtlasPipelineFetch(url, { timeout = 20000, tries = 3 } = {}) {
+  let lastError
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(timeout) })
+      if (r.ok) return r
+      lastError = Error('pipeline ATLAS HTTP ' + r.status)
+      if (![502, 503, 504].includes(r.status)) break
+    } catch (error) { lastError = error }
+    if (i + 1 < tries) await new Promise(resolve => setTimeout(resolve, 700 * (i + 1)))
+  }
+  throw lastError || Error('pipeline ATLAS injoignable')
+}
+async function villeAtlasLayer(env, requestUrl, headers, { fresh = false } = {}) {
   const base = villeAtlasPipelineBase(env, requestUrl, headers)
   if (!base) throw Error('adresse du pipeline ATLAS inconnue')
   const layerUrl = base + '/api/pipeline/deliveries/layer'
-  if (__villeAtlasLayerCache && __villeAtlasLayerCache.base === base && __villeAtlasLayerCache.data && Date.now() - __villeAtlasLayerCache.at < 30000) {
-    return { ...__villeAtlasLayerCache.data, url: layerUrl }
+  const cached = __villeAtlasLayerCache && __villeAtlasLayerCache.base === base && __villeAtlasLayerCache.data ? __villeAtlasLayerCache : null
+  if (!fresh && cached && Date.now() - cached.at < 30000) return { ...cached.data, url: layerUrl }
+  try {
+    // Calque en cache mais expiré : un seul essai, sinon on sert la dernière lecture connue
+    // (marquée stale) au lieu d'une fiche ATLAS indisponible pendant une panne du pipeline.
+    const r = await villeAtlasPipelineFetch(layerUrl, { timeout: 25000, tries: cached && !fresh ? 1 : 3 })
+    const data = await r.json()
+    __villeAtlasLayerCache = { base, at: Date.now(), data }
+    return { ...data, url: layerUrl }
+  } catch (error) {
+    if (cached && !fresh) return { ...cached.data, url: layerUrl, stale: true }
+    throw error
   }
-  const r = await fetch(layerUrl, { signal: AbortSignal.timeout(20000) })
-  if (!r.ok) throw Error('pipeline ATLAS HTTP ' + r.status)
-  const data = await r.json()
-  __villeAtlasLayerCache = { base, at: Date.now(), data }
-  return { ...data, url: layerUrl }
 }
 
 async function villeAtlasAtlasView(db, env, requestUrl, params, headers) {
@@ -1273,8 +1293,19 @@ async function villeAtlasAtlasView(db, env, requestUrl, params, headers) {
   try { layer = await villeAtlasLayer(env, requestUrl, headers) } catch (error) {
     return { ok: false, status: 502, error: 'Calque ATLAS illisible : ' + String(error?.message || error), layerUrl: (base || '') + '/api/pipeline/deliveries/layer', delivery }
   }
-  const features = Array.isArray(layer.features) ? layer.features : []
-  const feature = features.find(f => f.id === id) || null
+  let features = Array.isArray(layer.features) ? layer.features : []
+  let feature = features.find(f => f.id === id) || null
+  // Une livraison écrite après la dernière lecture du calque (cache ville de 30 s ou
+  // ingestion pipeline en cours) n'est pas un écart : on relit le calque une fois sans cache.
+  if (!feature && delivery.zone.hasContour && layer.readAt && delivery.writtenAt && Date.parse(layer.readAt) < Date.parse(delivery.writtenAt)) {
+    try {
+      const freshLayer = await villeAtlasLayer(env, requestUrl, headers, { fresh: true })
+      const freshFeatures = Array.isArray(freshLayer.features) ? freshLayer.features : []
+      const freshFeature = freshFeatures.find(f => f.id === id)
+      if (freshFeature) { layer = freshLayer; features = freshFeatures; feature = freshFeature }
+      else layer = { ...layer, stale: true }
+    } catch { layer = { ...layer, stale: true } }
+  }
   const checks = []
   const cmp = (field, local, atlas) => checks.push({ field, local: local ?? null, atlas: atlas ?? null, ok: String(local ?? '') === String(atlas ?? '') })
   // Zone sans contour (pays, ville) : position seule, jamais dessinée dans le calque ;
@@ -1306,8 +1337,7 @@ async function villeAtlasAtlasView(db, env, requestUrl, params, headers) {
     return { ...out, geometry: { ok: true, available: false, message: 'Aucun contour livré pour cette zone (position seule).', geometryUrl } }
   }
   try {
-    const r = await fetch(geometryUrl, { signal: AbortSignal.timeout(30000) })
-    if (!r.ok) throw Error('HTTP ' + r.status)
+    const r = await villeAtlasPipelineFetch(geometryUrl, { timeout: 30000, tries: 3 })
     const g = await r.json()
     const items = Array.isArray(g.items) ? g.items : []
     const item = items.find(x => Array.isArray(x.ids) && x.ids.includes(id)) || items[0] || null

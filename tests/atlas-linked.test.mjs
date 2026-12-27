@@ -228,6 +228,8 @@ test('Écran production en direct · branché sur les données réelles Édict, 
   assert.match(js, /à l'arrêt depuis/, 'débit nul : durée réelle affichée')
   assert.match(js, /timeZoneName/, 'heure locale avec fuseau du visiteur')
   assert.match(js, /utcClock/, 'UTC rappelé en infobulle ou à côté')
+  assert.match(js, /data-id=/, 'lignes de livraison identifiables pour garder le scroll')
+  assert.match(js, /layerPending/, 'calque en cours d\'actualisation signalé sans faux écart')
   const city = await (await get('/src/city.js')).text()
   assert.match(city, /\/api\/ville\/edict\/production/)
   assert.match(city, /timeZoneName/, 'bandeau ville en heure locale avec fuseau')

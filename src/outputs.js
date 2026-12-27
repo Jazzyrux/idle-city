@@ -209,7 +209,7 @@ function renderAgents(p) {
 function rowHtml(d, layerUrl) {
   const z = d.zone || {}
   const agent = d.agent || {}, bureau = d.bureau || {}
-  return `<article class="row">
+  return `<article class="row" data-id="${esc(d.id)}">
     <div class="rowMain">
       <div class="rowZone"><b>${esc(zoneName(z))}</b><small>${esc(zoneMeta(z))}</small></div>
       <div class="rowMid"><span class="theme">${esc(d.theme || 'thème inconnu')}</span><small>${esc(agent.name || 'agent inconnu')} · ${esc(bureau.label || 'bureau inconnu')}</small></div>
@@ -237,9 +237,19 @@ function renderFeed(p) {
   state.sections.feed = sig
   const beforeH = feed.scrollHeight
   const feedAbove = feed.getBoundingClientRect().top < 0
+  // Le flux garde un nombre fixe de lignes : sa hauteur ne change pas quand de nouvelles
+  // livraisons s'ajoutent en tête. On ancre la première ligne visible par son identifiant
+  // et on la remet à la même hauteur à l'écran après le rendu.
+  const anchor = feedAbove ? [...feed.children].find(r => r.getBoundingClientRect().bottom > 0) : null
+  const anchorId = anchor?.dataset.id || ''
+  const anchorTop = anchor ? anchor.getBoundingClientRect().top : null
   feed.innerHTML = recent.map(d => rowHtml(d, d.atlas?.layerUrl || '')).join('')
   const delta = feed.scrollHeight - beforeH
-  if (delta && feedAbove) window.scrollBy(0, delta)
+  const same = anchorId ? [...feed.children].find(r => r.dataset.id === anchorId) : null
+  if (same && anchorTop != null) {
+    const drift = same.getBoundingClientRect().top - anchorTop
+    if (Math.abs(drift) > 0.5) window.scrollBy(0, drift)
+  } else if (delta && feedAbove) window.scrollBy(0, delta)
 }
 
 function render() {
@@ -309,11 +319,15 @@ function renderFiche() {
   const x = d.delivery, z = x.zone || {}, s = x.source || {}, at = d.atlas
   const hasContour = Boolean(z.hasContour)
   let atlasHtml = ''
+  // Calque en cache mais pipeline momentanément indisponible : la livraison peut manquer
+  // dans cette dernière lecture sans que ce soit un écart. On le dit sans alerter à tort.
+  const layerPending = Boolean(at && !at.noContour && !at.inLayer && at.layer?.stale)
   if (d.atlasError) atlasHtml = `<p class="errline">Audit ATLAS indisponible : ${esc(d.atlasError)}</p>`
   else if (at) {
     if (at.noContour) atlasHtml += `<p class="okline">Zone sans contour (position seule) : absente du calque dessiné ; audit noContour, aucun contour livré.</p>`
+    else if (layerPending) atlasHtml += `<p class="muted">Calque ATLAS en cours d'actualisation${at.layer?.readAt ? ' (dernière lecture ' + esc(fullTime(at.layer.readAt) || clock(at.layer.readAt) || '—') + ')' : ''} : cette livraison n'y figure pas encore. L'audit ATLAS sera complet à la prochaine lecture.</p>`
     else atlasHtml += `<p class="${at.same ? 'okline' : 'errline'}">${at.same ? 'Identique au calque ATLAS' : 'Écart avec le calque ATLAS'} · ${num(at.layer?.count ?? null) ?? '—'} entrées dans le calque · géométrie embarquée : ${at.layer?.embedsGeometry ? 'oui' : 'non'}</p>`
-    atlasHtml += `<ul class="checks">${(at.checks || []).map(c => `<li class="${c.ok ? 'ok' : 'ko'}"><b>${esc(c.field)}</b> — Idle City : ${esc(c.local ?? '—')} · ATLAS : ${esc(c.atlas ?? '—')} ${c.ok ? '✓' : '✗'}</li>`).join('')}</ul>`
+    if (!layerPending) atlasHtml += `<ul class="checks">${(at.checks || []).map(c => `<li class="${c.ok ? 'ok' : 'ko'}"><b>${esc(c.field)}</b> — Idle City : ${esc(c.local ?? '—')} · ATLAS : ${esc(c.atlas ?? '—')} ${c.ok ? '✓' : '✗'}</li>`).join('')}</ul>`
     const g = at.geometry
     if (g) {
       if (g.ok === false) atlasHtml += `<p class="errline">${esc(g.error || 'Contour indisponible')}</p>`
