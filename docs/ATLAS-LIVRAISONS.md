@@ -113,4 +113,5 @@ sinon l'API interne qui expose la mesure (`/api/ville/personnages`, `/api/ville/
 ce qu'Idle City a livré à ce que la carte reçoit ; `&geometry=1` demande le contour à la carte
 via `/api/pipeline/deliveries/geometry?zone=…` et vérifie le nombre de points et les
 identifiants liés. L'adresse du pipeline vient de `ATLAS_PIPELINE_URL`, sinon de l'hôte public
+annoncé par le proxy (`X-Forwarded-Host`, car le proxy local réécrit `Host` en boucle locale)
 (`bureaux.<hôte>` → `pipeline.<hôte>`). La géométrie n'est jamais chargée avec le calque.

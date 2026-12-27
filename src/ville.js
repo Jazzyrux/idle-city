@@ -354,7 +354,8 @@ function prodAtlasBlock(d, v) {
   if (at) {
     if (at.ok === false) html += `<p class="errline">${esc(at.error || 'Calque ATLAS illisible')}</p>`
     else {
-      html += `<p class="${at.same ? 'okline' : 'errline'}">${at.same ? 'Identique au calque ATLAS' : 'Écart avec le calque ATLAS'} · feature ${esc(at.layer?.feature?.id || 'absente')} · ${esc(numFr(at.layer?.count ?? '—'))} entrées dans le calque · géométrie embarquée dans le calque : ${at.layer?.embedsGeometry ? 'oui' : 'non'}</p>`
+      if (at.noContour) html += `<p class="muted">Zone sans contour (position seule) : absente du calque dessiné, aucun contour livré · ${esc(numFr(at.layer?.count ?? '—'))} entrées dans le calque · géométrie embarquée dans le calque : ${at.layer?.embedsGeometry ? 'oui' : 'non'}</p>`
+      else html += `<p class="${at.same ? 'okline' : 'errline'}">${at.same ? 'Identique au calque ATLAS' : 'Écart avec le calque ATLAS'} · feature ${esc(at.layer?.feature?.id || 'absente')} · ${esc(numFr(at.layer?.count ?? '—'))} entrées dans le calque · géométrie embarquée dans le calque : ${at.layer?.embedsGeometry ? 'oui' : 'non'}</p>`
       html += `<ul class="prodChecks">${(at.checks || []).map(c => `<li class="${c.ok ? 'ok' : 'ko'}"><b>${esc(c.field)}</b> — Idle City : ${esc(c.local ?? '—')} · ATLAS : ${esc(c.atlas ?? '—')} ${c.ok ? '✓' : '✗'}</li>`).join('')}</ul>`
       if (at.layer?.feature?.name) html += `<p class="muted">${esc(at.layer.feature.name)}${at.layer.feature.contour ? ' · ' + esc(at.layer.feature.contour) : ''}</p>`
       html += `<p class="muted">Contour demandé à : <code>${esc(at.geometryUrl)}</code></p>`

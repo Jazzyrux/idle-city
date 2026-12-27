@@ -1028,7 +1028,11 @@ async function villeAtlasAtlasView(db, env, requestUrl, params, headers) {
   const feature = features.find(f => f.id === id) || null
   const checks = []
   const cmp = (field, local, atlas) => checks.push({ field, local: local ?? null, atlas: atlas ?? null, ok: String(local ?? '') === String(atlas ?? '') })
-  if (!feature) checks.push({ field: 'feature', local: id, atlas: null, ok: false })
+  // Zone sans contour (pays, ville) : position seule, jamais dessinée dans le calque ;
+  // ce n'est pas un écart, la ville et la carte n'ont toutes deux aucun contour.
+  const noContour = !feature && !delivery.zone.hasContour
+  if (noContour) checks.push({ field: 'contour', local: 'aucun (position seule)', atlas: 'aucun (absent du calque dessiné)', ok: true })
+  else if (!feature) checks.push({ field: 'feature', local: id, atlas: null, ok: false })
   else {
     cmp('id', id, feature.id)
     cmp('value', delivery.value, feature.value)
@@ -1041,7 +1045,7 @@ async function villeAtlasAtlasView(db, env, requestUrl, params, headers) {
   }
   const geometryUrl = feature?.geometryUrl ? (base + feature.geometryUrl) : ((base || '') + '/api/pipeline/deliveries/geometry?zone=' + encodeURIComponent(delivery.zone.label))
   const out = {
-    ok: true, id, delivery,
+    ok: true, id, delivery, inLayer: Boolean(feature), noContour,
     layer: {
       url: layer.url, readAt: layer.readAt || null, count: Number(layer.count) || features.length,
       feature, embedsGeometry: features.some(f => Boolean(f.geometry)),

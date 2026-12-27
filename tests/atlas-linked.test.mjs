@@ -213,6 +213,10 @@ test('ATLAS · le calque et la géométrie servie à la demande confirment ce qu
     const g = await getJson('/edict/atlas?id=' + encodeURIComponent(villeRow.id) + '&geometry=1')
     assert.equal(g.geometry.available, false)
     assert.match(g.geometry.message, /Aucun contour/)
+    // Zone sans contour : absente du calque dessiné sans être comptée comme un écart.
+    assert.equal(g.inLayer, false)
+    assert.equal(g.noContour, true)
+    assert.equal(g.same, true, 'zone sans contour : même absence de contour des deux côtés')
   } finally {
     globalThis.fetch = realFetch
     cleanup()
