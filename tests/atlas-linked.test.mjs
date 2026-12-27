@@ -32,8 +32,11 @@ async function runAtlasOrder() {
   const previous = process.env.IDLE_ATLAS_DIR
   process.env.IDLE_ATLAS_DIR = dir
   const DB = openDB()
-  const env = { DB, VILLE_MODEL: makeModel(), ATLAS_PIPELINE_URL: 'https://pipeline-linked.test' }
-  const request = (path, body) => worker.fetch(new Request('https://bureaux.37.27.83.112.sslip.io/api/ville' + path, body ? { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), env)
+  // Comme en production : le proxy local réécrit Host en boucle locale et annonce
+  // l'hôte public dans X-Forwarded-Host ; aucune adresse de pipeline n'est réglée.
+  const env = { DB, VILLE_MODEL: makeModel() }
+  const fwd = { 'x-forwarded-host': 'bureaux.linked.test', 'x-forwarded-proto': 'https' }
+  const request = (path, body) => worker.fetch(new Request('http://127.0.0.1/api/ville' + path, body ? { method: 'POST', headers: { ...fwd, 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) } : { headers: fwd }), env)
   const getJson = async path => {
     const r = await request(path)
     assert.equal(r.status, 200, path + ' → ' + r.status)
@@ -167,10 +170,10 @@ test('ATLAS · le calque et la géométrie servie à la demande confirment ce qu
     globalThis.fetch = async url => {
       const u = String(url)
       calls.push(u)
-      if (u === 'https://pipeline-linked.test/api/pipeline/deliveries/layer') {
+      if (u === 'https://pipeline.linked.test/api/pipeline/deliveries/layer') {
         return Response.json({ ok: true, count: features.length, readAt: '2026-12-27T09:00:00.000Z', features })
       }
-      if (u === 'https://pipeline-linked.test/api/pipeline/deliveries/geometry?zone=Piemonte') {
+      if (u === 'https://pipeline.linked.test/api/pipeline/deliveries/geometry?zone=Piemonte') {
         return Response.json({ ok: true, count: 1, requested: { zones: ['Piemonte'] }, items: [{ id, zone: 'Piemonte', ids: [id, 'idle-analyses-communes-it-01-20261216'], geometry: region.geometry }] })
       }
       throw Error('URL inattendue : ' + u)
@@ -181,9 +184,9 @@ test('ATLAS · le calque et la géométrie servie à la demande confirment ce qu
     assert.equal(layerView.same, true, 'même livraison dans le calque ATLAS : ' + JSON.stringify(layerView.checks.filter(c => !c.ok)))
     assert.equal(layerView.layer.feature.id, id)
     assert.equal(layerView.layer.embedsGeometry, false)
-    assert.equal(layerView.geometryUrl, 'https://pipeline-linked.test/api/pipeline/deliveries/geometry?zone=Piemonte')
+    assert.equal(layerView.geometryUrl, 'https://pipeline.linked.test/api/pipeline/deliveries/geometry?zone=Piemonte')
     assert.equal(JSON.stringify(layerView.layer).includes('"coordinates"'), false, 'aucune géométrie dans la vue calque')
-    assert.deepEqual(calls, ['https://pipeline-linked.test/api/pipeline/deliveries/layer'])
+    assert.deepEqual(calls, ['https://pipeline.linked.test/api/pipeline/deliveries/layer'])
     // Géométrie à la demande : un seul appel au contour, calque servi par le cache.
     const geoView = await getJson('/edict/atlas?id=' + encodeURIComponent(id) + '&geometry=1')
     assert.equal(geoView.geometry.ok, true)
@@ -194,8 +197,8 @@ test('ATLAS · le calque et la géométrie servie à la demande confirment ce qu
     assert.equal(geoView.geometry.geometry.type, 'MultiPolygon')
     assert.match(geoView.geometry.geometryUrl, /\/api\/pipeline\/deliveries\/geometry\?zone=Piemonte$/)
     assert.deepEqual(calls, [
-      'https://pipeline-linked.test/api/pipeline/deliveries/layer',
-      'https://pipeline-linked.test/api/pipeline/deliveries/geometry?zone=Piemonte',
+      'https://pipeline.linked.test/api/pipeline/deliveries/layer',
+      'https://pipeline.linked.test/api/pipeline/deliveries/geometry?zone=Piemonte',
     ])
     // Livraison absente du calque : écart signalé, pas masqué.
     const other = 'idle-analyses-communes-it-01-20261216'

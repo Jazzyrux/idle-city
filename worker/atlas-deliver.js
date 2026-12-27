@@ -686,18 +686,29 @@ function villeAtlasSourceKey(source) {
 }
 
 // Adresse du service ATLAS : réglée par ATLAS_PIPELINE_URL, sinon déduite de l'hôte public
-// de la ville (bureaux.<hôte> → pipeline.<hôte>). Aucune adresse en dur.
-function villeAtlasPipelineBase(env, requestUrl) {
+// de la ville (bureaux.<hôte> → pipeline.<hôte>). Aucune adresse en dur. Le proxy local
+// réécrit Host en boucle locale ; l'hôte public annoncé est alors dans X-Forwarded-Host.
+function villeAtlasPipelineBase(env, requestUrl, headers) {
   const conf = env?.ATLAS_PIPELINE_URL || globalThis.process?.env?.ATLAS_PIPELINE_URL
   if (conf) return String(conf).replace(/\/+$/, '')
+  const get = name => {
+    if (!headers) return ''
+    const raw = typeof headers.get === 'function' ? headers.get(name) : (headers[name] ?? headers[name.toLowerCase()])
+    return String(raw ?? '').split(',')[0].trim()
+  }
   try {
     const u = new URL(requestUrl)
-    if (/^bureaux\./.test(u.host)) return u.protocol + '//pipeline.' + u.host.replace(/^bureaux\./, '')
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(u.host)
+    const host = local ? get('x-forwarded-host') : u.host
+    if (/^bureaux\./.test(host)) {
+      const proto = get('x-forwarded-proto') || (local ? 'https' : u.protocol.replace(/:$/, ''))
+      return proto + '://pipeline.' + host.replace(/^bureaux\./, '')
+    }
   } catch {}
   return ''
 }
 
-async function villeAtlasProdContext(db, env, requestUrl) {
+async function villeAtlasProdContext(db, env, requestUrl, headers) {
   const org = villeOrg()
   const chars = await getPersonnages(db).catch(() => [])
   const agents = new Map(chars.map(c => [c.id, c]))
@@ -718,7 +729,7 @@ async function villeAtlasProdContext(db, env, requestUrl) {
       })
     }
   } catch {}
-  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl) }
+  return { org, agents, bureaux, tasks, zones, pipeline: villeAtlasPipelineBase(env, requestUrl, headers) }
 }
 
 function villeAtlasLinkedDelivery(row, ctx) {
@@ -836,8 +847,8 @@ async function villeAtlasWorking(db, ctx) {
   return { openTasks, agents: active, lastCycleAt: execs.find(e => e.kind === 'autonome')?.at || null }
 }
 
-async function villeAtlasProductionOverview(db, env, requestUrl) {
-  const ctx = await villeAtlasProdContext(db, env, requestUrl)
+async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
+  const ctx = await villeAtlasProdContext(db, env, requestUrl, headers)
   const rows = await villeAtlasProdRows(db)
   const deliveries = rows.map(r => villeAtlasLinkedDelivery(r, ctx))
   const themes = {}
@@ -918,8 +929,8 @@ async function villeAtlasProductionOverview(db, env, requestUrl) {
   }
 }
 
-async function villeAtlasProductionDetail(db, env, requestUrl, kind, id) {
-  const ctx = await villeAtlasProdContext(db, env, requestUrl)
+async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers) {
+  const ctx = await villeAtlasProdContext(db, env, requestUrl, headers)
   const cleanId = String(id || '')
   if (!cleanId) return { ok: false, status: 400, error: 'identifiant manquant' }
   if (kind === 'delivery') {
@@ -987,8 +998,8 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id) {
 // Calque ATLAS (sans géométrie, mis en cache 30 s côté ville) et géométrie servie à la
 // demande par le pipeline : /api/pipeline/deliveries/geometry?zone=… Jamais 350 Mo au chargement.
 let __villeAtlasLayerCache = null
-async function villeAtlasLayer(env, requestUrl) {
-  const base = villeAtlasPipelineBase(env, requestUrl)
+async function villeAtlasLayer(env, requestUrl, headers) {
+  const base = villeAtlasPipelineBase(env, requestUrl, headers)
   if (!base) throw Error('adresse du pipeline ATLAS inconnue')
   const layerUrl = base + '/api/pipeline/deliveries/layer'
   if (__villeAtlasLayerCache && __villeAtlasLayerCache.base === base && __villeAtlasLayerCache.data && Date.now() - __villeAtlasLayerCache.at < 30000) {
@@ -1001,16 +1012,16 @@ async function villeAtlasLayer(env, requestUrl) {
   return { ...data, url: layerUrl }
 }
 
-async function villeAtlasAtlasView(db, env, requestUrl, params) {
+async function villeAtlasAtlasView(db, env, requestUrl, params, headers) {
   const id = String(params.get('id') || '')
   const wantGeometry = params.get('geometry') === '1'
-  const base = villeAtlasPipelineBase(env, requestUrl)
+  const base = villeAtlasPipelineBase(env, requestUrl, headers)
   const row = await sql(db, 'SELECT ' + ATLAS_DELIVERY_COLS + ' FROM ville_livraisons WHERE id=?', id).first()
   if (!row) return { ok: false, status: 404, error: 'Livraison inconnue : ' + id }
-  const ctx = await villeAtlasProdContext(db, env, requestUrl)
+  const ctx = await villeAtlasProdContext(db, env, requestUrl, headers)
   const delivery = villeAtlasLinkedDelivery(row, ctx)
   let layer
-  try { layer = await villeAtlasLayer(env, requestUrl) } catch (error) {
+  try { layer = await villeAtlasLayer(env, requestUrl, headers) } catch (error) {
     return { ok: false, status: 502, error: 'Calque ATLAS illisible : ' + String(error?.message || error), layerUrl: (base || '') + '/api/pipeline/deliveries/layer', delivery }
   }
   const features = Array.isArray(layer.features) ? layer.features : []

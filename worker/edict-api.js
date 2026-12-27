@@ -75,13 +75,13 @@ async function edictApi(req, env, url) {
     // et fiches liées (agent, bureau, tâche, zone, source) avec retour vers chaque livraison.
     const kind = url.searchParams.get('kind')
     const out = kind
-      ? await villeAtlasProductionDetail(db, env, req.url, kind, url.searchParams.get('id') || '')
-      : await villeAtlasProductionOverview(db, env, req.url)
+      ? await villeAtlasProductionDetail(db, env, req.url, kind, url.searchParams.get('id') || '', req.headers)
+      : await villeAtlasProductionOverview(db, env, req.url, req.headers)
     return Response.json(out, { status: out.ok ? 200 : (out.status || 404), headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
   }
   if (req.method === 'GET' && pathname === '/atlas') {
     // Calque ATLAS (sans géométrie) et contour servi à la demande par le pipeline.
-    const out = await villeAtlasAtlasView(db, env, req.url, url.searchParams)
+    const out = await villeAtlasAtlasView(db, env, req.url, url.searchParams, req.headers)
     return Response.json(out, { status: out.ok ? 200 : (out.status || 502), headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
   }
   if (req.method !== 'POST') return villeError('Méthode non autorisée', 405)
