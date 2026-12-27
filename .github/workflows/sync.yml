@@ -15,14 +15,14 @@ jobs:
           node-version: 24
       - name: Relevé ISTAT non généralisé
         run: |
-          cat sync-code-1.b64 sync-code-2.b64 | base64 -d | xz -dc > /tmp/sync-code.patch
+          cat sync-code-1.b64 sync-code-3.b64 sync-code-2.b64 | base64 -d | xz -dc > /tmp/sync-code.patch
           git apply /tmp/sync-code.patch
           node scripts/build-italy-zones.mjs
           ls -lh public/data/italy-zones.json
           node -e "const d=require('./public/data/italy-zones.json');console.log('CONTROLE',d.regions.length,d.provinces.length,d.blockages.length);if(d.regions.length!==20||d.provinces.length!==110||d.blockages.length!==0)process.exit(1)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git rm -q sync-code-1.b64 sync-code-2.b64
+          git rm -q sync-code-1.b64 sync-code-2.b64 sync-code-3.b64
           git add Dockerfile docs/ATLAS-LIVRAISONS.md public/data/italy-zones.json scripts/build-italy-zones.mjs scripts/build.mjs tests/atlas-deliver.test.mjs worker/atlas-deliver.js worker/edict-api.js worker/edict-cycle.js worker/edict.js worker/index.js
           git commit -m "ATLAS · contours ISTAT non généralisés : régions et provinces livrées entières"
           git push origin HEAD:main
