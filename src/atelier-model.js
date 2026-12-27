@@ -85,9 +85,44 @@ export function deliveryView(d) {
   }
 }
 
-// Chaîne complète : source → tâche → agent → bureau → livraison → zone → mesure.
+export const hierarchyStateLabels = {
+  planifie: 'planifié', planifiee: 'planifiée', recue: 'reçue', en_revue: 'en revue',
+  distribuee: 'distribuée', en_cours: 'en cours', bloque: 'bloqué', bloquee: 'bloquée',
+  rejetee: 'rejetée', termine: 'terminé', terminee: 'terminée',
+}
+export const hierarchyState = v => hierarchyStateLabels[v] || dash(v)
+export const progressPct = v => finite(v) ? Math.round(Math.max(0, Math.min(1, v)) * 100) + ' %' : DASH
+export const budgetDash = v => finite(v) ? valueDash(v, '₳') : DASH
+export const remainingCount = (target, reached) => finite(target) && finite(reached) ? Math.max(0, target - reached) : null
+
+// Chaîne complète : objectif d'ensemble → projet → sous-projet → mission → objectif →
+// tâche → sous-tâche → source → agent → bureau → livraison → zone → mesure.
+// Sans hiérarchie liée (ancienne livraison), la chaîne historique reste lisible.
 export function chainLinks(d) {
   const v = deliveryView(d)
+  const h = d?.hierarchie
+  if (h && typeof h === 'object') {
+    const step = (kind, node, sub, label) => ({
+      kind, id: node?.id != null ? String(node.id) : '', label: label || node?.label || DASH, sub,
+    })
+    const taskId = h.task?.tache != null ? String(h.task.tache)
+      : h.task?.id != null ? String(h.task.id).replace(/^tache:/, '') : ''
+    return [
+      step('goal', h.goal, 'objectif d’ensemble'),
+      step('project', h.project, 'projet'),
+      step('subproject', h.subproject, 'sous-projet'),
+      step('mission', h.mission, 'mission'),
+      step('objective', h.objective, 'objectif'),
+      { kind: 'task', id: taskId, label: h.task?.label || v.task, sub: 'tâche' },
+      step('subtask', h.subtask, 'sous-tâche'),
+      { kind: 'source', id: v.sourceKey, label: v.source, sub: 'source' },
+      { kind: 'agent', id: v.agentId, label: v.agent, sub: 'agent' },
+      { kind: 'bureau', id: v.bureauId, label: v.bureau, sub: 'bureau' },
+      { kind: 'delivery', id: v.id, label: v.value, sub: 'livraison' },
+      { kind: 'zone', id: v.zoneKey, label: v.zone, sub: 'zone' },
+      { kind: 'measure', id: v.id, label: 'Carte ATLAS', sub: 'mesure' },
+    ]
+  }
   return [
     { kind: 'source', id: v.sourceKey, label: v.source, sub: 'source' },
     { kind: 'task', id: v.taskId, label: v.task, sub: 'tâche' },

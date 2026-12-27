@@ -3,7 +3,8 @@ import * as Life from './life.js'
 import {quays} from './quays.js'
 import {getProduction,refreshProduction,productionDown,cycleSummary,ageText} from './city.js'
 import {openFiche,openProduction,productionSummaryHtml,liveDeliveryButton} from './outputs.js'
-import {DASH,dash,numDash,countDash,valueDash,clockDash,deliveryView,officeAgentView,zoneName} from './atelier-model.js'
+import {openOrganisation,hierarchieSummaryHtml} from './organisation.js'
+import {DASH,dash,numDash,countDash,valueDash,clockDash,deliveryView,officeAgentView,zoneName,hierarchyState} from './atelier-model.js'
 const $=id=>document.getElementById(id),C=document.querySelector('canvas'),rand=i=>Math.abs(Math.sin(i*736.11+2)*15467)%1
 const endpoint='/api/bay'
 let s={cash:18000,day:1},rev=0,ready=false,dirty=false,saving=false,night=false,err=''
@@ -36,14 +37,15 @@ function handleProduction(p){
  if(!p||typeof p!=='object')return false
  if(typeof p.total==='number'&&Number.isFinite(p.total))liveTotal=p.total
  const recent=Array.isArray(p.recent)?p.recent:[]
- if(!deliveriesReady){
+   if(!deliveriesReady){
   deliveriesReady=true
   for(const d of recent)if(d?.id)seenDeliveries.add(d.id)
   liveFeed=recent.slice(0,12).map(d=>({id:d.id,at:d.writtenAt||d.at||d.measuredAt,delivery:d})).filter(x=>x.id)
+  trackHierarchy(p.hierarchie)
   return false
  }
  const fresh=recent.filter(d=>d&&d.id&&!seenDeliveries.has(d.id))
- if(!fresh.length)return false
+ if(!fresh.length){trackHierarchy(p.hierarchie);return false}
  for(const d of fresh.slice().reverse()){
   seenDeliveries.add(d.id)
   const v=deliveryView(d)
@@ -62,6 +64,7 @@ function handleProduction(p){
  dirty=true;stamp=''
  checkObjectives()
  if(typeof refreshFacts==='function')refreshFacts()
+ trackHierarchy(p.hierarchie)
  return true
 }
 async function save(){
@@ -405,6 +408,18 @@ function leave(){
  if(location.hash==='#italie'||location.hash==='#production')history.replaceState(null,'',location.pathname)
  building='';[angle,pitch,radius,target,night]=previous;document.body.classList.remove('inside');stamp='';renderHud()
 }
+function officeHierarchyHtml(bureaux){
+ const h=getProduction()?.hierarchie
+ if(!h)return ''
+ const ids=new Set((bureaux||[]).map(b=>b.id))
+ const missions=(h.missions||[]).filter(m=>ids.has(m.bureau)).slice(0,6)
+ const projectIds=new Set(missions.map(m=>m.projet))
+ const projects=(h.projects||[]).filter(p=>projectIds.has(p.id)||projectIds.has(p.parent)).slice(0,4)
+ const rows=missions.map(m=>`<button type="button" class="liveRow" data-open-organisation="mission:${esc(m.id)}"><span class="liveTxt"><b>${esc(dash(m.label))}</b><small>${esc(hierarchyState(m.statut))}${m.resultat?' · '+esc(String(m.resultat).slice(0,90)):''}</small></span></button>`).join('')
+ const blocked=projects.filter(p=>p.statut==='bloque').map(p=>`<button type="button" class="liveRow" data-open-organisation="project:${esc(p.id)}"><span class="liveTxt"><b>${esc(dash(p.label))}</b><small>projet bloqué · ${esc(String(p.details?.restantes ?? '—'))} mesure(s) restante(s)</small></span></button>`).join('')
+ if(!rows&&!blocked)return ''
+ return `<h3>Missions et projets du bureau</h3><div class="officeDeliveries">${blocked}${rows}</div>`
+}
 function officePanelHtml(name){
  const bureaux=officeState.building===name?officeState.bureaux:officesForBuilding(name)
  const agents=officeState.building===name?officeState.agents:buildOfficeAgents(bureaux)
@@ -434,9 +449,10 @@ function officePanelHtml(name){
  const state=officeState.building===name?officeState:null
  const note=state?.loading?'Actualisation en cours…':state?.error?esc(state.error):state?.at?'Dernière lecture '+esc(clockDash(state.at)):'Lecture des données réelles…'
  return `<div class="roomHead"><div><small>${esc(name)} / ${esc(label)}</small><b>${esc(bureaux.map(b=>b.label).join(' · ')||name)}</b></div><button id="out">Ville ↗</button></div>
-  <div class="officeActions">${bureauBtns}<button type="button" class="officeChip" data-open-production><small>Jeu</small><b>Atelier de production</b></button></div>
+  <div class="officeActions">${bureauBtns}<button type="button" class="officeChip" data-open-production><small>Jeu</small><b>Atelier de production</b></button><button type="button" class="officeChip" data-open-organisation="goal:atlas-sources"><small>STARNET</small><b>Organisation</b></button></div>
   <p class="muted">${note}</p>
   <p class="muted">${esc(bureaux.map(b=>b.mission).filter(Boolean).join(' · ')||'—')}</p>
+  ${officeHierarchyHtml(bureaux)}
   <h3>Agents présents · ${esc(numDash(agents.length))}</h3>
   <div class="officeAgents">${agentHtml||'<p class="muted">Aucun agent enregistré dans ce bureau.</p>'}</div>
   <h3>Livraisons récentes · destination et heure</h3>
@@ -489,7 +505,45 @@ function rebuild(){
 }
 let citizens=[],rosterCache,selected='',following=false,district=0,elapsed=0,facts=null,lastTick=0,lastDay=0
 let liveFeed=[],liveTotal=null,seenDeliveries=new Set(),deliveriesReady=false,flights=[]
-const DELIVERY_BOUNTY=15
+let seenMissions=new Set(),seenProjects=new Set(),hierarchyReady=false
+const DELIVERY_BOUNTY=15,MISSION_BOUNTY=40,PROJECT_BOUNTY=120
+// Une mission ou un projet réellement terminé se voit et se paie en ₳ dans la ville.
+function trackHierarchy(h){
+ if(!h?.goal)return false
+ const missions=Array.isArray(h.missions)?h.missions:[]
+ const projects=Array.isArray(h.projects)?h.projects:[]
+ if(!hierarchyReady){
+  hierarchyReady=true
+  for(const m of missions)if(m.statut==='terminee')seenMissions.add(m.id)
+  for(const p of projects)if(p.statut==='termine')seenProjects.add(p.id)
+  return false
+ }
+ let changed=false
+ for(const m of missions){
+  if(m.statut==='terminee'&&!seenMissions.has(m.id)){
+   seenMissions.add(m.id)
+   if(s.life&&typeof s.cash==='number')s.cash+=MISSION_BOUNTY
+   logCity(`Mission terminée · ${m.label||m.id} · +${MISSION_BOUNTY} ₳`)
+   message(`Mission terminée · ${m.label||m.id} · +${MISSION_BOUNTY} ₳`)
+   changed=true
+  }
+ }
+ for(const p of projects){
+  if(p.statut==='termine'&&!seenProjects.has(p.id)){
+   seenProjects.add(p.id)
+   if(s.life&&typeof s.cash==='number')s.cash+=PROJECT_BOUNTY
+   logCity(`Projet terminé · ${p.label||p.id} · +${PROJECT_BOUNTY} ₳`)
+   message(`Projet terminé · ${p.label||p.id} · +${PROJECT_BOUNTY} ₳`)
+   changed=true
+  }
+ }
+ if(changed){
+  dirty=true;stamp=''
+  checkObjectives()
+  if(typeof refreshFacts==='function')refreshFacts()
+ }
+ return changed
+}
 let tab='city',residentOpen=false,busy=false,hydrated=false
 const hour=()=>elapsed/Life.HOUR
 const peopleMesh=new T.InstancedMesh(cube,mat,4096)
@@ -630,6 +684,7 @@ function cityTab(c,happy){
  <h3>Production en direct · ${esc(liveTotal!=null?fmt(liveTotal):fmt(facts?.deliveries??null))}</h3>
  <p class="muted">Dernière livraison réelle ${whenAgo(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
  <div class="stack">${liveRows(5).map(liveDeliveryButton).join('')||'<p class="empty">Aucune livraison récente lue pour le moment.</p>'}</div>
+ ${hierarchieSummaryHtml(getProduction()?.hierarchie)}
  <div class="row wide"><button data-act="production">Atelier de production</button><button data-act="officeMap">Bureaux de la ville</button></div>
  <h3>La ville grandit</h3>
  <ol class="log">${(c.log||[]).slice(0,8).map(e=>`<li><time>${esc(logDate(e.at))}</time><span>${esc(e.text)}</span><span class="tag">${LOG_TAGS[e.kind]||'Ville'}</span></li>`).join('')||'<li><span>La croissance apparaîtra dès la première livraison lue.</span></li>'}</ol>`
@@ -715,8 +770,9 @@ function dataTab(c){
  ${cyc?`<div class="goal"><small>ATLAS · ${cyc.id!=null?'Cycle n°'+cyc.id:'Production'}${cyc.time?' · '+esc(cyc.time):''}${cyc.incidents?' · '+cyc.incidents+' incident'+(cyc.incidents>1?'s':'')+' réel'+(cyc.incidents>1?'s':''):''}</small><b title="${esc(cyc.utcTitle)}">${esc(cyc.metric)}</b>${cyc.at?`<small>Heure locale ${esc(cyc.full)} · UTC ${esc(cyc.utc)}</small>`:''}</div>`:productionDown()?'<p class="bad">Production momentanément indisponible.</p>':'<p class="muted">Lecture du dernier cycle…</p>'}
  <h3>Quartiers de données · ${themes.length} thèmes</h3>
  <div class="stack">${themes.map((t,k)=>`<button data-theme="${esc(t.key)}"><span>${esc(t.label)} · ${fmt(t.count)} mesure${t.count>1?'s':''}</span><small>${esc(Life.islandName(k%land))}${t.firstAt?' · depuis le '+esc(logDay(t.firstAt)):''}</small></button>`).join('')||'<p class="empty">Aucun thème livré pour le moment.</p>'}</div>
+ ${hierarchieSummaryHtml(p?.hierarchie)}
  ${productionSummaryHtml(p)}
- <div class="footlinks"><button class="btn" data-act="production">Atelier de production</button><a class="btn" href="/travaux">Analyses ↗</a></div>`
+ <div class="footlinks"><button class="btn" data-act="production">Atelier de production</button><button class="btn" data-open-organisation="goal:atlas-sources">Organisation STARNET</button><a class="btn" href="/travaux">Analyses ↗</a></div>`
 }
 function settingsTab(){
  return `
