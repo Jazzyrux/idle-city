@@ -9,7 +9,7 @@ const AUTONOMIE_ACTION_LABELS = {
   promouvoir: 'Promotion', sanctionner: 'Sanction', affecter: 'Affectation',
   muter: 'Mutation', recruter: 'Recrutement', commander_robot: 'Robot commandé',
   creer_sous_agent: 'Sous-agent créé', relancer: 'Tâche relancée', redistribuer: 'Tâche redistribuée',
-  escalader_jules: 'Escalade à Jules',
+  escalader_jules: 'Escalade à Jules', constater: 'Constat de couverture', clore_bloquee: 'Blocage clos sans attente', auditer: 'Audit de nuit', approuver: 'Approbation du plan', distribuer: 'Distribution du plan',
 }
 
 const AUTONOMIE_CATEGORIE_LABELS = {
@@ -106,7 +106,9 @@ async function villeAutonomieBesoins(db, ctx = {}) {
   const org = villeOrg()
   const rules = await villeEdictRules(db)
   const roles = await villeEdictRoles(db).catch(() => [])
-  const chars = await getPersonnages(db)
+  const allChars = await getPersonnages(db)
+  // Seuls les agents actifs de l'équipe portent des besoins, des profils et des affectations.
+  const chars = allChars.filter(c => estAgentActif(c))
   const roleOffice = new Map(roles.map(r => [r.id, r.office]))
   const now = Date.now()
   const plan = ctx.plan || await villeEdictPlanMissing(db).catch(() => ({ pending: [], zones: 0, countries: [], themes: [], source: {} }))
@@ -224,6 +226,7 @@ async function villeAutonomieBesoins(db, ctx = {}) {
   const profilsInutilises = []
   for (const ch of chars) {
     if (ch.chef || ch.pack === 'edict' || ch.kind === 'robot') continue
+    if (!estAgentActif(ch)) continue
     const ex = execByAgent.get(ch.id)
     const del = deliveryByAgent.get(ch.id)
     const lastAt = Math.max(ex?.lastAt || 0, del?.lastAt || 0)
@@ -290,7 +293,10 @@ async function villeRhEtatEcrire(db, ch, hr) {
 
 // ── Notation, progression et sanctions : à partir des exécutions et livraisons réelles ──
 async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
-  const chars = await getPersonnages(db)
+  const allChars = await getPersonnages(db)
+  const eqMap = await villeEquipeMap(db)
+  // La notation et les promotions ne concernent que les agents actifs de l'équipe.
+  const chars = allChars.filter(ch => estAgentActif(ch, eqMap))
   const org = villeOrg()
   const execRows = (await sql(db, 'SELECT id,personnage,ok,kind,tool,at FROM ville_executions ORDER BY id DESC LIMIT 1000').all()).results
   const livRows = (await sql(db, 'SELECT agent,at FROM ville_livraisons ORDER BY at DESC LIMIT 800').all()).results
@@ -517,6 +523,8 @@ async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now()
 async function villeRhCampagne(db, env, ctx = {}) {
   const now = Date.now()
   const needs = ctx.needs || await villeAutonomieBesoins(db, ctx)
+  // Campagne RH complète : notation, sanctions, promotions, affectations, mutations
+  // et renforts (agent, sous-agent ou robot) décidés à partir des besoins réels.
   const evaluation = await villeRhEvaluer(db, { cycleId: ctx.cycleId || null, now })
   const affectation = await villeRhAffecter(db, needs, { cycleId: ctx.cycleId || null, now })
   const renfort = await villeRhRenfort(db, env, needs, { cycleId: ctx.cycleId || null, now })
@@ -558,6 +566,7 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
     setTimeout(() => { villeEdictRunSafe(db, env, t.id, t.ordre).catch(() => {}) }, 0)
   }
   const roles = await villeEdictRoles(db).catch(() => [])
+  const eqReprise = await villeEquipeMap(db)
   const shangshu = roles.find(r => r.id === 'shangshu')
   const allowed = new Set(shangshu?.peutParlerA || [])
   const blocked = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC LIMIT 20").all()).results
@@ -576,7 +585,7 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
         for (const role of failedRoles) {
           const oldRole = roles.find(r => r.id === role)
           if (!oldRole) continue
-          const alt = roles.find(r => r.id !== role && r.office === oldRole.office && allowed.has(r.id) && !planItems.some(p => p.role === r.id))
+          const alt = roles.find(r => r.id !== role && r.office === oldRole.office && allowed.has(r.id) && eqReprise.get(r.id)?.statut === 'actif' && !planItems.some(p => p.role === r.id))
           if (!alt) continue
           for (const item of planItems) if (item.role === role) item.role = alt.id
           redistributed = true; vers = alt.id; de = role
@@ -603,6 +612,8 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
       out.relances.push(dec)
       setTimeout(() => { villeEdictRunSafe(db, env, t.id, t.ordre).catch(() => {}) }, 0)
     } else {
+      // Après les relances réelles, un blocage persistant est escaladé à Jules avec
+      // journal daté : Jules ne tranche que les blocages.
       const key = `escalade:${t.id}:${t.maj}`
       if (await villeAutonomieGetEtat(db, key)) continue
       await villeAutonomieSetEtat(db, key, { at: now, tache: t.id })
@@ -620,140 +631,6 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
     }
   }
   return out
-}
-
-// ── Travail réel des bureaux : à chaque cycle, chaque bureau distribue le travail à ses
-// agents et dépose une livraison réelle. Chaque agent exécute sa tâche (celle de son poste,
-// ou la suivante de la file réelle de son bureau). Aucune liste d'agents en dur : tout vient
-// des personnages, des rôles et des files réelles en base.
-async function villeAutonomieZoneTravail(db, planned = null) {
-  const catalog = (() => { try { return villeAtlasZoneCatalog() } catch { return [] } })()
-  if (!catalog.length) return null
-  if (planned?.key && planned.zone) return planned
-  // Zone réelle la moins récemment livrée, calculée depuis la base : la mesure tourne
-  // ainsi sur toutes les zones découvertes sans liste écrite en dur.
-  const rows = (await sql(db, 'SELECT zone,MAX(at) lastAt FROM ville_livraisons GROUP BY zone').all()).results || []
-  const lastByKey = new Map()
-  for (const r of rows) {
-    try {
-      const z = JSON.parse(r.zone || '{}')
-      const k = villeAtlasZoneKey(z)
-      lastByKey.set(k, Math.max(lastByKey.get(k) || 0, Number(r.lastAt) || 0))
-    } catch {}
-  }
-  const sorted = catalog.slice().sort((a, b) => {
-    const ka = a.key || villeAtlasZoneKey(a.zone), kb = b.key || villeAtlasZoneKey(b.zone)
-    return (lastByKey.get(ka) || 0) - (lastByKey.get(kb) || 0) || String(ka).localeCompare(String(kb))
-  })
-  return sorted[0]
-}
-
-async function villeAutonomieMesureBureau(db, bureau, { zoneKey, members = [], queue = [] }) {
-  // Mesure réelle du bureau : nombre d'exécutions autonomes déjà enregistrées pour ce bureau
-  // (outil « bureau:<id> »), relu dans la base à chaque cycle. L'unité vient du rôle réel de
-  // l'agent ou de la tâche réelle de la file du bureau, jamais d'un identifiant en dur.
-  const nombre = async (query, ...params) => Number((await autonomieFirst(db, query, ...params))?.n || 0)
-  const executions = await nombre('SELECT COUNT(*) n FROM ville_executions WHERE tool=?', 'bureau:' + bureau.id)
-  const tachesOuvertes = await nombre("SELECT COUNT(*) n FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours')")
-  const roles = [...new Set((members || []).map(m => String(m?.role || '').trim()).filter(Boolean))]
-  const tacheFile = (queue || []).map(q => String(q?.item || q?.titre || '').trim()).find(Boolean) || null
-  const unite = roles.length
-    ? 'exécutions · ' + roles[0]
-    : tacheFile ? 'tâches · ' + bureau.label : 'exécutions · ' + bureau.label
-  return {
-    theme: 'ville',
-    unit: unite,
-    value: executions,
-    source: { name: 'Idle City', licence: 'interne', cycle: true, dataset: 'ville_executions (city.sqlite)' },
-    contenu: {
-      bureau: bureau.id, executions, tachesOuvertes, membres: (members || []).length,
-      role: roles[0] || null, tache: tacheFile, zone: zoneKey || null,
-    },
-  }
-}
-
-async function villeAutonomieTravailBureaux(db, env, { cycleId = null, tacheId = null, tacheTitre = '', zone = null, now = Date.now() } = {}) {
-  const org = villeOrg()
-  const roles = await villeEdictRoles(db).catch(() => [])
-  const roleOffice = new Map(roles.map(r => [r.id, r.office]))
-  const chars = await getPersonnages(db).catch(() => [])
-  const entry = await villeAutonomieZoneTravail(db, zone)
-  if (!entry) return { zone: null, deliveries: [], agents: 0, bureaux: [] }
-  const zoneKey = entry.key || villeAtlasZoneKey(entry.zone)
-  const zoneTitle = villeAtlasZoneTitle(entry)
-  const workZone = villeAtlasSlimZone(entry.zone)
-  // Comptes réels de livraisons par agent : le prochain livrable du bureau revient à l'agent
-  // qui a le moins livré (puis au plus ancien), sans table de noms en dur.
-  const deliveryStats = (await sql(db, 'SELECT agent,COUNT(*) n,MAX(at) lastAt FROM ville_livraisons GROUP BY agent').all()).results || []
-  const statsByAgent = new Map(deliveryStats.map(r => [r.agent, { n: Number(r.n) || 0, lastAt: Number(r.lastAt) || 0 }]))
-  const openTasks = (await sql(db, "SELECT id,titre,etat,plan FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id LIMIT 200").all()).results || []
-  const officeQueues = new Map()
-  for (const t of openTasks) {
-    if (tacheId != null && Number(t.id) === Number(tacheId)) continue
-    const items = autonomieParse(t.plan, [])
-    if (!Array.isArray(items)) continue
-    for (const it of items) {
-      const office = (it?.bureau && org.bureaux.some(b => b.id === it.bureau)) ? it.bureau : roleOffice.get(it?.role)
-      if (!office || !org.bureaux.some(b => b.id === office)) continue
-      if (!officeQueues.has(office)) officeQueues.set(office, [])
-      officeQueues.get(office).push({ tache: Number(t.id), titre: t.titre || ('Tâche n°' + t.id), item: it.titre || it.role || '' })
-    }
-  }
-  const deliveries = [], bureauxOut = []
-  let agentsWorked = 0
-  for (const bureau of org.bureaux) {
-    const members = chars.filter(ch => ch.kind !== 'robot' && autonomieEffectiveOffice(ch) === bureau.id).sort((a, b) => String(a.id).localeCompare(String(b.id)))
-    const queue = officeQueues.get(bureau.id) || []
-    const ranked = members.slice().sort((a, b) => {
-      const sa = statsByAgent.get(a.id) || { n: 0, lastAt: 0 }, sb = statsByAgent.get(b.id) || { n: 0, lastAt: 0 }
-      return sa.n - sb.n || sa.lastAt - sb.lastAt || String(a.id).localeCompare(String(b.id))
-    })
-    const deliverer = ranked[0] || null
-    const mesure = await villeAutonomieMesureBureau(db, bureau, { zoneKey, members, queue })
-    let delivered = null
-    if (deliverer) {
-      try {
-        const tache = tacheId
-        const d = await villeAtlasWriteDelivery(db, {
-          theme: mesure.theme, zone: workZone, value: mesure.value, unit: mesure.unit,
-          measuredAt: new Date(now).toISOString(), source: mesure.source, bureau: bureau.id, agentId: deliverer.id,
-          tache, tacheTitre, slim: true,
-          contenu: { ...mesure.contenu, agent: deliverer.id, tache, zone: zoneKey, titreZone: zoneTitle, mesure: { theme: mesure.theme, unite: mesure.unit, valeur: mesure.value }, source: mesure.source.dataset },
-        })
-        delivered = { id: d.id, bureau: bureau.id, bureau_label: bureau.label, agent: { id: deliverer.id, name: deliverer.name }, zone: { key: zoneKey, title: zoneTitle }, theme: mesure.theme, value: mesure.value, unit: mesure.unit, tache, fichier: d.file }
-        deliveries.push(delivered)
-        await villeAutonomieLog(db, {
-          cycle: cycleId, at: now, acteur: deliverer.id, acteur_nom: deliverer.name || deliverer.id, categorie: 'mesure', bureau: bureau.id,
-          action: 'mesurer', cible: zoneKey, cible_label: zoneTitle, ref_tache: tache, ref_zone: zoneKey, ref_livraison: d.id,
-          motif: `${bureau.label} · ${deliverer.name || deliverer.id} livre ${mesure.unit} = ${mesure.value} pour ${zoneTitle} (tâche n°${tache ?? '—'}) · source ${mesure.source.dataset}.`,
-          declencheur: { bureau: bureau.id, agent: deliverer.id, tache, zone: zoneKey, unite: mesure.unit, valeur: mesure.value, source: mesure.source.dataset, file: queue.length, membres: members.length },
-        })
-      } catch (error) {
-        await villeAutonomieLog(db, {
-          cycle: cycleId, at: now, acteur: deliverer.id, acteur_nom: deliverer.name || deliverer.id, categorie: 'mesure', bureau: bureau.id,
-          action: 'mesurer', cible: zoneKey, cible_label: zoneTitle, ref_tache: tacheId, ref_zone: zoneKey,
-          motif: `Livraison du bureau ${bureau.label} non écrite : ${String(error?.message || error).slice(0, 240)}`,
-          declencheur: { bureau: bureau.id, agent: deliverer.id, tache: tacheId, zone: zoneKey, unite: mesure.unit }, statut: 'refusee',
-        }).catch(() => {})
-      }
-    }
-    // Chaque agent du bureau exécute sa tâche réelle : celle du cycle s'il n'y en a pas
-    // d'autre, ou la suivante dans la file réelle de son bureau.
-    for (let i = 0; i < members.length; i++) {
-      const member = members[i]
-      const isDeliverer = deliverer && member.id === deliverer.id
-      const next = queue.length ? queue[i % queue.length] : null
-      const tache = isDeliverer || !next ? tacheId : next.tache
-      const titreTache = isDeliverer || !next ? (tacheTitre || ('Tâche n°' + (tacheId ?? '—'))) : (next.titre + ' · ' + next.item)
-      const line = `${bureau.label} · ${member.name || member.id} exécute « ${titreTache} » sur ${zoneTitle}${isDeliverer && delivered ? ` · livraison ${delivered.id} (${mesure.unit} = ${mesure.value})` : ''} · file du bureau : ${queue.length} tâche(s).`
-      await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-        member.id, 'autonome', 'bureau:' + bureau.id, JSON.stringify({ tache, zone: zoneKey, bureau: bureau.id, file: queue.length, livraison: isDeliverer ? delivered?.id || null : null }).slice(0, 1000), line.slice(0, 900), 1, now, 0).run()
-      await villeMarkActivity(db, member.id, { status: 'done', action: `Travail ${bureau.label} · ${titreTache}`.slice(0, 180), detail: line, kind: 'cycle', extra: { tache, zone: zoneKey, bureau: bureau.id } }).catch(() => {})
-      agentsWorked++
-    }
-    bureauxOut.push({ id: bureau.id, label: bureau.label, agents: members.length, file: queue.length, livraison: delivered?.id || null })
-  }
-  return { zone: { key: zoneKey, title: zoneTitle }, deliveries, agents: agentsWorked, bureaux: bureauxOut }
 }
 
 // ── Vue API : décisions, cycles, RH, besoins, escalades ──
@@ -783,8 +660,10 @@ async function villeAutonomieVue(db) {
   const hrAgents = (await getPersonnages(db).catch(() => [])).filter(c => c.kind !== 'robot').map(c => {
     const hr = villeRhEtatLire(c)
     const office = autonomieEffectiveOffice(c)
-    return { id: c.id, name: c.name || c.id, role: c.role || '', office, bureau_label: autonomieOfficeLabel(office), chef: Boolean(c.chef), grade: hr.grade, xp: hr.xp, note: hr.note, evaluations: hr.evaluations, sanctions: hr.sanctions.length, affectation: hr.affectation, derMouvement: hr.mouvements.at(-1) || null }
-  }).sort((a, b) => b.xp - a.xp || b.grade - a.grade || String(a.id).localeCompare(String(b.id)))
+    return { id: c.id, name: c.name || c.id, role: c.role || '', office, bureau_label: autonomieOfficeLabel(office), chef: Boolean(c.chef), grade: hr.grade, xp: hr.xp, note: hr.note, evaluations: hr.evaluations, sanctions: hr.sanctions.length, affectation: hr.affectation, derMouvement: hr.mouvements.at(-1) || null, actif: c.actif === true, retire: c.retire === true, mission: c.mission || null, missionLabel: c.missionLabel || null }
+  }).sort((a, b) => Number(b.actif) - Number(a.actif) || b.xp - a.xp || b.grade - a.grade || String(a.id).localeCompare(String(b.id)))
+  const orch = await villeOrchestrationVue(db).catch(() => null)
+  const livraisonsNeufs24h = orch?.livraisonsNeufs24h || []
   const escalades = decisions.filter(d => d.action === 'escalader_jules' || d.statut === 'escaladee')
   let besoins = null
   try {
@@ -798,6 +677,11 @@ async function villeAutonomieVue(db) {
       bureaux: n.bureaux.map(b => ({ id: b.id, label: b.label, budget: b.budget, depense: b.depense, budgetRestant: b.budgetRestant, agents: b.agents, profilsInutilises: b.profilsInutilises, besoins: b.besoins, score: b.score, mesuresParRole: b.mesuresParRole })),
     }
   } catch (e) { besoins = { error: String(e?.message || e) } }
+  if (besoins && orch?.besoins) {
+    besoins.tachesAgentsOuvertes = orch.besoins.tachesOuvertes ?? 0
+    besoins.sourcesNonIntegrees = orch.besoins.sourcesNonIntegrees ?? 0
+    besoins.zonesSansMesure = orch.besoins.zonesSansMesure ?? besoins.zonesEnAttente
+  }
   const counts = {
     decisions: Number((await autonomieFirst(db, 'SELECT COUNT(*) n FROM ville_autonomie_decisions'))?.n || 0),
     cycles: Number((await autonomieFirst(db, 'SELECT COUNT(*) n FROM ville_autonomie_cycles'))?.n || 0),
@@ -806,10 +690,21 @@ async function villeAutonomieVue(db) {
     recrutements: Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action IN ('recruter','creer_sous_agent','commander_robot') AND statut='appliquee'"))?.n || 0),
     promotions: Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='promouvoir'"))?.n || 0),
     sanctions: Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='sanctionner'"))?.n || 0),
+    livraisonsNeufs24h: livraisonsNeufs24h.length,
+    tachesAgentsActives: (orch?.tachesAgents || []).filter(t => t.actif).length,
+    agentsActifs: orch?.equipe?.counts?.actifs ?? 0,
+    compteursInternes: orch?.compteursInternes?.total ?? 0,
   }
   return {
     ok: true, at: now, actions: AUTONOMIE_ACTION_LABELS, categories: AUTONOMIE_CATEGORIE_LABELS,
     counts, decisions, cycles, affectations, hr: hrAgents, besoins, escalades,
+    equipe: orch?.equipe || null,
+    tachesAgents: orch?.tachesAgents || [],
+    travail: orch?.travail || { enCours: [], parAgent: [] },
+    hierarchieTravail: orch?.hierarchieTravail || [],
+    livraisonsNeufs24h,
+    compteursInternes: orch?.compteursInternes || { total: 0, recentes24h: 0, unites: [] },
+    besoinsOrch: orch?.besoins || null,
     etat: { derniereBoucle: await villeAutonomieGetEtat(db, 'derniere_boucle', null), escalade: await villeAutonomieGetEtat(db, 'escalade', null) },
   }
 }

@@ -100,7 +100,7 @@ test('Statique · aucun texte d’âge « il y a N … » en dur, âge calculé 
   const workerProd = readFileSync('worker/atlas-deliver.js', 'utf8')
   assert.match(workerProd, /lastDeliveryAgeMs/, 'l’API production expose l’âge réel calculé')
   assert.match(workerProd, /writtenAt:/, 'la date de la livraison vient du fichier et de la base')
-  assert.match(workerCity, /MAX\(at\)/, 'la date vient de la base')
+  assert.match(workerCity, /ville_livraisons/, 'la date vient de la base')
   // Boucle de cycle unique, courte, journalisée, partagée par le serveur local et le VPS.
   const loop = readFileSync('scripts/cycle-loop.mjs', 'utf8')
   assert.match(loop, /EDICT_CYCLE_MS/, 'intervalle réglable')
@@ -113,57 +113,75 @@ test('Statique · aucun texte d’âge « il y a N … » en dur, âge calculé 
   }
 })
 
-test('Travail · chaque bureau et chaque agent produisent à chaque cycle, avec liens réciproques', async () => {
+test('Travail · chaque tâche d’agent produit une livraison neuve par bureau réel, avec liens réciproques', async () => {
   const f = fixture()
   try {
     const org = await f.getJson('/organisation')
     const before = Date.now()
     const c = await f.cycle()
     assert.equal(c.nothing, false)
-    assert.ok(Array.isArray(c.travaux) && c.travaux.length === org.bureaux.length, 'une livraison par bureau : ' + c.travaux?.length)
-    for (const b of org.bureaux) {
-      const t = c.travaux.find(x => x.bureau === b.id)
-      assert.ok(t, 'livraison réelle du bureau ' + b.id)
+    assert.ok(Array.isArray(c.travaux) && c.travaux.length >= 5, 'livraisons neuves du cycle : ' + c.travaux?.length)
+    const bureauxLivres = [...new Set(c.travaux.map(t => t.bureau))]
+    for (const bureauId of bureauxLivres) {
+      const t = c.travaux.find(x => x.bureau === bureauId)
       const row = f.DB.prepare('SELECT * FROM ville_livraisons WHERE id=?').bind(t.id).first()
       assert.ok(row, 'livraison persistée en base : ' + t.id)
-      assert.ok(row.agent && row.zone && row.unite && row.tache != null && row.source, 'date, agent, bureau, zone, mesure et tâche enregistrés')
+      assert.ok(row.agent && row.zone && row.unite && row.tache != null && row.source && row.tache_agent != null, 'agent, bureau, zone, mesure, source et tâche d’agent enregistrés')
       assert.ok(Number.isFinite(Number(row.valeur)), 'valeur mesurée réelle')
       assert.ok(Number(row.at) >= before, 'livraison datée du cycle en cours')
-      assert.ok(row.contenu && JSON.parse(row.contenu).agent && JSON.parse(row.contenu).bureau === b.id, 'contenu enregistré avec agent et bureau')
+      assert.ok(row.contenu && JSON.parse(row.contenu).agent && JSON.parse(row.contenu).bureau === bureauId, 'contenu enregistré avec agent et bureau')
       assert.ok(existsSync(join(f.dir, t.id + '.json')), 'fichier de livraison écrit : ' + t.id)
       // Livraison → agent, bureau, zone, tâche, mesure.
       const d = await f.getJson('/edict/production?kind=delivery&id=' + encodeURIComponent(t.id))
       const x = d.delivery
       assert.equal(x.agent.id, t.agent.id)
-      assert.equal(x.bureau.id, b.id)
+      assert.equal(x.bureau.id, bureauId)
       assert.equal(x.zone.key, t.zone.key)
       assert.equal(x.task.id, c.tache)
+      assert.equal(x.task.agentTask, row.tache_agent, 'fiche reliée à la tâche d’agent')
       assert.ok(x.contenu && typeof x.contenu === 'object', 'contenu lisible dans la fiche')
       assert.ok(Number.isFinite(x.value) && x.unit === t.unit, 'mesure source liée')
       // Liens réciproques : agent, bureau, zone exposent tous cette même livraison.
       const agent = await f.getJson('/edict/production?kind=agent&id=' + encodeURIComponent(t.agent.id))
       assert.ok(agent.deliveries.some(y => y.id === t.id), 'l’agent retrouve sa livraison')
-      const bureau = await f.getJson('/edict/production?kind=bureau&id=' + encodeURIComponent(b.id))
+      const bureau = await f.getJson('/edict/production?kind=bureau&id=' + encodeURIComponent(bureauId))
       assert.ok(bureau.deliveries.some(y => y.id === t.id), 'le bureau retrouve sa livraison')
       const zone = await f.getJson('/edict/production?kind=zone&id=' + encodeURIComponent(t.zone.key))
       assert.ok(zone.deliveries.some(y => y.id === t.id), 'la zone retrouve la livraison')
       const za = zone.agents.find(a => a.id === t.agent.id)
-      assert.ok(za && za.count >= 1 && za.bureau?.id === b.id, 'la zone liste l’agent et son bureau')
-      const zb = zone.bureaux.find(v => v.id === b.id)
+      assert.ok(za && za.count >= 1 && za.bureau?.id === bureauId, 'la zone liste l’agent et son bureau')
+      const zb = zone.bureaux.find(v => v.id === bureauId)
       assert.ok(zb && zb.agents.includes(t.agent.id), 'la zone liste le bureau et ses agents')
       const zm = zone.measures.find(m => m.id === t.id)
-      assert.ok(zm && zm.agent.id === t.agent.id && zm.bureau.id === b.id && zm.unit === t.unit && zm.value === x.value, 'la zone liste la mesure, son agent et son bureau')
+      assert.ok(zm && zm.agent.id === t.agent.id && zm.bureau.id === bureauId && zm.unit === t.unit && zm.value === x.value, 'la zone liste la mesure, son agent et son bureau')
     }
-    // Tous les agents (hors robots) ont réellement exécuté une tâche de bureau pendant le cycle.
+    // Seuls les ministères qui mesurent livrent des faits ; jamais de compteurs internes.
+    for (const t of c.travaux) {
+      assert.ok(['hubu', 'bingbu', 'libu'].includes(t.agent.id), 'agent réel de mesure : ' + t.agent.id)
+      assert.ok(!/exécutions|agents|robots|tâches|zones au catalogue/i.test(t.unit), 'unité de fait réel : ' + t.unit)
+    }
+    // Chaque tâche d'agent terminée porte au moins une livraison neuve rattachée.
+    const tachesAgents = f.DB.prepare('SELECT * FROM ville_taches_agents WHERE ordre=?').bind(c.tache).all().results
+    assert.ok(tachesAgents.length >= 3, 'tâches d’agent du cycle : ' + tachesAgents.length)
+    for (const t of tachesAgents) {
+      assert.ok(t.etat === 'terminee' || t.etat === 'distribuee' || t.etat === 'en_cours' || t.etat === 'planifiee')
+      if (t.etat !== 'terminee') continue
+      const ids = JSON.parse(t.livraison || '[]')
+      assert.ok(ids.length >= 1, 'tâche terminée avec livraisons neuves : ' + t.id)
+      for (const id of ids) {
+        const row = f.DB.prepare('SELECT * FROM ville_livraisons WHERE id=? AND tache_agent=?').bind(id, t.id).first()
+        assert.ok(row && row.agent === t.agent && row.bureau === t.bureau, 'livraison rattachée à la tâche, l’agent et le bureau')
+      }
+    }
+    // Les agents retirés ne travaillent plus ni ne livrent.
     const chars = (await f.getJson('/personnages')).personnages
-    const humans = chars.filter(ch => ch.kind !== 'robot' && ch.bureau && org.bureaux.some(b => b.id === ch.bureau.id)).map(ch => ch.id)
-    const execRows = f.DB.prepare("SELECT DISTINCT personnage,tool FROM ville_executions WHERE kind='autonome' AND at>=? AND tool LIKE 'bureau:%'").bind(before).all().results
-    const worked = new Set(execRows.map(r => r.personnage))
-    for (const id of humans) assert.ok(worked.has(id), 'agent sans exécution de bureau ce cycle : ' + id)
-    for (const b of org.bureaux) assert.ok(execRows.some(r => r.tool === 'bureau:' + b.id), 'exécution réelle du bureau ' + b.id)
-    // La ligne d'activité réelle est datée du cycle pour au moins chaque agent qui a travaillé.
-    const lastActions = chars.filter(ch => worked.has(ch.id))
-    for (const ch of lastActions) assert.ok(Number(ch.lastAt) >= before && ch.lastAction, 'activité datée pour ' + ch.id)
+    const retires = chars.filter(ch => ch.retire)
+    assert.equal(retires.length, 24)
+    for (const ch of retires) assert.ok(!c.travaux.some(t => t.agent.id === ch.id), 'agent retiré sans livraison : ' + ch.id)
+    const workers = new Set(c.travaux.map(t => t.agent.id))
+    for (const ch of chars.filter(ch => workers.has(ch.id))) assert.ok(Number(ch.lastAt) >= before && ch.lastAction, 'activité datée pour ' + ch.id)
+    assert.ok(bureauxLivres.includes('analyses') && bureauxLivres.includes('bases') && bureauxLivres.includes('source'), 'les ministères mesurent : ' + bureauxLivres.join(', '))
+    assert.equal(org.bureaux.length, 5)
   } finally { f.cleanup() }
 })
 
@@ -175,27 +193,38 @@ test('Journal · les décisions autonomes couvrent tous les rôles et bureaux av
     for (let i = 0; i < 4; i++) c = await f.cycle()
     const vue = await f.getJson('/edict/autonomie')
     const actions = new Set(vue.decisions.map(d => d.action))
-    for (const a of ['choisir_zone', 'deleguer', 'mesurer', 'noter', 'affecter']) {
+    for (const a of ['choisir_zone', 'deleguer', 'mesurer', 'noter', 'auditer']) {
       assert.ok(actions.has(a), 'décision autonome attendue : ' + a)
     }
+    for (const expected of ['recruter', 'commander_robot', 'creer_sous_agent', 'affecter', 'muter', 'escalader_jules']) {
+      assert.ok(vue.actions[expected], 'action RH autonome restaurée et exposée : ' + expected)
+    }
+    // Sans besoin réel (aucune tâche bloquée, aucune mission sans agent), aucune création ni affectation.
+    assert.equal(vue.counts.recrutements, 0)
+    assert.equal(vue.counts.affectationsActives, 0)
+    assert.equal(vue.counts.escalades, 0)
     const measure = vue.decisions.filter(d => d.action === 'mesurer' && d.ref_livraison)
     const travauxCible = c.travaux || []
-    for (const b of org.bureaux) {
-      const d = measure.find(x => x.bureau === b.id && travauxCible.some(t => t.id === x.ref_livraison))
-      assert.ok(d, 'le journal montre le travail réel du bureau ' + b.id)
-      assert.ok(d.acteur && d.acteur_nom && d.cible && d.motif && d.declencheur, 'décision complète du bureau ' + b.id)
+    for (const b of ['analyses', 'bases', 'source']) {
+      const d = measure.find(x => x.bureau === b && travauxCible.some(t => t.id === x.ref_livraison))
+      assert.ok(d, 'le journal montre le travail réel du bureau ' + b)
+      assert.ok(d.acteur && d.acteur_nom && d.cible && d.motif && d.declencheur, 'décision complète du bureau ' + b)
       assert.equal(d.ref_zone, d.declencheur.zone)
-      assert.ok(Number.isFinite(d.declencheur.valeur), 'donnée déclencheuse mesurée pour ' + b.id)
+      assert.ok(Number.isFinite(d.declencheur.valeur), 'donnée déclencheuse mesurée pour ' + b)
+      assert.ok(Number.isFinite(d.declencheur.mesuresManquantes) || d.declencheur.mesuresManquantes === null, 'mesures manquantes réelles')
     }
-    const actors = new Set(vue.decisions.map(d => d.acteur))
-    assert.ok(actors.size >= org.bureaux.length, 'plusieurs acteurs réels dans le journal : ' + actors.size)
+    const acteurs = new Set(vue.decisions.map(d => d.acteur))
+    for (const a of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu', 'libu_hr', 'xingbu']) assert.ok(acteurs.has(a), 'acteur réel dans le journal : ' + a)
+    assert.ok(acteurs.size >= org.bureaux.length, 'plusieurs acteurs réels dans le journal : ' + acteurs.size)
+    const bureauxJournal = new Set(vue.decisions.map(d => d.bureau).filter(Boolean))
+    for (const b of org.bureaux) assert.ok(bureauxJournal.has(b.id), 'bureau engagé dans le journal : ' + b.id)
     const del = vue.decisions.find(d => d.action === 'deleguer' && d.ref_tache === c.tache)
     assert.ok(del && del.acteur === 'taizi', 'délégation Taizi tracée pour la tâche du cycle')
     assert.ok(del.cible && Array.isArray(del.declencheur.bureaux) && del.declencheur.bureaux.length > 0, 'délégation avec cible et bureaux réels')
-    // Chaque bureau réel reçoit du travail et livre : visible dans le journal du cycle.
-    for (const b of org.bureaux) assert.ok(travauxCible.some(t => t.bureau === b.id), 'bureau engagé dans le cycle : ' + b.id)
-    const z = vue.decisions.find(d => d.action === 'choisir_zone')
-    assert.ok(z && z.acteur === 'zhongshu' && z.declencheur.zone && Number.isFinite(z.declencheur.mesuresManquantes), 'choix de zone par zhongshu motivé par la donnée réelle')
+    const z = vue.decisions.find(d => d.action === 'choisir_zone' && d.declencheur.zone)
+    assert.ok(z && z.acteur === 'zhongshu' && Number.isFinite(z.declencheur.mesuresManquantes), 'choix de zone par zhongshu motivé par la donnée réelle')
+    const audit = vue.decisions.find(d => d.action === 'auditer' && d.acteur === 'xingbu' && d.bureau === 'nuit')
+    assert.ok(audit && audit.ref_tache === c.tache && audit.declencheur.provenance === true, 'journal de nuit tenu par xingbu')
     for (const d of vue.decisions) {
       assert.ok(Number.isFinite(d.at) && d.acteur && d.acteur_nom, 'décision datée et attribuée : ' + d.action)
       assert.ok(d.cible != null && d.motif && d.declencheur && typeof d.declencheur === 'object', 'cible, motif et déclencheur présents : ' + d.action)
