@@ -115,6 +115,32 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     await villeAtlasPruneLegacyUnits(db).catch(() => 0)
     // Reprise après redémarrage : tout cycle resté « en_cours » d'un processus arrêté est clos.
     await sql(db, "UPDATE ville_autonomie_cycles SET statut='interrompu', fin=COALESCE(fin,?), resume=COALESCE(resume,'Cycle interrompu avant redémarrage') WHERE statut='en_cours'", started).run()
+
+    // Mesure réelle du besoin AVANT toute écriture de passe : si rien n'est actionnable,
+    // la passe s'arrête là. Seuls les compteurs et l'arrêt daté sont persistés, jamais
+    // de constat de remplissage, de notation ou de message.
+    const plan = await villeEdictPlanMissing(db)
+    const needs = await villeOrchBesoins(db, plan)
+    const actionnables = await villeAutonomieActionnables(db, { plan, needs, now: started, running })
+    if (!actionnables.total) {
+      const declencheur = {
+        ...actionnables, zones: plan.zones, pays: plan.countries.length, themes: plan.themes.length,
+        source: plan.source?.file || null, releve: plan.source?.releve || null,
+      }
+      const motifSansEffet = `zones en attente ${plan.pending.length}, mesures manquantes ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)}, sources non intégrées ${needs.sourcesNonIntegrees.length}, tâches d’agent ouvertes ${needs.tachesOuvertes.length}, tâches à reprendre ${actionnables.tachesAReprendre}, tâches bloquées actionnables ${actionnables.tachesBloquees}, affectations RH possibles ${actionnables.rhAffectationsPossibles}`
+      const arretAvant = await villeAutonomieGetEtat(db, 'boucle_arret', null)
+      if (arretAvant?.active) {
+        const compteurs = await villeAutonomieCompteurs(db)
+        return { ok: true, nothing: true, sansEffet: true, dejaArrete: true, arret: arretAvant, compteurs, actionnable: declencheur, message: arretAvant.motif || motifSansEffet }
+      }
+      const passe = await villeAutonomiePasseSansEffet(db, { now: Date.now(), declencheur, motif: motifSansEffet })
+      return {
+        ok: true, nothing: true, sansEffet: true, passe: 'sans_effet', arret: passe.arret,
+        compteurs: passe.compteurs, seuil: passe.seuil, actionnable: declencheur,
+        message: passe.arret?.motif || `Passe sans effet : ${motifSansEffet}.`,
+      }
+    }
+
     autoCycleId = await villeAutonomieCycleStart(db, { declencheur: 'cycle autonome', acteur: 'taizi' })
     try { projetsAvant = new Map((await sql(db, 'SELECT id,statut FROM ville_hierarchie_projets').all().results || []).map(r => [r.id, r.statut])) } catch {}
 
@@ -122,30 +148,29 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id").all()).results
     const reprise = await villeAutonomieReprendre(db, env, { cycleId: autoCycleId, running, now: started })
     const resumed = reprise.resumed
-    const needs = await villeOrchBesoins(db)
     const taiziStarted = Date.now()
     const taiziLine = `File Edict : ${openRows.length} tâche(s) ouverte(s) ; ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s)${resumed.length ? ` ; reprise de la tâche n°${resumed.join(', n°')}` : ''}.`
     await villeMarkActivity(db, 'taizi', { status: 'working', action: 'Revue de la file Edict', detail: taiziLine, kind: 'cycle' }).catch(() => {})
     await villeEdictCycleExec(db, 'taizi', 'file-edict', { ouvertes: openRows.length, agents: needs.tachesOuvertes.length, reprises: resumed }, taiziLine, true, taiziStarted)
     await villeMarkActivity(db, 'taizi', { status: 'done', action: 'Revue de la file Edict', detail: taiziLine, kind: 'cycle' }).catch(() => {})
 
-    const plan = await villeEdictPlanMissing(db)
     const eqRows = await villeEquipeRows(db)
     const eqMap = new Map(eqRows.map(r => [r.agent, r]))
     const org = villeOrg()
-    // Première étape de la boucle : le besoin est mesuré sur les données réelles
-    // (zones sans mesure, sources non intégrées, tâches ouvertes), puis écrit.
+    // Première étape de la boucle : le besoin réel mesuré (zones sans mesure, tâches
+    // ouvertes ou à reprendre, blocages actionnables) est écrit.
     {
       const zoneBesoin = plan.pending[0] || null
       const premierSource = needs.sourcesNonIntegrees[0] || null
       const mesuresAttendues = plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)
-      const besoinCible = zoneBesoin?.key || premierSource?.key || 'couverture'
-      const besoinLabel = zoneBesoin ? villeAtlasZoneTitle(zoneBesoin) : (premierSource?.dataset || premierSource?.key || 'Couverture complète des sources')
+      const seulementTaches = !zoneBesoin && (actionnables.tachesAReprendre || actionnables.tachesBloquees)
+      const besoinCible = zoneBesoin?.key || premierSource?.key || (seulementTaches ? 'taches' : (actionnables.rhAffectationsPossibles ? 'rh' : 'couverture'))
+      const besoinLabel = zoneBesoin ? villeAtlasZoneTitle(zoneBesoin) : (premierSource?.dataset || premierSource?.key || (seulementTaches ? 'Tâches à reprendre ou bloquées' : (actionnables.rhAffectationsPossibles ? 'Affectations RH réelles' : 'Couverture complète des sources')))
       await villeAutonomieLog(db, {
         cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'constater_besoin',
         cible: besoinCible, cible_label: besoinLabel, ref_zone: zoneBesoin?.key || null,
-        motif: `Besoin mesuré : ${plan.pending.length} zone(s) en attente, ${mesuresAttendues} mesure(s) manquante(s), ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${needs.tachesOuvertes.length} tâche(s) d’agent ouverte(s)${zoneBesoin ? ` · prochaine zone ${besoinLabel}` : ''}.`,
-        declencheur: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: needs.tachesOuvertes.length, source: plan.source?.file || null, releve: plan.source?.releve || null },
+        motif: `Besoin mesuré : ${plan.pending.length} zone(s) en attente, ${mesuresAttendues} mesure(s) manquante(s), ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${needs.tachesOuvertes.length} tâche(s) d’agent ouverte(s), ${actionnables.tachesAReprendre} tâche(s) à reprendre, ${actionnables.tachesBloquees} blocage(s) actionnable(s), ${actionnables.rhAffectationsPossibles} affectation(s) RH possible(s)${zoneBesoin ? ` · prochaine zone ${besoinLabel}` : ''}.`,
+        declencheur: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: needs.tachesOuvertes.length, tachesAReprendre: actionnables.tachesAReprendre, tachesBloquees: actionnables.tachesBloquees, rhAffectationsPossibles: actionnables.rhAffectationsPossibles, source: plan.source?.file || null, releve: plan.source?.releve || null },
         avant: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues },
         apres: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues },
         effet: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length },
@@ -184,14 +209,44 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, reprise: true, tache: ordreId, region: entry?.zone?.region || null, pays: entry?.zone?.country || null, livraisons: livraisons.map(l => l.id), rh: { decisions: rh.decisions?.length || 0 } })
       await syncWorkspaceState(db, { force: true }).catch(() => {})
       await villeAutonomieCycleEnd(db, autoCycleId, { tache: ordreId, statut: 'termine', resume: rapport, donnees: { nothing: false, reprise: true, tache: ordreId, zone: entry?.key || zoneT.key || null, livraisons: livraisons.length, repriseInfo: { relances: reprise.relances.length, escalades: reprise.escalades.length }, rh: { notes: rh.notes || 0, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: (rh.creations || []).length, refus: rh.refus || 0 } } })
-      return { ok: true, tache: ordreId, nothing: false, reprise: true, resumed, livraisons, travaux: livraisons, creations: rh.creations || [], rapport, autonome: { decisions: rh.decisions?.length || 0, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: (rh.creations || []).length, escalatees: reprise.escalades.length } }
+      const effetUtile = livraisons.length > 0 || resultats.length > 0 || resumed.length > 0 || reprise.relances.length > 0 || reprise.escalades.length > 0 || (rh.decisions?.length || 0) > 0
+      const compteurs = effetUtile ? await villeAutonomiePasseUtile(db, { now: Date.now() }) : (await villeAutonomiePasseSansEffet(db, { now: Date.now(), motif: 'reprise sans livraison ni tâche avancée' })).compteurs
+      return { ok: true, tache: ordreId, nothing: false, reprise: true, resumed, livraisons, travaux: livraisons, creations: rh.creations || [], rapport, compteurs, passe: effetUtile ? 'utile' : 'sans_effet', autonome: { decisions: rh.decisions?.length || 0, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: (rh.creations || []).length, escalatees: reprise.escalades.length } }
     }
 
     const next = plan.pending[0] || null
     const zStarted = Date.now()
 
+    // 3. Plus de zone à mesurer : seul un travail réel de reprise, de blocage ou de RH
+    // a pu déclencher cette passe. S'il produit un effet, il est journalisé ; sinon la
+    // passe est comptée sans effet et aucune décision de remplissage n'est écrite.
+    if (!next) {
+      const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
+      const effetsReprise = resumed.length + reprise.relances.length + reprise.escalades.length
+      const effetUtile = effetsReprise > 0 || (rh.decisions?.length || 0) > 0
+      if (!effetUtile) {
+        const passe = await villeAutonomiePasseSansEffet(db, {
+          now: Date.now(),
+          declencheur: { zonesEnAttente: 0, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: 0 },
+          motif: `aucune zone sans mesure, ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), aucune reprise ni décision RH réelle`,
+        })
+        await villeAutonomieCycleEnd(db, autoCycleId, { statut: 'termine', resume: 'Passe sans effet : aucun travail réel produit.', donnees: { nothing: true, sansEffet: true, compteurs: passe.compteurs } })
+        return { ok: true, nothing: true, sansEffet: true, passe: 'sans_effet', arret: passe.arret, compteurs: passe.compteurs, tache: null, travaux: [], livraisons: [], creations: [], resumed }
+      }
+      const msg = `Travail réel repris : ${resumed.length} tâche(s) reprise(s)${reprise.relances.length ? `, ${reprise.relances.length} relance(s)/redistribution(s)` : ''}${reprise.escalades.length ? `, ${reprise.escalades.length} escalade(s)` : ''}.${rh.decisions?.length ? ` Décisions RH : ${rh.decisions.length}.` : ''} Aucune zone sans mesure (${plan.zones} zones, ${plan.countries.length} pays, ${plan.themes.length} thèmes balayés)${needs.sourcesNonIntegrees.length ? ` ; ${needs.sourcesNonIntegrees.length} source(s) restent non intégrées, signalées dans le motif d'arrêt sans effet` : ''}.`
+      const echanges = await villeAgentEchangesCycle(db, env, { cycleId: autoCycleId }).catch(() => ({ echanges: [] }))
+      const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) : ${msg}${echanges.echanges?.length ? ` Échanges entre agents : ${echanges.echanges.length}.` : ''}`
+      await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, nothing: false, tache: null, travaux: [], livraisons: [], rh: { decisions: rh.decisions?.length || 0 } })
+      await syncWorkspaceState(db, { force: true }).catch(() => {})
+      await villeHierarchyEnsure(db).catch(() => {})
+      await villeAutonomieCycleEnd(db, autoCycleId, { statut: 'termine', resume: msg, donnees: { nothing: false, sansZone: true, reprise: { relances: reprise.relances.length, escalades: reprise.escalades.length }, rh: { notes: rh.notes || 0, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: (rh.creations || []).length, refus: rh.refus || 0 } } })
+      const compteurs = await villeAutonomiePasseUtile(db, { now: Date.now() })
+      const autonome = { decisions: rh.decisions?.length || 0, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: (rh.creations || []).length, escalatees: reprise.escalades.length, refus: rh.refus || 0 }
+      return { ok: true, nothing: false, message: msg, source: plan.source, date: plan.source.releve, resumed, tache: null, travaux: [], livraisons: [], creations: rh.creations || [], compteurs, passe: 'utile', autonome }
+    }
+
     // 3. Rien de neuf : aucune zone sans mesure, aucune source à intégrer. Zéro livraison factice.
-    if (!next && !needs.sourcesNonIntegrees.length) {
+    if (false && !next && !needs.sourcesNonIntegrees.length) {
       const msg = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.zones} zones dans ${plan.countries.length} pays (${plan.countries.join(', ')}) et ${plan.themes.length} thèmes (${plan.themes.join(', ')}) balayés — sources ${plan.files.join(' ; ')}, relevés du ${plan.dates.join(', ')}. Toutes les zones et tous les thèmes découverts sont déjà livrés ; aucun compteur interne produit.`
       await villeMarkActivity(db, 'zhongshu', { status: 'working', action: 'Recherche de travail nouveau', detail: 'Vérification des livraisons déjà déposées.', kind: 'cycle' }).catch(() => {})
       await villeEdictCycleExec(db, 'zhongshu', 'planification', { manque: 0, source: plan.source }, msg, true, zStarted)
@@ -216,7 +271,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     }
 
     // 4. Source non intégrée sans zone à mesurer : consignée, jamais transformée en livraison compteur.
-    if (!next && needs.sourcesNonIntegrees.length) {
+    if (false && !next && needs.sourcesNonIntegrees.length) {
       const src = needs.sourcesNonIntegrees[0]
       const msg = `Aucune zone sans mesure, mais ${needs.sourcesNonIntegrees.length} source(s) du catalogue restent non intégrées (${needs.sourcesNonIntegrees.slice(0, 5).map(s => s.file || s.dataset || s.key).join(' ; ')}) : à intégrer par Libu avant toute mesure.`
       await villeMarkActivity(db, 'zhongshu', { status: 'done', action: 'Besoin réel · sources non intégrées', detail: msg, kind: 'cycle' }).catch(() => {})
@@ -301,7 +356,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     if (!planValide) {
       await sql(db, 'UPDATE ville_edict_taches SET resultats=?,rapport=?,etat=?,maj=? WHERE id=?', JSON.stringify(planItems), revueMotif, 'rejetee', Date.now(), taskId).run()
       await villeAutonomieCycleEnd(db, autoCycleId, { tache: taskId, statut: 'termine', resume: revueMotif, donnees: { nothing: true, tache: taskId, rejetee: true } })
-      return { ok: true, nothing: true, tache: taskId, message: revueMotif, livraisons: [], travaux: [], creations: [], resumed, autonome: { decisions: 0, escalatees: reprise.escalades.length } }
+      const compteurs = await villeAutonomiePasseUtile(db, { now: Date.now() })
+      return { ok: true, nothing: true, tache: taskId, message: revueMotif, livraisons: [], travaux: [], creations: [], resumed, compteurs, passe: 'utile', autonome: { decisions: 0, escalatees: reprise.escalades.length } }
     }
 
     // 7. Shangshu distribue une tâche à la fois : droits, OUTBOX, mesure, livraison neuve.
@@ -428,8 +484,9 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.zone?.region || null, pays: next?.zone?.country || null, livraisons: livraisons.map(l => l.id), travaux: livraisons.map(l => l.id), creation: creationsRh.length ? creationsRh[0] : null, rh: autonome })
     await syncWorkspaceState(db, { force: true }).catch(() => {})
     await villeAutonomieCycleEnd(db, autoCycleId, { tache: taskId, statut: 'termine', resume: rapport, donnees: { nothing: false, region: nextKey, livraisons: livraisons.length, travaux: livraisons.length, creation: creationsRh.length ? creationsRh[0] : null, reprise: { relances: reprise.relances.length, escalades: reprise.escalades.length }, rh: autonome } })
+    const compteurs = await villeAutonomiePasseUtile(db, { now: Date.now() })
     return {
-      ok: true, tache: taskId, nothing: false,
+      ok: true, tache: taskId, nothing: false, compteurs, passe: 'utile',
       region: next ? { code: next.zone.region || next.zone.code || next.zone.country, name: next.zone.label, country: next.zone.country } : null,
       livraisons, travaux: livraisons, creations: creationsRh, resumed, rapport, autonome,
       tachesAgents: resultats.map(r => ({ id: r.tacheId, agent: r.role, bureau: r.bureau, titre: r.titre, ok: r.ok, livraisons: r.livraisons })),

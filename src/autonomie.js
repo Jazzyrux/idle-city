@@ -50,6 +50,7 @@ const PROOF_LABELS = {
   couverture: 'Couverture', pays: 'Pays', themes: 'Thèmes', taches: 'Tâches', reprise: 'Reprise',
   nuit: 'Nuit', tache_agent: 'Tâche agent', source: 'Source', projet: 'Projet', mission: 'Mission',
   statut: 'Statut', avant: 'Avant', apres: 'Après', par: 'Par',
+  serieSansEffet: 'Série sans effet', passesSansEffet: 'Passes sans effet', passesUtiles: 'Passes utiles', seuil: 'Seuil',
 }
 const PROOF_INTERDITS = new Set(['ids'])
 const PROOF_VALUES = {
@@ -117,7 +118,7 @@ function decisionRow(d, data) {
     <p class="autoMotif">${esc(dash(d.motif))}</p>
     <div class="autoProof">${proofHtml(d.declencheur)}</div>
     ${effetHtml(d)}
-    <div class="ecranTags"><button type="button" class="ecranChip" data-open-autonomie="${esc(d.categorie || 'toutes')}">Filtrer : ${esc(dash(d.categorie_label || d.categorie || 'toutes'))}</button>${d.ref_mission ? `<button type="button" class="ecranChip" data-fiche="mission:${esc(d.ref_mission)}">Mission</button>` : ''}${d.ref_projet ? `<button type="button" class="ecranChip" data-fiche="project:${esc(d.ref_projet)}">Projet</button>` : ''}${d.ref_tache != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(d.ref_tache)}">Tâche n°${esc(d.ref_tache)}</button>` : ''}</div>
+    <div class="ecranTags"><button type="button" class="ecranChip" data-open-autonomie="${esc(d.categorie || 'toutes')}">Filtrer : ${esc(dash(d.categorie_label || d.categorie || 'toutes'))}</button>${d.ref_mission ? `<button type="button" class="ecranChip" data-fiche="mission:${esc(d.ref_mission)}">Mission</button>` : ''}${d.ref_projet ? `<button type="button" class="ecranChip" data-fiche="project:${esc(d.ref_projet)}">Projet</button>` : ''}${d.ref_tache != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(d.ref_tache)}">Tâche n°${esc(d.ref_tache)}</button>` : ''}${d.ref_livraison ? `<button type="button" class="ecranChip" data-fiche="delivery:${esc(d.ref_livraison)}">Livraison</button>` : ''}${d.ref_zone ? `<button type="button" class="ecranChip" data-fiche="zone:${esc(d.ref_zone)}">Zone</button>` : ''}</div>
   </article>`
 }
 export function filteredDecisions(data, filtre = 'toutes') {
@@ -136,9 +137,16 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
   if (!data) return html + `<p class="ecranEmpty">Décisions autonomes indisponibles : ${DASH}</p>`
   const c = data.counts || {}, b = data.besoins || {}
   const boucle = data.etat?.derniereBoucle
+  const arret = data.etat?.boucleArret || null
+  const compteurs = data.etat?.compteursPasses || {}
+  const passesUtiles = c.passesUtiles ?? compteurs.passesUtiles
+  const passesSansEffet = c.passesSansEffet ?? compteurs.passesSansEffet
   html += `<section class="ecranCards">
     <div class="card"><small>Décisions</small><b>${esc(countDash(c.decisions))}</b></div>
     <div class="card"><small>Cycles</small><b>${esc(countDash(c.cycles))}</b></div>
+    <div class="card"><small>Passes utiles</small><b>${esc(countDash(passesUtiles))}</b></div>
+    <div class="card"><small>Passes sans effet</small><b>${esc(countDash(passesSansEffet))}</b></div>
+    <div class="card"><small>Série sans effet</small><b>${esc(countDash(c.serieSansEffet ?? compteurs.serieSansEffet))}</b></div>
     <div class="card"><small>Recrutements</small><b>${esc(countDash(c.recrutements))}</b></div>
     <div class="card"><small>Promotions</small><b>${esc(countDash(c.promotions))}</b></div>
     <div class="card"><small>Sanctions</small><b>${esc(countDash(c.sanctions))}</b></div>
@@ -146,6 +154,12 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
     <div class="card"><small>Blocages clos sans attente</small><b>${esc(countDash(c.clotures))}</b></div>
     <div class="card"><small>Escalades à Jules</small><b>${esc(countDash(c.escalades))}</b></div>
     <div class="card"><small>Dernière boucle</small><b>${esc(boucle?.at ? whenDash(boucle.at) : DASH)}</b></div>
+  </section>`
+  if (arret) html += `<section class="autoSection autoHalt">
+    <h3>${arret.active ? 'Boucle arrêtée automatiquement' : 'Dernière boucle arrêtée'}</h3>
+    <p><b>${timeTag(arret.at, arret.at_iso)}</b> · ${arret.active ? 'arrêt actif : aucune passe sans effet ne s’écrit' : 'arrêt levé par un travail réel'}</p>
+    <p class="autoMotif">${esc(dash(arret.motif))}</p>
+    <small>${esc(countDash(arret.passesSansEffet ?? passesSansEffet))} passe(s) sans effet · ${esc(countDash(arret.passesUtiles ?? passesUtiles))} passe(s) utile(s) · seuil ${esc(numDash(arret.seuil ?? data.etat?.seuilSansEffet))}</small>
   </section>`
   // Boucle d'évolution réelle : 8 étapes, uniquement les traces écrites en base.
   // Un chiffre ou une dernière trace absente s'affiche « — », jamais inventé.

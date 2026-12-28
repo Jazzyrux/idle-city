@@ -10,6 +10,7 @@ const AUTONOMIE_ACTION_LABELS = {
   muter: 'Mutation', recruter: 'Recrutement', commander_robot: 'Robot commandé',
   creer_sous_agent: 'Sous-agent créé', relancer: 'Tâche relancée', redistribuer: 'Tâche redistribuée',
   escalader_jules: 'Escalade à Jules', constater: 'Constat de couverture', constater_besoin: 'Besoin mesuré', clore_bloquee: 'Blocage clos sans attente', auditer: 'Audit de nuit', approuver: 'Approbation du plan', distribuer: 'Distribution du plan',
+  boucle_arretee: 'Boucle arrêtée sans effet',
 }
 
 const AUTONOMIE_CATEGORIE_LABELS = {
@@ -20,6 +21,7 @@ const AUTONOMIE_HR_UNUSED_MS = 10 * 60 * 1000
 const AUTONOMIE_HR_MAX_AFFECTATIONS = 3
 const AUTONOMIE_HR_MAX_RENFORTS = 1
 const AUTONOMIE_STALE_MS = 30 * 1000
+const AUTONOMIE_PASSES_SANS_EFFET_DEFAUT = 3
 
 function autonomieJsonSafe(value, max = 4000) {
   try {
@@ -82,6 +84,112 @@ async function villeAutonomieCycleEnd(db, id, patch = {}) {
 function villeAutonomieIso(t) {
   const n = Number(t)
   return Number.isFinite(n) && n > 0 ? new Date(n).toISOString() : null
+}
+
+// ── Compteurs de passes : utiles ou sans effet, persistés en base ──
+// Une passe sans effet n'écrit ni décision de remplissage, ni notation, ni message :
+// seuls ces compteurs et l'éventuelle décision datée d'arrêt sont mis à jour.
+async function villeAutonomieCompteurs(db) {
+  const out = { passesUtiles: 0, passesSansEffet: 0, serieSansEffet: 0 }
+  try {
+    const rows = (await sql(db, 'SELECT cle,valeur FROM ville_autonomie_compteurs').all()).results || []
+    for (const r of rows) if (Object.hasOwn(out, r.cle)) out[r.cle] = Number(r.valeur) || 0
+  } catch {}
+  return out
+}
+async function villeAutonomieCompteurSet(db, cle, valeur) {
+  await autonomieRun(db, `INSERT INTO ville_autonomie_compteurs(cle,valeur,maj) VALUES(?,?,?)
+    ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur,maj=excluded.maj`, cle, Number(valeur) || 0, Date.now())
+}
+async function villeAutonomieSeuilSansEffet(db) {
+  try {
+    const rules = await villeEdictRules(db)
+    const n = Number(rules.passesSansEffetMax)
+    if (Number.isFinite(n) && n > 0) return Math.floor(n)
+  } catch {}
+  return AUTONOMIE_PASSES_SANS_EFFET_DEFAUT
+}
+async function villeAutonomiePasseUtile(db, { now = Date.now() } = {}) {
+  const c = await villeAutonomieCompteurs(db)
+  const apres = { passesUtiles: c.passesUtiles + 1, passesSansEffet: c.passesSansEffet, serieSansEffet: 0 }
+  await villeAutonomieCompteurSet(db, 'passesUtiles', apres.passesUtiles)
+  await villeAutonomieCompteurSet(db, 'serieSansEffet', 0)
+  const arret = await villeAutonomieGetEtat(db, 'boucle_arret', null)
+  if (arret && arret.active) await villeAutonomieSetEtat(db, 'boucle_arret', { ...arret, active: false, levee_at: now, levee_iso: villeAutonomieIso(now) })
+  return apres
+}
+async function villeAutonomiePasseSansEffet(db, { now = Date.now(), declencheur = null, motif = '' } = {}) {
+  const seuil = await villeAutonomieSeuilSansEffet(db)
+  const c = await villeAutonomieCompteurs(db)
+  const apres = { passesUtiles: c.passesUtiles, passesSansEffet: c.passesSansEffet + 1, serieSansEffet: c.serieSansEffet + 1 }
+  await villeAutonomieCompteurSet(db, 'passesSansEffet', apres.passesSansEffet)
+  await villeAutonomieCompteurSet(db, 'serieSansEffet', apres.serieSansEffet)
+  let arret = null
+  if (apres.serieSansEffet >= seuil) {
+    const iso = villeAutonomieIso(now)
+    const texte = `Boucle arrêtée le ${iso} après ${apres.serieSansEffet} passes sans effet consécutives (${apres.passesSansEffet} sans effet au total, ${apres.passesUtiles} passe(s) utile(s), seuil ${seuil}) : aucun besoin réel actionnable — ${String(motif || 'zones en attente, tâches ouvertes et sources vérifiées').slice(0, 500)}. Aucune notation ni décision de remplissage n’a été écrite.`
+    const dec = await villeAutonomieLog(db, {
+      cycle: null, at: now, acteur: 'taizi', categorie: 'evolution', action: 'boucle_arretee',
+      cible: 'boucle', cible_label: 'Boucle autonome', motif: texte, statut: 'appliquee',
+      declencheur: { ...(declencheur || {}), serieSansEffet: apres.serieSansEffet, passesSansEffet: apres.passesSansEffet, passesUtiles: apres.passesUtiles, seuil },
+      avant: { ...c, arret: false }, apres: { ...apres, arret: true },
+      effet: { arret: true, serieSansEffet: apres.serieSansEffet, passesSansEffet: apres.passesSansEffet, passesUtiles: apres.passesUtiles, seuil },
+    })
+    arret = { active: true, at: now, at_iso: iso, motif: texte, decision: dec.id, seuil, passesSansEffet: apres.passesSansEffet, passesUtiles: apres.passesUtiles, serieSansEffet: apres.serieSansEffet }
+    await villeAutonomieSetEtat(db, 'boucle_arret', arret)
+  }
+  return { compteurs: apres, seuil, arret }
+}
+
+// Ce que le cycle peut réellement traiter : zones sans mesure, tâches d'agent ouvertes,
+// tâches Édict sans suite, blocages actionnables et affectations RH possibles. Une source
+// non intégrée seule n'est pas actionnable : elle est signalée dans le motif d'arrêt.
+async function villeAutonomieActionnables(db, { plan = null, needs = null, now = Date.now(), running = null } = {}) {
+  const out = {
+    zonesEnAttente: plan?.pending?.length || 0,
+    tachesAgentsOuvertes: needs?.tachesOuvertes?.length || 0,
+    sourcesNonIntegrees: needs?.sourcesNonIntegrees?.length || 0,
+    tachesAReprendre: 0, tachesBloquees: 0, rhAffectationsPossibles: 0,
+    profilsInutilises: 0, missionsSansAgent: 0, total: 0,
+  }
+  const runSet = running || globalThis.__villeEdictEnCours || new Set()
+  const rules = await villeEdictRules(db).catch(() => ({}))
+  const maxRetries = Math.max(1, Number(rules.maxReplanifications ?? 2) || 2)
+  try {
+    const stale = (await sql(db, "SELECT id,maj FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results || []
+    for (const t of stale) {
+      if (runSet.has(t.id)) continue
+      if (await villeAutonomieGetEtat(db, `reprise:${t.id}:${t.maj}`)) continue
+      out.tachesAReprendre++
+    }
+  } catch {}
+  try {
+    const blocked = (await sql(db, "SELECT id FROM ville_edict_taches WHERE etat='bloquee' ORDER BY id LIMIT 20").all()).results || []
+    for (const t of blocked) {
+      if (await autonomieFirst(db, "SELECT id FROM ville_autonomie_decisions WHERE ref_tache=? AND action='clore_bloquee' LIMIT 1", t.id)) continue
+      const attemptsRow = await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE ref_tache=? AND action IN ('relancer','redistribuer')", t.id)
+      const attempts = Number(attemptsRow?.n || 0)
+      out.tachesBloquees++
+      if (attempts >= maxRetries) continue
+    }
+  } catch {}
+  try {
+    const agentsBlocked = (await sql(db, "SELECT id,maj FROM ville_taches_agents WHERE etat='bloquee' ORDER BY id LIMIT 10").all()).results || []
+    for (const row of agentsBlocked) {
+      if (await villeAutonomieGetEtat(db, `cloture_agent:${row.id}:${row.maj || 0}`)) continue
+      out.tachesBloquees++
+    }
+  } catch {}
+  if (!out.zonesEnAttente && !out.tachesAgentsOuvertes && !out.tachesAReprendre && !out.tachesBloquees) {
+    try {
+      const besoins = await villeAutonomieBesoins(db, { plan })
+      out.profilsInutilises = besoins.profilsInutilises.length
+      out.missionsSansAgent = besoins.missionsSansAgent.length
+      out.rhAffectationsPossibles = out.profilsInutilises > 0 && out.missionsSansAgent > 0 ? Math.min(out.profilsInutilises, out.missionsSansAgent) : 0
+    } catch {}
+  }
+  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles
+  return out
 }
 
 async function villeAutonomieLog(db, d = {}) {
@@ -308,11 +416,19 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
   // La notation et les promotions ne concernent que les agents actifs de l'équipe.
   const chars = allChars.filter(ch => estAgentActif(ch, eqMap))
   const org = villeOrg()
+  // Les exécutions de service du cycle (file, planification, revue, rapport…) ne sont
+  // pas du travail d'agent : seules les exécutions réelles, les livraisons et les tâches
+  // closes avec effet donnent lieu à une notation. Jamais de note sur un tour vide.
+  const cycleTools = new Set(['file-edict', 'planification', 'revue', 'distribution', 'rapport', 'verification', 'journal'])
   const execRows = (await sql(db, 'SELECT id,personnage,ok,kind,tool,at FROM ville_executions ORDER BY id DESC LIMIT 1000').all()).results
+    .filter(e => e.personnage && !['autonome', 'cycle'].includes(e.kind) && !cycleTools.has(e.tool))
   const livRows = (await sql(db, 'SELECT agent,at FROM ville_livraisons ORDER BY at DESC LIMIT 800').all()).results
+  let closedTaskRows = []
+  try {
+    closedTaskRows = (await sql(db, "SELECT agent,etat,fin,maj FROM ville_taches_agents WHERE etat IN ('terminee','bloquee','annulee') ORDER BY id DESC LIMIT 500").all()).results || []
+  } catch {}
   const byAgent = new Map()
   for (const e of execRows) {
-    if (!e.personnage) continue
     if (!byAgent.has(e.personnage)) byAgent.set(e.personnage, [])
     byAgent.get(e.personnage).push(e)
   }
@@ -320,12 +436,17 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
   for (const ch of chars) {
     if (ch.id === 'libu_hr' || ch.kind === 'robot') continue
     const hr = villeRhEtatLire(ch)
+    const lastEvalAt = Number(hr.lastEvalAt) || 0
     const execs = (byAgent.get(ch.id) || []).filter(e => Number(e.id) > hr.lastEvalExecId).sort((a, b) => Number(a.id) - Number(b.id))
-    if (!execs.length) continue
+    const newLivs = livRows.filter(l => l.agent === ch.id && Number(l.at) > lastEvalAt)
+    const closed = closedTaskRows.filter(t => t.agent === ch.id && Number(t.fin || t.maj || 0) > lastEvalAt)
+    if (!execs.length && !newLivs.length && !closed.length) continue
     const maxExec = execs.reduce((n, e) => Math.max(n, Number(e.id) || 0), hr.lastEvalExecId)
-    const successes = execs.filter(e => Number(e.ok) === 1).length
-    const failures = execs.filter(e => Number(e.ok) !== 1).length
-    const livs = livRows.filter(l => l.agent === ch.id && Number(l.at) > (hr.lastEvalAt || 0)).length
+    const onlyClosed = !execs.length && !newLivs.length
+    const successesExec = execs.filter(e => Number(e.ok) === 1).length
+    const failures = execs.filter(e => Number(e.ok) !== 1).length + (onlyClosed ? closed.filter(t => t.etat !== 'terminee').length : 0)
+    const livs = newLivs.length
+    const successes = successesExec + livs + (onlyClosed ? closed.filter(t => t.etat === 'terminee').length : 0)
     const note = successes + failures > 0 ? Math.round(100 * successes / (successes + failures)) : null
     const xpGain = successes + livs
     const xpAvant = hr.xp
@@ -338,12 +459,12 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
     hr.lastEvalAt = now
     const office = autonomieEffectiveOffice(ch)
     const bureau = autonomieOfficeLabel(office)
-    const decl = { executions: successes + failures, succes: successes, echecs: failures, livraisons: livs, xpAvant, xpApres: hr.xp, note }
+    const decl = { executions: successesExec + failures, succes: successesExec, echecs: failures, livraisons: livs, tachesCloses: closed.length, xpAvant, xpApres: hr.xp, note }
     villeRhMouvement(hr, { at: now, action: 'notation', note, xp: hr.xp, echecs: failures, succes: successes, livraisons: livs, par: 'libu_hr' })
     out.notes.push(await villeAutonomieLog(db, {
       cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'notation', bureau: office, action: 'noter',
       cible: ch.id, cible_label: ch.name || ch.id,
-      motif: `Note ${note == null ? '—' : note + ' %'} · ${successes} succès, ${failures} échec(s), ${livs} livraison(s) · +${xpGain} XP (${xpAvant} → ${hr.xp})`,
+      motif: `Note ${note == null ? '—' : note + ' %'} · ${successes} succès, ${failures} échec(s), ${livs} livraison(s)${closed.length ? `, ${closed.length} tâche(s) close(s)` : ''} · +${xpGain} XP (${xpAvant} → ${hr.xp})`,
       declencheur: decl, ref_tache: null,
       avant: { note: noteAvant, xp: xpAvant, evaluations: evalAvant },
       apres: { note, xp: hr.xp, evaluations: hr.evaluations },
@@ -851,6 +972,8 @@ async function villeAutonomieVue(db) {
     besoins.sourcesNonIntegrees = orch.besoins.sourcesNonIntegrees ?? 0
     besoins.zonesSansMesure = orch.besoins.zonesSansMesure ?? besoins.zonesEnAttente
   }
+  const compteurs = await villeAutonomieCompteurs(db)
+  const boucleArret = await villeAutonomieGetEtat(db, 'boucle_arret', null)
   const counts = {
     decisions: Number((await autonomieFirst(db, 'SELECT COUNT(*) n FROM ville_autonomie_decisions'))?.n || 0),
     cycles: Number((await autonomieFirst(db, 'SELECT COUNT(*) n FROM ville_autonomie_cycles'))?.n || 0),
@@ -864,6 +987,9 @@ async function villeAutonomieVue(db) {
     tachesAgentsActives: (orch?.tachesAgents || []).filter(t => t.actif).length,
     agentsActifs: orch?.equipe?.counts?.actifs ?? 0,
     compteursInternes: orch?.compteursInternes?.total ?? 0,
+    passesUtiles: compteurs.passesUtiles,
+    passesSansEffet: compteurs.passesSansEffet,
+    serieSansEffet: compteurs.serieSansEffet,
   }
   const boucle = await villeAutonomieBoucle(db, decisions).catch(() => ({ etapes: [] }))
   return {
@@ -876,6 +1002,12 @@ async function villeAutonomieVue(db) {
     livraisonsNeufs24h,
     compteursInternes: orch?.compteursInternes || { total: 0, recentes24h: 0, unites: [] },
     besoinsOrch: orch?.besoins || null,
-    etat: { derniereBoucle: await villeAutonomieGetEtat(db, 'derniere_boucle', null), escalade: await villeAutonomieGetEtat(db, 'escalade', null) },
+    etat: {
+      derniereBoucle: await villeAutonomieGetEtat(db, 'derniere_boucle', null),
+      escalade: await villeAutonomieGetEtat(db, 'escalade', null),
+      boucleArret: boucleArret || null,
+      compteursPasses: compteurs,
+      seuilSansEffet: await villeAutonomieSeuilSansEffet(db),
+    },
   }
 }
