@@ -160,7 +160,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       const garde = await villeEdictCycleGarde(db, env, plan.rows[0]?.it_regione || '18').catch(() => null)
       const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) : ${msg}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}`
       const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
-      await villeEdictCycleFeed(db, body + (rh.decisions?.length ? ` Décisions autonomes : ${rh.decisions.length}.` : ''), { cycle: true, autonome: true, nothing: true, source: plan.source, releve: plan.source.releve, garde, rh: { decisions: rh.decisions?.length || 0, promotions: rh.promotions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, sanctions: rh.sanctions || 0, creations: rh.creations?.length || 0 } })
+      const echanges = await villeAgentEchangesCycle(db, env, { cycleId: autoCycleId }).catch(() => ({ echanges: [] }))
+      await villeEdictCycleFeed(db, body + (rh.decisions?.length ? ` Décisions autonomes : ${rh.decisions.length}.` : '') + (echanges.echanges?.length ? ` Échanges entre agents : ${echanges.echanges.length}.` : ''), { cycle: true, autonome: true, nothing: true, source: plan.source, releve: plan.source.releve, garde, rh: { decisions: rh.decisions?.length || 0, promotions: rh.promotions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, sanctions: rh.sanctions || 0, creations: rh.creations?.length || 0 } })
       await syncWorkspaceState(db, { force: true }).catch(() => {})
       await villeHierarchyEnsure(db, { force: true }).catch(() => {})
       await villeAutonomieCycleEnd(db, autoCycleId, { tache: null, statut: 'termine', resume: msg, donnees: { nothing: true, reprise: { relances: reprise.relances.length, escalades: reprise.escalades.length }, rh: { notes: rh.notes || 0, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: rh.creations?.length || 0 } } })
@@ -411,7 +412,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const rhCount = rh.decisions?.length || 0
     const gardeRegion = next?.zone?.country === 'IT' && next?.zone?.region ? next.zone.region : (plan.rows[0]?.it_regione || '18')
     const garde = await villeEdictCycleGarde(db, env, gardeRegion).catch(() => null)
-    const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}${rhCount ? ` Décisions autonomes : ${rhCount}.` : ''}`
+    const echanges = await villeAgentEchangesCycle(db, env, { cycleId: autoCycleId }).catch(() => ({ echanges: [] }))
+    const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport}${garde ? ` Garde : ${garde.name} a relu ${garde.tool}.` : ''}${rhCount ? ` Décisions autonomes : ${rhCount}.` : ''}${echanges.echanges?.length ? ` Échanges entre agents : ${echanges.echanges.length}.` : ''}`
     const autonome = { decisions: rhCount, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: rh.creations?.length || 0, escalatees: reprise.escalades.length }
     await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.zone?.region || null, pays: next?.zone?.country || null, livraisons: livraisons.map(l => l.id), creation, garde, rh: autonome })
     await syncWorkspaceState(db, { force: true }).catch(() => {})

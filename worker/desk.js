@@ -92,7 +92,7 @@ async function desk(req,env,url){
  if(input?.action==='web'){
   if(!web)return error(503,'Navigateur non connecté')
   if(!canBrowse)return error(403,'Navigation non attribuée')
-  try{return staffJson(await web.act(i,input))}catch{return error(422,'Action indisponible ou navigation refusée')}
+  try{const frame=await web.act(i,input);await agentRecordNavigation(db,{agent:i,agentName:people[i]?.name,tache:current?.task||null,frame}).catch(()=>{});return staffJson(frame)}catch{return error(422,'Action indisponible ou navigation refusée')}
  }
  const body=typeof input?.text==='string'?input.text.trim():''
  if(!body||body.length>1500||!['note','ask','status'].includes(input.action))return error(400,'Message invalide')
@@ -148,6 +148,7 @@ async function desk(req,env,url){
     }else if(first.tool==='documents')result=await docs()
     else if(first.tool==='browser'){
      const frame=await web.act(i,{op:'open',url:first.url})
+     await agentRecordNavigation(db,{agent:i,agentName:people[i]?.name,tache:current?.task||null,frame}).catch(()=>{})
      result={url:frame.url,title:frame.title,excerpt:frame.excerpt}
     }else{
      const m=modules.find(m=>m.id===first.tool)

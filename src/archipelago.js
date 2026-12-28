@@ -6,6 +6,7 @@ import {openFiche,openProduction,productionSummaryHtml,liveDeliveryButton} from 
 import {openOrganisation,hierarchieSummaryHtml} from './organisation.js'
 import {refreshAutonomie,autonomieSummaryHtml,officeAutonomieHtml} from './autonomie.js'
 import {refreshDroits,piecesSummaryHtml,officeDroitsHtml} from './pieces.js'
+import {openAgentComputer} from './computer.js'
 import {DASH,dash,numDash,countDash,valueDash,clockDash,deliveryView,officeAgentView,zoneName,hierarchyState} from './atelier-model.js'
 import {openEcran,refreshEcran,drawEcranPanel} from './ecran.js'
 const $=id=>document.getElementById(id),C=document.querySelector('canvas'),rand=i=>Math.abs(Math.sin(i*736.11+2)*15467)%1
@@ -209,7 +210,7 @@ const floors={
 // ── Bureaux visitables : données réelles de l'organisation et de la production ──
 const OFFICE_BUILDINGS=new Set(['Centre Data','Mairie','Informatique','Siège ATLAS','StarNet','Bureau de quartier'])
 let org=null,villePeople=[]
-let officeState={building:'',loading:false,error:'',at:0,bureaux:[],agents:[],deliveries:[]}
+let officeState={building:'',loading:false,error:'',at:0,bureaux:[],agents:[],deliveries:[],exchanges:[]}
 const officeStatusLabels={ready:'disponible',working:'en cours',done:'a livré',blocked:'bloqué'}
 function officesForBuilding(name){
  const list=Array.isArray(org?.bureaux)?org.bureaux:[]
@@ -260,7 +261,7 @@ async function refreshOffice(force=false){
  const name=building
  if(!OFFICE_BUILDINGS.has(name))return
  if(!force&&((officeState.building===name&&Date.now()-officeState.at<6000)||officeState.loading))return
- if(officeState.building!==name)officeState={building:name,loading:true,error:'',at:0,bureaux:[],agents:[],deliveries:[]}
+ if(officeState.building!==name)officeState={building:name,loading:true,error:'',at:0,bureaux:[],agents:[],deliveries:[],exchanges:[]}
  else officeState.loading=true
  try{
   const [p,people]=await Promise.all([
@@ -271,11 +272,15 @@ async function refreshOffice(force=false){
   if(people?.personnages)villePeople=people.personnages
   if(building!==name)return
   const bureaux=officesForBuilding(name)
-  const details=await Promise.all(bureaux.map(b=>fetch('/api/ville/edict/production?kind=bureau&id='+encodeURIComponent(b.id),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)))
+  const [details,exchanges]=await Promise.all([
+   Promise.all(bureaux.map(b=>fetch('/api/ville/edict/production?kind=bureau&id='+encodeURIComponent(b.id),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null))),
+   fetch('/api/ville/agent/exchanges?bureau='+encodeURIComponent(bureaux.map(b=>b.id).join(','))+'&limit=20',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)
+  ])
   if(building!==name)return
   officeState.bureaux=bureaux
   officeState.agents=buildOfficeAgents(bureaux)
   officeState.deliveries=details.flatMap(d=>d?.deliveries||[])
+  officeState.exchanges=exchanges?.echanges||[]
   officeState.error=p?'':(productionDown()?'Production indisponible':'Lecture de la production…')
   officeState.at=Date.now()
  }catch(e){officeState.error=String(e?.message||e)}
@@ -298,6 +303,8 @@ scene.add(airScreen)
 function paintAirScreen(){drawEcranPanel(airCanvas.getContext('2d'),airCanvas.width,airCanvas.height);airTexture.needsUpdate=true;stamp=''}
 paintAirScreen()
 window.addEventListener('ecran-updated',paintAirScreen)
+const roomLabels=new T.Group()
+scene.add(roomLabels)
 function membersAt(j){
  const s=feed.staff,live=s?.live?.expires>Date.now()?s.live.agents:[]
  return (s?.agents||[]).filter(a=>seats[j].includes(a.i)||(a.i>=27&&a.i%6===j))
@@ -305,33 +312,57 @@ function membersAt(j){
   .sort((a,b)=>Number(a.state==='idle')-Number(b.state==='idle')||(b.last||0)-(a.last||0))
 }
 function addMonitor(x,z,a){
- if(!a)return
  const c=document.createElement('canvas')
- c.width=512;c.height=256
+ c.width=512;c.height=320
  const ctx=c.getContext('2d')
- ctx.fillStyle='#061720';ctx.fillRect(0,0,512,256)
- const call=a.calls?.at(-1)
- const lines=[a.name+'  /  '+(officeStatusLabels[a.status]||a.state||DASH),a.action||call?.tool||a.task||a.office||DASH,a.zone?('→ '+a.zone):(a.note||DASH),a.detail||call?.output||a.proof||DASH]
- for(const [n,line] of lines.entries()){
-  ctx.font=n?'24px monospace':'bold 32px system-ui'
-  ctx.fillStyle=n===0?'#74f5ce':n===3?'#ffd995':'#ecfaff'
-  ctx.fillText(String(line||DASH).slice(0,35),16,48+n*55,480)
+ ctx.fillStyle=a?'#06202b':'#0b1a22';ctx.fillRect(0,0,512,320)
+ if(a){
+  const call=a.calls?.at(-1)
+  const lines=[
+   [a.name+' · '+(officeStatusLabels[a.status]||a.state||DASH),'bold 34px system-ui','#74f5ce'],
+   [a.role||a.bureauLabel||DASH,'22px system-ui','#ffd995'],
+   [a.taskId?'Tâche '+a.task:(a.action||call?.tool||DASH),'24px monospace','#ecfaff'],
+   [a.zone?'→ '+a.zone:(a.detail||DASH),'22px system-ui','#bfe6f0'],
+   [(a.deliveriesText!=null&&a.deliveriesText!==DASH?a.deliveriesText+' livr. · ':'')+(a.atText||DASH),'20px monospace','#9dc3c3'],
+  ]
+  for(const [n,[line,font,color]] of lines.entries()){
+   ctx.font=font;ctx.fillStyle=color;ctx.fillText(String(line||DASH).slice(0,44),16,46+n*58,480)
+  }
+  ctx.fillStyle='#74f5ce';ctx.fillRect(16,310,480,4)
+ }else{
+  ctx.font='bold 30px system-ui';ctx.fillStyle='#6f8fa0';ctx.fillText('Poste libre',16,64,480)
+  ctx.font='21px system-ui';ctx.fillStyle='#547383';ctx.fillText('Aucun agent affecté à ce poste',16,108,480)
  }
  const map=new T.CanvasTexture(c)
- const mesh=new T.Mesh(new T.PlaneGeometry(.76,.39),new T.MeshBasicMaterial({map}))
- mesh.position.set(x,1.17,z-.108);mesh.userData.agentId=a.id||null;mesh.userData.agent=a.i??null;screens.add(mesh)
+ const mesh=new T.Mesh(new T.PlaneGeometry(.84,.44),new T.MeshBasicMaterial({map}))
+ mesh.position.set(x,1.2,z-.108);mesh.userData.agentId=a?.id||null;mesh.userData.agent=a?.i??null;mesh.userData.monitor=true;screens.add(mesh)
+}
+function addRoomLabel(x,z,title,sub,hue){
+ const c=document.createElement('canvas');c.width=512;c.height=176
+ const ctx=c.getContext('2d')
+ ctx.fillStyle='#0a1f2d';ctx.fillRect(0,0,512,176)
+ ctx.fillStyle='#'+hue.toString(16).padStart(6,'0');ctx.fillRect(0,0,14,176)
+ ctx.font='bold 54px system-ui';ctx.fillStyle='#eafaf7';ctx.fillText(String(title||DASH).slice(0,20),30,74,466)
+ ctx.font='26px system-ui';ctx.fillStyle='#ffd995';ctx.fillText(String(sub||DASH).slice(0,40),30,128,466)
+ const mesh=new T.Mesh(new T.PlaneGeometry(2.9,.72),new T.MeshBasicMaterial({map:new T.CanvasTexture(c)}))
+ mesh.position.set(x,1.95,z-1.83);roomLabels.add(mesh)
 }
 function interior(){
- const ink=0x203a50,oak=0xd5ad7b
- lot=-1;box(13,-.38,13,12.5,.34,8.2,ink)
+ const ink=0x2b4a5e,oak=0xd9b486,wall=0x34566b,sideWall=0x6f8f9d
+ lot=-1;box(13,-.38,13,12.5,.34,8.2,0x1e3a4d)
  for(let j=0;j<6;j++){
  lot=1000+j
  const x=9+4*(j%3),z=11+4*(j>=3),hue=colors[j]
- const roomAgents=OFFICE_BUILDINGS.has(building)?monitorAgentsForRoom(building,floors[building][j]):[]
- box(x,-.04,z,3.98,.08,3.98,room===j?0xd3eadf:0xb1c3cc)
- box(x,.04,z-1.91,4,1.48,.12,ink)
- box(x-1.94,.04,z,.1,.8,3.9,0x617a86)
+ const roomName=floors[building][j]
+ const roomAgents=OFFICE_BUILDINGS.has(building)?monitorAgentsForRoom(building,roomName):[]
+ const roomBureaux=OFFICE_BUILDINGS.has(building)?officesForBuilding(building).filter(b=>b.room===roomName):[]
+ const roomDeliveries=roomBureaux.reduce((n,b)=>n+(officeState.building===building?(officeState.deliveries||[]):[]).filter(d=>d.bureau?.id===b.id).length,0)
+ const sub=OFFICE_BUILDINGS.has(building)?`${roomAgents.length} agent(s) · ${roomDeliveries} livraison(s)`:`${building} · poste ${j+1}`
+ box(x,-.04,z,3.98,.08,3.98,room===j?0xe4f3ec:0xa9c2cc)
+ box(x,.04,z-1.91,4,1.48,.12,wall)
+ box(x-1.94,.04,z,.1,.8,3.9,sideWall)
  box(x,1.52,z-1.91,4,.07,.14,hue,glow)
+ addRoomLabel(x,z,roomName,sub,hue)
  if(building!=='Habitation'){box(x,.48,z-1.82,2.58,.87,.04,0x0a2232)
  if(building==='Centre Data'){
  const series=feed.staff?.agents?[feed.staff.agents.filter(a=>a.state==="ok"&&[[4,17,19,23],[0,1,15,24],[2,3,5,8,16,18],[7,12,20],[13,14,21,22,26],[6,9,10,11,25]][j].includes(a.i)).length]:(feed.history?.length?feed.history:feed.release?[feed.release]:[]).slice(-6).map(p=>{
@@ -376,50 +407,70 @@ function interior(){
  let X=x+side*.76
  for(let e of [-.53,.53])box(X+e,.06,z,.07,.64,.65,ink)
  box(X,.7,z,1.46,.09,.82,oak)
- box(X,.79,z-.16,.08,.23,.1,ink);box(X,.93,z-.18,.84,.48,.07,ink)
- box(X,.98,z-.13,.75,.39,.02,0x244759)
+ box(X,.79,z-.16,.08,.23,.1,ink); box(X,.93,z-.18,.84,.48,.07,ink)
  if(OFFICE_BUILDINGS.has(building))addMonitor(X,z,roomAgents[side<0?0:1])
- else for(let r=0;r<4;r++)box(X-.09,1+r*.085,z-.11,.25+.28*rand(j+r),.025,.02,hue,glow)
+ else{box(X,.98,z-.13,.75,.39,.02,0x244759);for(let r=0;r<4;r++)box(X-.09,1+r*.085,z-.11,.25+.28*rand(j+r),.025,.02,hue,glow)}
  box(X,.79,z+.19,.55,.025,.18,ink)
  box(X,.05,z+.8,.1,.4,.1,ink);box(X,.45,z+.8,.54,.12,.52,ink)
  box(X,.51,z+1.02,.55,.48,.09,ink)
- if(side===-1){
- add(round,X,.53,z+.68,.43,.56,.39,hue)
- add(ball,X,1.07,z+.64,.43,.48,.44,[0xb57653,0xffce94,0xd8946e][j%3])
- add(ball,X,1.31,z+.69,.48,.31,.48,0x3a2c31)
- for(let d of [-1,1])box(X+d*.23,.8,z+.49,.115,.14,.46,hue)}
  }
  add(round,x+1.52,.04,z-1.23,.41,.39,.41,0xe5dec7)
  add(ball,x+1.52,.42,z-1.23,.68,.89,.68,0x418962)
- if(j===room){
-  box(x,.055,z+1.85,3.89,.045,.09,hue,glow)
-  // Les agents réellement présents dans la pièce travaillent à leur poste.
-  for(const [idx,a] of roomAgents.slice(0,2).entries()){
-   const X=x+(idx?.76:-.76),col=[0xf15842,0x16758c,0xffbd44,0x7745aa,0x2f976b,0xff737f][(a.id||idx).length%6]
-   add(round,X,.08,z+.55,.25,.46,.22,col)
-   add(ball,X,.59,z+.55,.27,.28,.27,[0xecaa72,0x955638,0xffc69b][(a.id||'').length%3])
-   add(round,X,.84,z+.55,.16,.05,.16,0x3a2c31)
-  }
+ if(j===room)box(x,.055,z+1.85,3.89,.045,.09,hue,glow)
+ // Les agents réellement présents dans chaque pièce travaillent à leur poste, visibles depuis tout le bâtiment.
+ for(const [idx,a] of roomAgents.slice(0,4).entries()){
+  const side=idx%2?1:-1,row=Math.floor(idx/2)
+  const X=x+side*.76,Z=z+.55+row*.32
+  const col=[0xf15842,0x16758c,0xffbd44,0x7745aa,0x2f976b,0xff737f][String(a.id||idx).length%6]
+  add(round,X,.08,Z,.25,.46,.22,col)
+  add(ball,X,.59,Z,.27,.28,.27,[0xecaa72,0x955638,0xffc69b][String(a.id||'').length%3])
+  add(round,X,.84,Z,.16,.05,.16,0x3a2c31)
  }
  }
 }
-function enter(name,j){
+function interiorHash(name,j){return '#interieur/'+encodeURIComponent(name)+'/'+j}
+function parseInteriorHash(h){
+ const m=/^#interieur\/([^/]+)\/(\d+)$/.exec(h||location.hash)
+ if(!m)return null
+ let name;try{name=decodeURIComponent(m[1])}catch{return null}
+ const j=+m[2]
+ if(!floors[name]||!(j>=0&&j<floors[name].length))return null
+ return {name,j}
+}
+function enter(name,j,opts={}){
  if(!floors[name])return
- if(j==null||!Number.isInteger(j)){
+ const push=opts.push!==false
+ if(j==null||!Number.isInteger(j)||j<0||j>=floors[name].length){
   if(name==='Bureau de quartier')j=0
   else{const b=officesForBuilding(name)[0],k=b?floors[name].indexOf(b.room):-1;j=k>=0?k:0}
  }
- if(!building){previous=[angle,pitch,radius,target.clone(),night];night=false}
- building=name;room=j;document.body.classList.add('inside');$('note').replaceChildren()
+ if(!building)previous=[angle,pitch,radius,target.clone(),night]
+ night=false;building=name;room=j;document.body.classList.add('inside');$('note').replaceChildren()
  angle=.23;pitch=.75;radius=innerWidth<650?10:13;target.set(innerWidth<650?9+4*(j%3):13,.32,innerWidth<650?11+4*(j>=3)+.6:14)
  stamp='';panel()
+ if(push&&location.hash!==interiorHash(name,j))history.pushState({interior:name,room:j},'',interiorHash(name,j))
  if(OFFICE_BUILDINGS.has(name))refreshOffice(true)
+}
+function leaveInternal(){
+ if(!building)return
+ if(location.hash.startsWith('#interieur/'))history.replaceState(null,'',location.pathname+location.search)
+ building=''
+ if(previous)[angle,pitch,radius,target,night]=previous
+ else{angle=.74;pitch=.61;radius=16;target.set(13,1,13);night=false}
+ document.body.classList.remove('inside');stamp='';renderHud()
 }
 function leave(){
  if(!building)return
- if(location.hash==='#italie'||location.hash==='#production')history.replaceState(null,'',location.pathname)
- building='';[angle,pitch,radius,target,night]=previous;document.body.classList.remove('inside');stamp='';renderHud()
+ if(history.state?.interior){history.back();return}
+ leaveInternal()
 }
+function syncFromLocation(){
+ const t=parseInteriorHash(location.hash)
+ if(t){if(t.name!==building||t.j!==room)enter(t.name,t.j,{push:false});return}
+ if(location.hash==='#italie'){enter('Centre Data',null,{push:false});return}
+ if(building)leaveInternal()
+}
+addEventListener('popstate',syncFromLocation)
 function officeHierarchyHtml(bureaux){
  const h=getProduction()?.hierarchie
  if(!h)return ''
@@ -441,7 +492,7 @@ function officePanelHtml(name){
  const agentHtml=agents.map(a=>{
   const ri=floors[name].indexOf(a.room)
   return `<article class="officeAgent${a.room===label?' here':''}">
-   <button type="button" class="officeAgentMain" data-fiche="agent:${esc(a.id)}">
+   <button type="button" class="officeAgentMain" data-computer="${esc(a.id)}" aria-label="Ouvrir l’ordinateur de ${esc(a.name)}">
     <span class="glyph">${esc(a.glyph)}</span>
     <span class="who"><b>${esc(a.name)}</b><small>${esc(a.role)} · ${esc(a.bureauLabel)}</small></span>
     <span class="st ${esc(a.status)}">${esc(officeStatusLabels[a.status]||dash(a.status))}</span>
@@ -454,13 +505,21 @@ function officePanelHtml(name){
     <div><dt>Zone</dt><dd>${a.zoneKey?`<button type="button" class="inlineLink" data-fiche="zone:${esc(a.zoneKey)}">${esc(a.zone)}</button>`:esc(a.zone)}</dd></div>
     <div><dt>Dernière action</dt><dd>${esc(a.atText)}</dd></div>
    </dl>
-   ${ri>=0&&a.room!==label?`<button type="button" class="mini" data-room="${ri}">Voir le poste · ${esc(a.room)}</button>`:''}
+   <div class="officeAgentActions"><button type="button" class="mini" data-fiche="agent:${esc(a.id)}">Fiche complète</button>${ri>=0&&a.room!==label?`<button type="button" class="mini" data-room="${ri}">Voir le poste · ${esc(a.room)}</button>`:''}</div>
   </article>`
  }).join('')
+ const exchangeHtml=(officeState.building===name?officeState.exchanges:[]).map(x=>`<article class="officeExchange">
+   <div class="exchangeTop"><button type="button" class="inlineLink" data-computer="${esc(x.de)}">${esc(x.deNom||x.de)}</button><span>→</span><button type="button" class="inlineLink" data-computer="${esc(x.vers)}">${esc(x.versNom||x.vers)}</button><time>${esc(whenDash(x.at))}</time></div>
+   <b>${esc(dash(x.sujet))}</b>
+   <p>${esc(dash(x.contenu))}</p>
+   <div class="officeExchangeLinks">${x.tache?`<span>Tâche · ${esc(x.tache)}</span>`:''}${x.zone?`<span>Zone · ${esc(x.zone)}</span>`:''}${x.mesure?`<span>Mesure · ${esc(x.mesure)}</span>`:''}</div>
+  </article>`).join('')
  const delHtml=deliveries.map(liveDeliveryButton).join('')||'<p class="muted">Aucune livraison récente pour ce bureau.</p>'
  const state=officeState.building===name?officeState:null
  const note=state?.loading?'Actualisation en cours…':state?.error?esc(state.error):state?.at?'Dernière lecture '+esc(clockDash(state.at)):'Lecture des données réelles…'
- return `<div class="roomHead"><div><small>${esc(name)} / ${esc(label)}</small><b>${esc(bureaux.map(b=>b.label).join(' · ')||name)}</b></div><button id="out">Ville ↗</button></div>
+ const roomsHtml=`<div class="roomGrid roomTabs">${floors[name].map((n,j)=>`<button type="button" data-room="${j}" class="${j===room?'active':''}" aria-pressed="${j===room}"><small>Pièce ${j+1}</small><b>${esc(n)}</b></button>`).join('')}</div>`
+ return `<div class="roomHead"><div><small>${esc(name)} / ${esc(label)}</small><b>${esc(bureaux.map(b=>b.label).join(' · ')||name)}</b></div><button id="out" aria-label="Retour à la ville">← Ville</button></div>
+  ${roomsHtml}
   <div class="officeActions">${bureauBtns}<button type="button" class="officeChip" data-open-production><small>Jeu</small><b>Atelier de production</b></button><button type="button" class="officeChip" data-open-organisation="goal:atlas-sources"><small>STARNET</small><b>Organisation</b></button><button type="button" class="officeChip" data-open-autonomie="toutes"><small>Autonomie</small><b>Décisions autonomes</b></button><button type="button" class="officeChip" data-open-pieces=""><small>Droits</small><b>Pièces, postes et OUTBOX</b></button></div>
   <p class="muted">${note}</p>
   <p class="muted">${esc(bureaux.map(b=>b.mission).filter(Boolean).join(' · ')||'—')}</p>
@@ -469,6 +528,8 @@ function officePanelHtml(name){
   ${officeDroitsHtml(bureaux)}
   <h3>Agents présents · ${esc(numDash(agents.length))}</h3>
   <div class="officeAgents">${agentHtml||'<p class="muted">Aucun agent enregistré dans ce bureau.</p>'}</div>
+  <h3>Échanges entre agents du bureau</h3>
+  <div class="officeExchanges">${exchangeHtml||'<p class="muted">Aucun échange récent entre agents de ce bureau.</p>'}</div>
   <h3>Livraisons récentes · destination et heure</h3>
   <div class="officeDeliveries">${delHtml}</div>`
 }
@@ -477,14 +538,14 @@ function panel(){
  if(!building||!floors[building])return
  const label=floors[building][room]
  const office=OFFICE_BUILDINGS.has(building)
- let html=`<div class="roomHead"><div><small>${esc(building)} / ${esc(label)}</small><b>${esc(building)}</b></div><button id="out">Ville ↗</button></div>`
+ let html=`<div class="roomHead"><div><small>${esc(building)} / ${esc(label)}</small><b>${esc(building)}</b></div><button id="out" aria-label="Retour à la ville">← Ville</button></div>`
  if(office)html=officePanelHtml(building)
  else{
   const people=(org?.personnages||[]).filter(p=>p.building===building)
   const legacy=(feed.personnages||[]).filter(p=>p.building===building)
   html+=`<p>Jour ${s.day} · ${citizens.length} habitants · ${Math.round(s.cash).toLocaleString('fr-FR')} ₳ · Réseaux ${Math.round(Life.services(s,citizens).supply*100)} %</p>
    <h3>Pièces · ${floors[building].length}</h3>
-   <div class="roomGrid">${floors[building].map((n,j)=>`<button type="button" data-room="${j}" class="${j===room?'active':''}"><small>Pièce ${j+1}</small><b>${esc(n)}</b></button>`).join('')}</div>`
+   <div class="roomGrid">${floors[building].map((n,j)=>`<button type="button" data-room="${j}" class="${j===room?'active':''}" aria-pressed="${j===room}"><small>Pièce ${j+1}</small><b>${esc(n)}</b></button>`).join('')}</div>`
   const list=people.length?people.map(p=>`<p class="muted"><button type="button" data-fiche="agent:${esc(p.id)}">${esc(p.glyph||'●')} ${esc(p.name)} · fiche</button> <small>${esc(dash(p.role))} · ${esc(dash(p.room))}</small></p>`).join(''):legacy.map(p=>`<p class="muted"><button type="button" data-parler="${esc(p.characterId)}">${esc(p.glyph||'●')} ${esc(p.name)} · Parler</button> <small>${esc(dash(p.role))}</small></p>`).join('')
   html+=list||'<p class="muted">Aucun personnage rattaché à ce bâtiment dans l’organisation.</p>'
  }
@@ -505,8 +566,8 @@ window.addEventListener('italia',()=>{if(building==='Centre Data'){stamp='';pane
 $('italy').onclick=()=>enter('Centre Data')
 
 function rebuild(){
- for(const m of [...screens.children]){
-  screens.remove(m);m.geometry.dispose();m.material.map.dispose();m.material.dispose()
+ for(const group of [screens,roomLabels])for(const m of [...group.children]){
+  group.remove(m);m.geometry.dispose();m.material.map.dispose();m.material.dispose()
  }
  for(const child of [...city.children]){city.remove(child);child.dispose()}
  groups={};lot=-1;sea.visible=!building;traffic.visible=!building;peopleMesh.visible=!building;peopleMesh.count=0;traffic.count=0; if(building)interior();
@@ -729,7 +790,8 @@ function residentSheet(a,c){
  <p><b>Envie :</b> ${esc(w.label)}${w.hint?' · '+esc(w.hint):''}</p>
  <div class="row wide">
   <button data-act="follow" class="${on?'primary':''}">${on?'Détacher la caméra':'Suivre'}</button>
-  ${a.charId?`<button data-act="talk" class="primary">Parler</button>`:''}
+  ${a.charId?`<button data-act="computer" class="primary">Ouvrir son ordinateur</button>`:''}
+  ${a.charId?`<button data-act="talk">Parler</button>`:''}
   ${Number.isInteger(a.i)&&!a.robot&&a.charId?`<button data-act="post">Poste et journal</button>`:''}
  </div>
  <div class="row wide"><button data-act="gift" ${s.cash<Life.GIFT_COST?'disabled':''}>Offrir une pause · ${Life.GIFT_COST} ₳</button></div>
@@ -933,6 +995,7 @@ $('hud').addEventListener('click',e=>{
   if(following){radius=5;pitch=.5}
   stamp='';renderHud()
  }
+ else if(act==='computer'){if(a?.charId)openAgentComputer(String(a.charId))}
  else if(act==='talk'){if(a?.charId)window.dispatchEvent(new CustomEvent('open-ville',{detail:{personnage:a.charId}}))}
  else if(act==='post'){if(a&&Number.isInteger(a.i))window.dispatchEvent(new CustomEvent('open-desk',{detail:a.i}))}
  else if(act==='gift'){
@@ -1075,7 +1138,7 @@ function draw(now){
 
  let version=building?building+room:[district,s.day,Math.round(s.cash),night,citizens.length,s.life?.land,s.life?.growth?.buildings,s.life?.growth?.floors,s.life?.growth?.themes?.length].join('|')
  if(version!==stamp){
- stamp=version;scene.background.set(building?0x152130:night?0x11203e:0xbce4f7);scene.fog.color.copy(scene.background)
+ stamp=version;scene.background.set(building?0x1d3244:night?0x11203e:0xbce4f7);scene.fog.color.copy(scene.background)
  light.target.position.set(!building?target.x:14,0,!building?target.z:14)
  light.position.copy(light.target.position).add(new V(-21,29,10))
  light.intensity=night?.35:2.3;sky.intensity=night?.48:1.8;sea.material.color.set(night?0x123359:0x2a9fb4)
@@ -1087,6 +1150,9 @@ function draw(now){
   scene.background.set(0x11203e).lerp(new T.Color(0xbce4f7),sun)
   scene.fog.color.copy(scene.background)
   sea.material.color.set(0x123359).lerp(new T.Color(0x2a9fb4),sun)
+ }else{
+  light.intensity=2.8;sky.intensity=2.2
+  light.position.set(-4,19,27);light.target.position.set(13,0,13)
  }
  if(!building&&innerWidth<700)cam.setViewOffset(innerWidth,innerHeight,0,Math.floor(innerHeight*(document.body.classList.contains('collapsed')?.085:.15)),innerWidth,innerHeight)
  else if(cam.view?.enabled)cam.clearViewOffset()
@@ -1125,12 +1191,15 @@ C.onpointerup=e=>{
  const person=!building&&ray.intersectObject(peopleMesh,false)[0]
  if(person&&(!hit||person.distance<hit.distance)){
   const a=peopleMesh.userData.people[person.instanceId]
-  selected=a.key;district=a.zone;residentOpen=true;tab='people';following=true;radius=5;pitch=.51;stamp='';renderHud(0);return
+  selected=a.key;district=a.zone;residentOpen=true;tab='people';following=true;radius=5;pitch=.51;stamp='';renderHud(0)
+  if(a.charId&&!a.robot&&!a.simulated)return openAgentComputer(String(a.charId))
+  return
  }
    const screen=ray.intersectObjects(screens.children,false)[0]
  if(screen&&(!hit||screen.distance<=hit.distance+.03)){
-  if(screen.object.userData.agentId)return openFiche('agent',screen.object.userData.agentId)
-  return window.dispatchEvent(new CustomEvent('open-desk',{detail:screen.object.userData.agent}))
+  const user=screen.object.userData
+  if(user.agentId)return openAgentComputer(String(user.agentId))
+  if(user.agent!=null)return window.dispatchEvent(new CustomEvent('open-desk',{detail:user.agent}))
  }
  if(hit){let idx=hit.object.userData.lots[hit.instanceId];if(!building&&idx<=-2){
   const zone=-idx-2,[x,z]=Life.origin(zone),dx=hit.point.x-x,dz=hit.point.z-z
@@ -1203,8 +1272,9 @@ async function start(){
  refreshEcran()
  window.addEventListener('autonomie-updated',()=>{if(ready&&tab==='city')renderHud()})
  window.addEventListener('droits-updated',()=>{if(ready&&tab==='city')renderHud()})
- if(location.hash==='#italie')enter('Centre Data')
- if(location.hash==='#production')openProduction()
+ if(location.hash==='#production'){history.replaceState(null,'',location.pathname+location.search);openProduction()}
+ else if(location.hash==='#italie'){history.replaceState(null,'',location.pathname+location.search);enter('Centre Data')}
+ else if(parseInteriorHash(location.hash))syncFromLocation()
  setInterval(tick,1000)
  setInterval(()=>{refreshFacts()},15000)
  setInterval(()=>{refreshAutonomie()},15000)

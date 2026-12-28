@@ -39,6 +39,7 @@ export default {workTick,atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(.
  await ensureSchema(env.DB)
  if(p==='/api/ville/city'&&req.method==='GET')return Response.json(await villeCityFacts(env.DB),{headers:{'cache-control':'no-store'}})
  if(p==='/api/ville/edict'||p.startsWith('/api/ville/edict/'))return edictApi(req,env,url)
+ if(p==='/api/ville/agent'||p.startsWith('/api/ville/agent/'))return agentApi(req,env,url)
  if(p==='/api/ville'||p.startsWith('/api/ville/'))return villeApi(req,env,url)
  if(p==='/api/starnet'||p.startsWith('/api/starnet/'))return starnetApi(req,env,url)
  if(p==='/travaux')return new Response('<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Analyses · Idle City</title><link rel=stylesheet href=/src/work.css><body><main></main><script type=module src=/src/work.js></script>',{headers:{'content-type':'text/html; charset=utf-8'}})
