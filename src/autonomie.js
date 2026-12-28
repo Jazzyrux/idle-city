@@ -6,6 +6,21 @@ const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;'
 const fin = v => typeof v === 'number' && Number.isFinite(v)
 const autoState = { dlg: null, body: null, data: null, loading: false, error: '', seq: 0, timer: null, filtre: 'toutes' }
 
+// Horodatage lisible : heure locale + date ISO serveur en attribut (title + datetime).
+function timeTag(at, iso = null, label = '') {
+  if (!fin(at) || at <= 0) return `<time>${esc(DASH)}</time>`
+  let isoValue = iso
+  if (!isoValue) { try { isoValue = new Date(at).toISOString() } catch { isoValue = null } }
+  const txt = whenDash(at)
+  const title = label || isoValue || txt
+  return `<time datetime="${esc(isoValue || '')}" title="${esc(title)}">${esc(txt)}</time>`
+}
+const AUTO_BOUCLE = [
+  ['mesure', 'Mesure'], ['besoin', 'Besoin'], ['decision', 'Décision'],
+  ['recrutement', 'Recrutement ou commande'], ['execution', 'Exécution'], ['livraison', 'Livraison'],
+  ['notation', 'Notation'], ['progression', 'Progression'],
+]
+
 const AUTO_FILTRES = [
   ['toutes', 'Toutes'], ['rh', 'RH'], ['delegation', 'Délégation'], ['evolution', 'Évolution'], ['mesure', 'Mesures'], ['notation', 'Notation'], ['escalade', 'Escalades'],
 ]
@@ -25,15 +40,31 @@ const PROOF_LABELS = {
   cree: 'Créée', roleEchoue: 'Rôle en échec', roleRedistribue: 'Rôle redistribué', derniersResultats: 'Derniers résultats',
   rapport: 'Rapport', dernieres: 'Dernières exécutions', executePar: 'Exécuté par', cible: 'Cible', decision: 'Décision',
   zones: 'Zones', pays: 'Pays', mesures: 'Mesures', livrees: 'Livrées', restantes: 'Restantes',
+  effet: 'Effet', action: 'Action', cree: 'Créé', type: 'Type', cout: 'Coût', agent: 'Agent',
+  etatAvant: 'État avant', etat: 'État', clos_le: 'Clos le', motif: 'Motif', tentative: 'Tentative', bureauAvant: 'Bureau avant',
+  noteAvant: 'Note avant', xpGagne: 'XP gagnés', evaluations: 'Évaluations', sanctions: 'Sanctions',
+  grade: 'Grade', affectation: 'Affectation', plan: 'Plan', valeur: 'Valeur', unite: 'Unité',
+  zoneChoisie: 'Zone choisie', mesuresAttendues: 'Mesures attendues', zoneReprise: 'Zone reprise',
+  sourceSignalee: 'Source signalée', aIntegrer: 'À intégrer', revue: 'Revue', planValide: 'Plan valide',
+  audite: 'Audité', auditeLe: 'Audité le', signale: 'Signalé', notifie: 'Notifié', relance: 'Relance',
+  couverture: 'Couverture', pays: 'Pays', themes: 'Thèmes', taches: 'Tâches', reprise: 'Reprise',
+  nuit: 'Nuit', tache_agent: 'Tâche agent', source: 'Source', projet: 'Projet', mission: 'Mission',
+  statut: 'Statut', avant: 'Avant', apres: 'Après', par: 'Par',
 }
 const PROOF_INTERDITS = new Set(['ids'])
+const PROOF_VALUES = {
+  rejetee: 'rejetée', annulee: 'annulée', bloquee: 'bloquée', terminee: 'terminée', recue: 'reçue',
+  en_cours: 'en cours', planifiee: 'planifiée', distribuee: 'distribuée', attribuee: 'attribuée',
+  appliquee: 'appliquée', refusee: 'refusée', escaladee: 'escaladée', approuve: 'approuvé', rejete: 'rejeté',
+}
 
 function proofValue(v) {
   if (v == null || v === '') return DASH
   if (Array.isArray(v)) return v.length ? v.map(x => typeof x === 'object' ? proofValue(x) : String(x)).join(' · ') : DASH
   if (typeof v === 'object') return Object.entries(v).filter(([, x]) => x != null && x !== '').map(([k, x]) => `${PROOF_LABELS[k] || k} : ${proofValue(x)}`).join(' · ') || DASH
   if (typeof v === 'boolean') return v ? 'oui' : 'non'
-  return String(v)
+  const s = String(v)
+  return PROOF_VALUES[s] || s
 }
 function proofHtml(obj) {
   if (!obj || typeof obj !== 'object') return `<span class="muted">Donnée déclencheuse : ${DASH}</span>`
@@ -72,14 +103,20 @@ function targetHtml(d) {
   if (d.ref_tache != null) return `<button type="button" class="inlineLink" data-fiche="task:${esc(d.ref_tache)}">${label}</button>`
   return label
 }
+function effetHtml(d) {
+  const e = d.effet
+  if (!e || typeof e !== 'object' || !Object.keys(e).length) return `<div class="autoEffect"><b>Ce que ça a changé</b> ${esc(DASH)}</div>`
+  return `<div class="autoEffect"><b>Ce que ça a changé</b> ${esc(proofValue(e))}</div>`
+}
 function decisionRow(d, data) {
   const statut = d.statut && d.statut !== 'appliquee' ? `<span class="autoStatut ${esc(d.statut)}">${esc(d.statut === 'refusee' ? 'refusée' : d.statut === 'escaladee' ? 'escaladée' : d.statut)}</span>` : ''
   return `<article class="autoRow">
-    <div class="autoTop"><span class="autoAction cat-${esc(d.categorie || 'autre')}">${esc(actionLabel(d, data))}</span>${statut}<time>${esc(whenDash(d.at))}</time></div>
+    <div class="autoTop"><span class="autoAction cat-${esc(d.categorie || 'autre')}">${esc(actionLabel(d, data))}</span>${statut}${timeTag(d.at, d.at_iso)}</div>
     <div class="autoWho">${actorHtml(d)}</div>
     <div class="autoTarget">Cible : ${targetHtml(d)}</div>
     <p class="autoMotif">${esc(dash(d.motif))}</p>
     <div class="autoProof">${proofHtml(d.declencheur)}</div>
+    ${effetHtml(d)}
     <div class="ecranTags"><button type="button" class="ecranChip" data-open-autonomie="${esc(d.categorie || 'toutes')}">Filtrer : ${esc(dash(d.categorie_label || d.categorie || 'toutes'))}</button>${d.ref_mission ? `<button type="button" class="ecranChip" data-fiche="mission:${esc(d.ref_mission)}">Mission</button>` : ''}${d.ref_projet ? `<button type="button" class="ecranChip" data-fiche="project:${esc(d.ref_projet)}">Projet</button>` : ''}${d.ref_tache != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(d.ref_tache)}">Tâche n°${esc(d.ref_tache)}</button>` : ''}</div>
   </article>`
 }
@@ -106,9 +143,34 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
     <div class="card"><small>Promotions</small><b>${esc(countDash(c.promotions))}</b></div>
     <div class="card"><small>Sanctions</small><b>${esc(countDash(c.sanctions))}</b></div>
     <div class="card"><small>Affectations actives</small><b>${esc(countDash(c.affectationsActives))}</b></div>
+    <div class="card"><small>Blocages clos sans attente</small><b>${esc(countDash(c.clotures))}</b></div>
     <div class="card"><small>Escalades à Jules</small><b>${esc(countDash(c.escalades))}</b></div>
     <div class="card"><small>Dernière boucle</small><b>${esc(boucle?.at ? whenDash(boucle.at) : DASH)}</b></div>
   </section>`
+  // Boucle d'évolution réelle : 8 étapes, uniquement les traces écrites en base.
+  // Un chiffre ou une dernière trace absente s'affiche « — », jamais inventé.
+  const apiEtapes = Array.isArray(data.boucle?.etapes) ? data.boucle.etapes : []
+  const etapeParId = new Map(apiEtapes.map(e => [e?.id, e]))
+  const etapes = AUTO_BOUCLE.map(([id, label]) => {
+    const e = etapeParId.get(id) || {}
+    return { id, label: e.label || label, total: e.total ?? null, dernier: e.dernier || null }
+  })
+  const boucleHtml = `<section class="autoSection autoLoop"><h3>Boucle d’évolution réelle</h3>
+    <p class="muted">Mesure → besoin → décision → recrutement ou commande → exécution → livraison → notation → progression. Chaque étape n’affiche que ses traces réelles en base ; sans donnée : ${DASH}.</p>
+    <ol class="autoSteps">${etapes.map((s, i) => {
+      const d = s.dernier && typeof s.dernier === 'object' ? s.dernier : null
+      const trace = d
+        ? `${esc(dash(d.cible_label || d.cible))} · ${esc(dash(d.acteur_nom || d.acteur))} · ${timeTag(d.at, d.at_iso)}`
+        : `Dernière trace : ${DASH}`
+      return `<li class="autoStep" data-etape="${esc(s.id)}">
+        <span class="autoStepNum">${esc(String(i + 1).padStart(2, '0'))}</span>
+        <div class="autoStepBody">
+          <b>${esc(dash(s.label))} <em>${esc(countDash(s.total))}</em></b>
+          <small>${trace}</small>
+          ${d?.motif ? `<p class="autoStepMotif">${esc(d.motif)}</p>` : ''}
+        </div>
+      </li>`
+    }).join('')}</ol></section>`
   if (b.error) html += `<p class="errline">Besoins réels illisibles : ${esc(b.error)}</p>`
   else {
     html += `<section class="autoSection"><h3>Besoins réels constatés</h3><div class="autoNeedGrid">
@@ -124,13 +186,14 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
     </div><div class="autoList">${(b.bureaux || []).map(x => `<div class="autoBureauRow"><b>${esc(dash(x.label))}</b><small>${esc(numDash(x.budgetRestant))} ₳ restants · ${esc(countDash(x.agents))} agent(s) · ${esc(countDash(x.profilsInutilises))} profil(s) inutilisé(s) · ${esc(countDash(x.besoins?.missionsSansAgent))} mission(s) sans agent · ${esc(countDash(x.besoins?.tachesBloquees))} tâche(s) bloquée(s) · ${esc(countDash(x.besoins?.mesuresEnAttente))} mesure(s) en attente</small></div>`).join('') || `<p class="muted">Bureaux : ${DASH}</p>`}</div></section>`
   }
   if ((data.escalades || []).length) {
-    html += `<section class="autoSection"><h3>Vrais blocages remontés à Jules</h3><div class="autoList">${data.escalades.slice(0, 6).map(d => `<div class="autoEscalade"><b>${esc(dash(d.cible_label || d.cible))}</b><small>${esc(whenDash(d.at))} · ${esc(dash(d.motif))}</small></div>`).join('')}</div></section>`
+    html += `<section class="autoSection"><h3>Vrais blocages remontés à Jules</h3><div class="autoList">${data.escalades.slice(0, 6).map(d => `<div class="autoEscalade"><b>${esc(dash(d.cible_label || d.cible))}</b><small>${timeTag(d.at, d.at_iso)} · ${esc(dash(d.motif))}</small></div>`).join('')}</div></section>`
   }
   html += `<section class="autoSection"><h3>Décisions autonomes</h3><div class="autoFilters">${AUTO_FILTRES.map(([k, label]) => `<button type="button" class="ecranChip ${filtre === k ? 'actif' : ''}" data-auto-filter="${esc(k)}" data-open-autonomie="${esc(k)}" aria-pressed="${filtre === k}">${esc(label)}</button>`).join('')}</div>`
   const list = filteredDecisions(data, filtre)
   html += `<div class="autoList">${list.map(d => decisionRow(d, data)).join('') || '<p class="ecranEmpty">Aucune décision autonome enregistrée pour le moment.</p>'}</div></section>`
+  html += boucleHtml
   const affect = (data.affectations || []).slice(0, 12)
-  html += `<section class="autoSection"><h3>Affectations des profils</h3><div class="autoList">${affect.map(a => `<div class="autoBureauRow"><b>${esc(dash(a.agent_nom || a.agent))} → ${esc(dash(a.mission))}</b><small>${esc(dash(a.bureau_label || a.bureau))} · ${esc(a.statut === 'active' ? 'active' : dash(a.statut))} · ${esc(whenDash(a.at))}${a.motif ? ' · ' + esc(a.motif) : ''}</small></div>`).join('') || `<p class="muted">Aucune affectation enregistrée : ${DASH}</p>`}</div></section>`
+  html += `<section class="autoSection"><h3>Affectations des profils</h3><div class="autoList">${affect.map(a => `<div class="autoBureauRow"><b>${esc(dash(a.agent_nom || a.agent))} → ${esc(dash(a.mission))}</b><small>${esc(dash(a.bureau_label || a.bureau))} · ${esc(a.statut === 'active' ? 'active' : dash(a.statut))} · ${timeTag(a.at, a.at_iso)}${a.motif ? ' · ' + esc(a.motif) : ''}</small></div>`).join('') || `<p class="muted">Aucune affectation enregistrée : ${DASH}</p>`}</div></section>`
   const hr = (data.hr || []).filter(x => (x.xp || 0) > 0 || x.grade > 1 || x.sanctions > 0).slice(0, 12)
   if (hr.length) {
     html += `<section class="autoSection"><h3>Notation et progression des agents</h3><div class="autoList">${hr.map(x => `<div class="autoBureauRow"><b>${esc(dash(x.name))} · grade ${esc(numDash(x.grade))} · ${esc(numDash(x.xp))} XP</b><small>${esc(dash(x.bureau_label || x.office))} · note ${x.note == null ? DASH : esc(x.note + ' %')} · ${esc(numDash(x.evaluations))} évaluation(s) · ${esc(numDash(x.sanctions))} sanction(s)${x.derMouvement?.action ? ' · dernier : ' + esc(mouvementLabel(x.derMouvement.action, data)) : ''}</small></div>`).join('')}</div></section>`
@@ -139,7 +202,7 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
   if (cycles.length) {
     html += `<section class="autoSection"><h3>Boucles récentes</h3><div class="autoList">${cycles.map(x => `<div class="autoBureauRow"><b>Cycle n°${esc(x.id)} · ${esc(x.statut || DASH)}</b><small>${esc(clockDash(x.at))} · ${esc(x.duree_ms != null ? numDash(x.duree_ms) + ' ms' : DASH)} · ${esc(dash(x.resume).slice(0, 220))}</small></div>`).join('')}</div></section>`
   }
-  return html
+  return `<div id="autonomieBody">${html}</div>`
 }
 
 export function openAutonomie(target = 'toutes') {
