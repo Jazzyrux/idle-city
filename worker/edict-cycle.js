@@ -73,9 +73,11 @@ async function villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, now) {
     const dec = await villeAutonomieLog(db, {
       cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'relancer',
       cible: 'tache_agent:' + row.id, cible_label: row.titre, ref_tache: row.ordre ?? ordreId, ref_zone: villeOrchZoneDeTache(row).key,
-      motif: `Tâche agent n°${row.id} « ${row.titre} » restée ${row.etat} : reprise par le cycle autonome.`,
-      declencheur: { tache_agent: row.id, tache: row.ordre ?? null, agent: row.agent, etat: row.etat, zone: villeOrchZoneDeTache(row).key },
-    }).catch(() => null)
+              motif: `Tâche agent n°${row.id} « ${row.titre} » restée ${row.etat} : reprise par le cycle autonome.`,
+        declencheur: { tache_agent: row.id, tache: row.ordre ?? null, agent: row.agent, etat: row.etat, zone: villeOrchZoneDeTache(row).key },
+        avant: { etat: row.etat }, apres: { etat: 'reprise' },
+        effet: { tache_agent: row.id, etatAvant: row.etat, reprise: true },
+      }).catch(() => null)
     const res = await villeTacheAgentExecuter(db, env, row.id, { par: 'shangshu', now: Date.now() })
     if (res.ok) {
       for (const d of res.livraisons || []) {
@@ -87,6 +89,8 @@ async function villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, now) {
           cible: l.zone?.key || null, cible_label: l.zone?.label || row.titre, ref_tache: row.ordre ?? null, ref_zone: l.zone?.key || null, ref_livraison: l.id,
           motif: `${row.titre} : ${l.value} ${l.unit} pour ${l.zone?.label || l.zone?.key} · source ${l.source?.name || l.source?.file || '—'}.`,
           declencheur: { tache: row.ordre ?? null, tache_agent: row.id, role: row.agent, zone: l.zone?.key || null, unite: l.unit, valeur: l.value, source: l.source?.file || l.source?.name || null, ids: [l.id], reprise: true },
+          avant: { livraisons: 0 }, apres: { livraison: l.id, valeur: l.value ?? null, unite: l.unit || null },
+          effet: { livraison: l.id, valeur: l.value ?? null, unite: l.unit || null, zone: l.zone?.key || null, tache_agent: row.id, reprise: true },
         }).catch(() => {})
       }
       resultats.push({ role: row.agent, titre: row.titre, action: 'lecture', ok: true, texte: res.texte, livraisons: (res.livraisons || []).map(l => l.id), tacheId: row.id })
@@ -129,6 +133,24 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const eqRows = await villeEquipeRows(db)
     const eqMap = new Map(eqRows.map(r => [r.agent, r]))
     const org = villeOrg()
+    // Première étape de la boucle : le besoin est mesuré sur les données réelles
+    // (zones sans mesure, sources non intégrées, tâches ouvertes), puis écrit.
+    {
+      const zoneBesoin = plan.pending[0] || null
+      const premierSource = needs.sourcesNonIntegrees[0] || null
+      const mesuresAttendues = plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)
+      const besoinCible = zoneBesoin?.key || premierSource?.key || 'couverture'
+      const besoinLabel = zoneBesoin ? villeAtlasZoneTitle(zoneBesoin) : (premierSource?.dataset || premierSource?.key || 'Couverture complète des sources')
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'constater_besoin',
+        cible: besoinCible, cible_label: besoinLabel, ref_zone: zoneBesoin?.key || null,
+        motif: `Besoin mesuré : ${plan.pending.length} zone(s) en attente, ${mesuresAttendues} mesure(s) manquante(s), ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${needs.tachesOuvertes.length} tâche(s) d’agent ouverte(s)${zoneBesoin ? ` · prochaine zone ${besoinLabel}` : ''}.`,
+        declencheur: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: needs.tachesOuvertes.length, source: plan.source?.file || null, releve: plan.source?.releve || null },
+        avant: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues },
+        apres: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues },
+        effet: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length },
+      }).catch(() => {})
+    }
 
     // 2. Une tâche d'agent ouverte est reprise avant toute nouvelle planification.
     if (needs.tachesOuvertes.length) {
@@ -141,6 +163,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         ref_zone: zoneT.key, ref_tache: ordreId,
         motif: `Reprise prioritaire : ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s) sur ${zoneT.key || 'zone en cours'} · ${needs.tachesOuvertes.map(t => `n°${t.id} ${t.agent}`).join(', ')}.`,
         declencheur: { zone: zoneT.key, tachesOuvertes: needs.tachesOuvertes.length, taches: needs.tachesOuvertes.map(t => ({ id: t.id, agent: t.agent, etat: t.etat })), source: plan.source?.file || null, releve: plan.source?.releve || null, tache: ordreId },
+        avant: { tachesOuvertes: needs.tachesOuvertes.length }, apres: { zoneReprise: zoneT.key || null },
+        effet: { zone: zoneT.key || null, tachesOuvertes: needs.tachesOuvertes.length, reprise: true },
       }).catch(() => {})
       const rep = await villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, Date.now())
       const livraisons = rep.livraisons
@@ -177,6 +201,9 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         cible: 'couverture', cible_label: 'Couverture complète des sources',
         motif: msg,
         declencheur: { zones: plan.zones, pays: plan.countries.length, themes: plan.themes.length, zonesEnAttente: 0, mesuresEnAttente: 0, sourcesNonIntegrees: 0, source: plan.source?.file || null, releve: plan.source?.releve || null },
+        avant: { zonesEnAttente: plan.pending.length, sourcesNonIntegrees: needs.sourcesNonIntegrees.length },
+        apres: { zonesEnAttente: 0, sourcesNonIntegrees: 0 },
+        effet: { couverture: 'complete', zones: plan.zones, pays: plan.countries.length, themes: plan.themes.length },
       }).catch(() => {})
       const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
       const echanges = await villeAgentEchangesCycle(db, env, { cycleId: autoCycleId }).catch(() => ({ echanges: [] }))
@@ -199,6 +226,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         cible: src.key, cible_label: src.dataset || src.key, ref_zone: null,
         motif: msg,
         declencheur: { sourcesNonIntegrees: needs.sourcesNonIntegrees.length, source: src.file || src.key, zones: src.zones, mesures: src.mesures, zonesEnAttente: 0, mesuresEnAttente: 0 },
+        avant: { sourcesNonIntegrees: needs.sourcesNonIntegrees.length }, apres: { sourceSignalee: src.key, zones: src.zones, mesures: src.mesures },
+        effet: { source: src.key, zones: src.zones, mesures: src.mesures, aIntegrer: true },
       }).catch(() => {})
       const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
       const echanges = await villeAgentEchangesCycle(db, env, { cycleId: autoCycleId }).catch(() => ({ echanges: [] }))
@@ -225,6 +254,9 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       cible: nextKey, cible_label: label, ref_zone: nextKey, ref_tache: taskId,
       motif: `Zone prioritaire réelle : ${label} · ${next.missing?.length || 0} mesure(s) manquante(s) · ${plan.pending.length} zone(s) en attente · ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s) · source ${(plan.source?.file || plan.source?.name || '—')} · relevé ${(plan.source?.releve || '—')}`,
       declencheur: { zone: nextKey, mesuresManquantes: next.missing?.length || 0, zonesEnAttente: plan.pending.length, mesuresEnAttente: plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0), sourcesNonIntegrees: needs.sourcesNonIntegrees.length, source: plan.source?.file || plan.source?.name || null, releve: plan.source?.releve || null, tache: taskId },
+      avant: { zonesEnAttente: plan.pending.length, mesuresEnAttente: plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0) },
+      apres: { zoneChoisie: nextKey, tache: taskId },
+      effet: { zone: nextKey, tache: taskId, mesuresManquantes: next.missing?.length || 0 },
     }).catch(() => {})
     const deliveredIds = await villeOrchDeliveredIds(db)
     const planItems = villeOrchPlanPourZone(next, eqMap, deliveredIds)
@@ -242,6 +274,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         ref_tache: taskId, ref_zone: nextKey,
         motif: `Cap ATLAS · tâche n°${taskId} (${label}) : ${planItems.length} tâche(s) d'agent répartie(s) à ${officesPlan.length} bureau(x) ${officesPlan.map(id => autonomieOfficeLabel(id) || id).join(', ')} · ${plan.pending.length} zone(s) et ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)} mesure(s) en attente.`,
         declencheur: { tache: taskId, zone: nextKey, sousTaches: planItems.length, roles: planItems.map(p => p.role), bureaux: officesPlan, zonesEnAttente: plan.pending.length, mesuresEnAttente: plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0), tachesOuvertes: needs.tachesOuvertes.length, sourcesNonIntegrees: needs.sourcesNonIntegrees.length },
+        avant: { tache: taskId, etat: 'planifiee' }, apres: { plan: planItems.length, bureaux: officesPlan, roles: planItems.map(p => p.role) },
+        effet: { tache: taskId, plan: planItems.length, bureaux: officesPlan, roles: planItems.map(p => p.role) },
       }).catch(() => {})
     }
 
@@ -261,6 +295,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       cible: 'tache:' + taskId, cible_label: `Tâche n°${taskId}`, ref_tache: taskId, ref_zone: nextKey,
       motif: revueMotif, statut: planValide ? 'appliquee' : 'refusee',
       declencheur: { tache: taskId, zone: nextKey, planValide, sousTaches: planItems.length, roles: planItems.map(p => p.role), source: plan.source?.file || null, releve: plan.source?.releve || null },
+      avant: { etat: 'en_revue', revue: null }, apres: { etat: planValide ? 'distribuee' : 'rejetee', revue: planValide ? 'approuve' : 'rejete' },
+      effet: { tache: taskId, revue: planValide ? 'approuve' : 'rejete', planValide, etat: planValide ? 'distribuee' : 'rejetee' },
     }).catch(() => {})
     if (!planValide) {
       await sql(db, 'UPDATE ville_edict_taches SET resultats=?,rapport=?,etat=?,maj=? WHERE id=?', JSON.stringify(planItems), revueMotif, 'rejetee', Date.now(), taskId).run()
@@ -277,6 +313,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       cible: roles.join(','), cible_label: roles.map(r => eqMap.get(r)?.nom || r).join(' · '), ref_tache: taskId, ref_zone: nextKey,
       motif: `Distribution de ${planItems.length} tâche(s) d'agent : ${roles.join(', ')} · droits vérifiés (edict) et OUTBOX ouverts · une tâche active par agent, couple zone/source/mesure unique.`,
       declencheur: { tache: taskId, zone: nextKey, roles, taches: planItems.length, bureaux: [...new Set(planItems.map(p => p.bureau))], sources: [...new Set(planItems.flatMap(p => p.sourceKeys))] },
+      avant: { etat: 'distribuee' }, apres: { etat: 'en_cours', roles, taches: planItems.length },
+      effet: { tache: taskId, roles, taches: planItems.length, etat: 'en_cours' },
     }).catch(() => {})
     await villeEdictTrace(db, taskId, 'shangshu', 'distribution', `Distribution de ${planItems.length} tâche(s) d'agent : ${roles.join(', ')} (une tâche active par agent, couple zone/source/mesure unique).`, 1)
     await villeMarkActivity(db, 'shangshu', { status: 'working', action: `Distribution · tâche n°${taskId}`, detail: roles.join(', '), kind: 'cycle' }).catch(() => {})
@@ -332,6 +370,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
           cible: mission.id, cible_label: mission.label, ref_tache: taskId, ref_mission: mission.id, ref_projet: mission.projet, ref_zone: nextKey,
           motif: `Mission créée par la tâche n°${taskId} (${rapport.slice(0, 120)}) · ${planItems.length} tâche(s) d'agent, ${livraisons.length} livraison(s) · projet ${mission.projet}.`,
           declencheur: { tache: taskId, zone: nextKey, sousTaches: planItems.length, livraisons: livraisons.length, projet: mission.projet, resultats: resultats.length },
+          avant: { mission: null }, apres: { mission: mission.id, projet: mission.projet },
+          effet: { mission: mission.id, projet: mission.projet, tache: taskId },
         }).catch(() => {})
         const targetProjects = new Set(['atlas:integration'])
         for (const l of livraisons) if (l.zone?.country) targetProjects.add('atlas:pays:' + l.zone.country)
@@ -349,6 +389,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
             motif: `Projet « ${after.label} » ${before ? 'débloqué' : 'ouvert'} par la tâche n°${taskId} : ${livraisons.length} livraison(s) réelle(s) · statut ${before || 'absent'} → ${after.statut}.`,
             declencheur: { projet: pid, statutAvant: before, statutApres: after.statut, tache: taskId, zone: nextKey, livraisons: livraisons.map(l => l.id).slice(0, 8) },
             avant: { statut: before }, apres: { statut: after.statut },
+            effet: { projet: pid, statutAvant: before, statut: after.statut, tache: taskId },
           }).catch(() => {})
         }
       }
@@ -361,6 +402,9 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         cible: nextKey, cible_label: label, ref_tache: taskId, ref_zone: nextKey, ref_livraison: r.livraisons[0] || null,
         motif: `${r.titre || r.action} : ${String(r.texte || '').slice(0, 260)} · ${r.livraisons.length} livraison(s) neuve(s) liée(s) à la tâche agent n°${r.tacheId}.`,
         declencheur: { tache: taskId, tache_agent: r.tacheId, role: r.role, bureau: r.bureau, zone: nextKey, unite: liv[0]?.unit || null, valeur: liv[0]?.value ?? null, source: liv[0]?.source?.file || liv[0]?.source?.name || null, livraisons: r.livraisons.length, ids: r.livraisons.slice(0, 6), mesuresManquantes: next?.missing?.length ?? null },
+        avant: { mesuresManquantes: next?.missing?.length ?? null },
+        apres: { livraisons: r.livraisons, valeur: liv[0]?.value ?? null, unite: liv[0]?.unit || null },
+        effet: { zone: nextKey, tache: taskId, tache_agent: r.tacheId, livraisons: r.livraisons, valeur: liv[0]?.value ?? null, unite: liv[0]?.unit || null, agent: r.role },
       }).catch(() => {})
     }
     const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
@@ -373,6 +417,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       cible: 'tache:' + taskId, cible_label: `Tâche n°${taskId}`, ref_tache: taskId, ref_zone: nextKey,
       motif: auditLine,
       declencheur: { tache: taskId, zone: nextKey, livraisons: livraisons.length, taches: resultats.length, provenance: livraisons.every(l => l.source?.name && (l.source?.url || l.source?.file || l.source?.dataset)) },
+      avant: { audite: false }, apres: { audite: true, livraisons: livraisons.length, taches: resultats.length },
+      effet: { tache: taskId, audite: true, livraisons: livraisons.length, taches: resultats.length, nuit: true },
     }).catch(() => {})
     const echanges = await villeAgentEchangesCycle(db, env, { cycleId: autoCycleId }).catch(() => ({ echanges: [] }))
     const rhCount = (rh.decisions?.length || 0) + 1

@@ -50,7 +50,7 @@ async function villeEdictTrace(db, tache, role, action, detail, ok = 1) {
     tache ?? null, role, action, String(detail ?? '').slice(0, 1800), ok ? 1 : 0, Date.now()).run()
 }
 
-const villeEdictActionLabels = { reception: 'réception', decoupage: 'découpage', lecture: 'lecture de l’ordre', attribution: 'attribution du lot', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
+const villeEdictActionLabels = { reception: 'réception', decoupage: 'découpage', lecture: 'lecture de l’ordre', attribution: 'attribution du lot', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', cloture: 'clôture sans attente', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
 
 function villeEdictEtape(t, trace = []) {
   const last = trace.length ? trace[trace.length - 1] : null

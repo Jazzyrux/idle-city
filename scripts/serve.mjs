@@ -26,5 +26,7 @@ http.createServer(async(req,res)=>{
   res.end(Buffer.from(await result.arrayBuffer()))
  }catch{res.writeHead(500);res.end()}
 }).listen(Number(process.env.PORT)||3000,'127.0.0.1')
-// Le cycle autonome tourne à intervalle court, journalisé, et reprend seul après redémarrage.
-startEdictCycleLoop({request:(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)})
+// Le cycle autonome ne tourne que si EDICT_CYCLE_ON=1 est posé dans l'environnement.
+// Sans cette variable, le serveur démarre normalement et ne planifie aucune passe.
+if(process.env.EDICT_CYCLE_ON==='1')startEdictCycleLoop({request:(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)})
+else console.log('[cycle] désactivé : EDICT_CYCLE_ON=1 requis, aucune passe planifiée')

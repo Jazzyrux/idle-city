@@ -1,7 +1,12 @@
 // Boucle unique du cycle autonome Édict, partagée par le serveur local et le VPS.
+// Strictement pilotée par EDICT_CYCLE_ON=1 : sans cette variable, aucun minuteur n'est posé.
 // Intervalle court et réel (EDICT_CYCLE_MS, 15 s par défaut), journalisé à chaque tour.
-// Après un cycle qui a livré du travail neuf, le suivant part au plus tôt (15 s).
-export function startEdictCycleLoop({ request, log = console.log, logError = console.error, initialDelayMs = 8000 } = {}) {
+// Après un cycle qui a livré du travail neuf, le suivant part au plus tôt (15 s), jamais en rafale.
+export function startEdictCycleLoop({ request, log = console.log, logError = console.error, initialDelayMs = 8000, enabled = process.env.EDICT_CYCLE_ON === '1' } = {}) {
+  if (!enabled) {
+    log('[cycle] désactivé : EDICT_CYCLE_ON=1 requis, aucune passe planifiée')
+    return () => {}
+  }
   const cycleMs = Math.max(15000, Number(process.env.EDICT_CYCLE_MS) || 15000)
   let cycling = false, timer = null
   async function tick() {
