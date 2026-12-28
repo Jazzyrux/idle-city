@@ -22,22 +22,26 @@ export const valueDash = (v, unit) => {
 }
 export const countDash = v => finite(v) ? v.toLocaleString('fr-FR') : DASH
 
+// Heure locale de Jules : UTC+11 fixe (Etc/GMT-11), jamais UTC−5 ni l'heure du serveur.
+export const JULES_TZ = 'Etc/GMT-11'
+export const JULES_TZ_LABEL = 'UTC+11'
 function tzShort(d) {
   try {
-    return new Intl.DateTimeFormat('fr-FR', { timeZoneName: 'short' }).formatToParts(d)
+    const name = new Intl.DateTimeFormat('fr-FR', { timeZone: JULES_TZ, timeZoneName: 'short' }).formatToParts(d)
       .find(p => p.type === 'timeZoneName')?.value || ''
-  } catch { return '' }
+    return /11/.test(name) ? JULES_TZ_LABEL : (name || JULES_TZ_LABEL)
+  } catch { return JULES_TZ_LABEL }
 }
 export const clockDash = t => {
   const d = asDate(t)
   if (!d) return DASH
-  return [d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }), tzShort(d)]
+  return [d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: JULES_TZ }), tzShort(d)]
     .filter(Boolean).join(' ')
 }
 export const whenDash = t => {
   const d = asDate(t)
   if (!d) return DASH
-  return [d.toLocaleString('fr-FR'), tzShort(d)].filter(Boolean).join(' ')
+  return [d.toLocaleString('fr-FR', { timeZone: JULES_TZ }), tzShort(d)].filter(Boolean).join(' ')
 }
 export const fullTime = t => {
   const d = asDate(t)
@@ -88,7 +92,7 @@ export function deliveryView(d) {
 export const hierarchyStateLabels = {
   planifie: 'planifié', planifiee: 'planifiée', recue: 'reçue', en_revue: 'en revue',
   distribuee: 'distribuée', en_cours: 'en cours', bloque: 'bloqué', bloquee: 'bloquée',
-  rejetee: 'rejetée', termine: 'terminé', terminee: 'terminée',
+  rejetee: 'rejetée', termine: 'terminé', terminee: 'terminée', ouverte: 'ouverte',
 }
 export const hierarchyState = v => hierarchyStateLabels[v] || dash(v)
 export const progressPct = v => finite(v) ? Math.round(Math.max(0, Math.min(1, v)) * 100) + ' %' : DASH

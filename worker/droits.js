@@ -110,7 +110,7 @@ async function villeDroitsEnsure(db) {
   for (const o of catalog) {
     await sql(db, `INSERT INTO ville_objets_types(type,label,outil,icone,description,maj) VALUES(?,?,?,?,?,?)
       ON CONFLICT(type) DO UPDATE SET label=excluded.label,outil=excluded.outil,icone=excluded.icone,description=excluded.description,maj=excluded.maj`,
-      o.type, o.label || o.type, o.outil, o.icone || null, o.description || null, now).run()
+      o.type, o.label || o.type, o.outil || '', o.icone || null, o.description || null, now).run()
   }
   const org = villeOrg()
   const chars = await getPersonnages(db)
@@ -175,7 +175,12 @@ async function villeDroitsPiecePourAgent(db, agentId) {
   const piece = await sql(db, 'SELECT * FROM ville_pieces WHERE id=?', poste.piece).first()
   if (!piece) return { ok: false, motif: `Pièce introuvable pour le poste de ${ch.name || agentId}.`, agent: ch, poste, piece: null, outils: [] }
   const cap = await villeDroitsPieceCapacites(db, piece.id)
-  return { ok: true, agent: ch, poste, piece, outils: cap.outils, objets: cap.objets, capacites: cap.capacites }
+  const budget = await villeBudgetControle(db, { agent: agentId, bureau: ch.office || null })
+  if (budget.bloque) return {
+    ok: false, budget_bloque: true, motif: budget.motif || 'Plafond de budget atteint.',
+    agent: ch, poste, piece, outils: cap.outils, objets: cap.objets, capacites: cap.capacites, budget,
+  }
+  return { ok: true, agent: ch, poste, piece, outils: cap.outils, objets: cap.objets, capacites: cap.capacites, budget }
 }
 
 async function villeDroitsVerifierPoste(db, agentId, { contexte = 'exécution', journaliser = true, par = null } = {}) {
@@ -335,9 +340,12 @@ async function villeDroitsView(db) {
   const journal = journalRows.map(r => villeDroitsJournalView(r, charById))
   const refus = journal.filter(x => x.action === 'refus').slice(0, 40)
   const types = (await sql(db, 'SELECT * FROM ville_objets_types ORDER BY outil,label').all()).results || []
+  const budget = await villeBudgetVue(db).catch(() => null)
+  const recrutementVue = await villeRecrutementVue(db).catch(() => ({ recrutements: [], counts: {}, total: 0 }))
   return {
     ok: true, at: Date.now(), org,
     pieces, agents, sansPoste, types, journal, refus,
+    budget, recrutements: recrutementVue.recrutements, recrutementCounts: recrutementVue.counts, recrutementsTotal: recrutementVue.total,
     counts: {
       pieces: pieces.length, objetsActifs: activeObjectCount.n, postes: postes.length, agents: chars.length,
       sansPoste: sansPoste.length, refus: refus.length,

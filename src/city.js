@@ -3,9 +3,10 @@
 const finite=v=>typeof v==='number'&&Number.isFinite(v)
 export const fmtNum=v=>finite(v)?v.toLocaleString('fr-FR'):null
 const asDate=t=>{if(t==null)return null;const d=new Date(t);return Number.isFinite(d.getTime())?d:null}
-const tzShort=d=>{try{return new Intl.DateTimeFormat('fr-FR',{timeZoneName:'short'}).formatToParts(d).find(p=>p.type==='timeZoneName')?.value||''}catch{return ''}}
-export const localTime=d=>[d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}),tzShort(d)].filter(Boolean).join(' ')
-export const localFull=d=>[d.toLocaleString('fr-FR'),tzShort(d)].filter(Boolean).join(' ')
+const TZ='Etc/GMT-11',TZ_LABEL='UTC+11'
+const tzShort=d=>{try{const n=new Intl.DateTimeFormat('fr-FR',{timeZone:TZ,timeZoneName:'short'}).formatToParts(d).find(p=>p.type==='timeZoneName')?.value||'';return /11/.test(n)?TZ_LABEL:(n||TZ_LABEL)}catch{return TZ_LABEL}}
+export const localTime=d=>[d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:TZ}),tzShort(d)].filter(Boolean).join(' ')
+export const localFull=d=>[d.toLocaleString('fr-FR',{timeZone:TZ}),tzShort(d)].filter(Boolean).join(' ')
 export const utcFull=d=>d.toLocaleString('fr-FR',{timeZone:'UTC'})+' UTC'
 export const utcTime=d=>d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'})
 export function ageText(ms){

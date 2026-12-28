@@ -664,7 +664,7 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
 }
 
 // Création réelle : agent, sous-agent ou robot, avec plafonds, coût en ₳ et budget par bureau.
-async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', directive = '', bureau = '', parent = null, par = 'libu_hr', tache = null, texte = '' } = {}) {
+async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', directive = '', bureau = '', parent = null, par = 'libu_hr', tache = null, texte = '', recrutementId = null } = {}) {
   type = ['agent', 'sous-agent', 'robot'].includes(type) ? type : 'agent'
   const rules = await villeEdictRules(db)
   const org = villeOrg()
@@ -688,7 +688,7 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
   if (!office && par) { const a = await getPersonnage(db, par); if (org.bureaux.some(b => b.id === a?.office)) office = a.office }
   office ||= org.bureaux[0]?.id || 'mairie'
   const b = org.bureaux.find(x => x.id === office)
-  const spent = Number((await sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_edict_creations WHERE bureau=?', office).first())?.c || 0)
+  const spent = Number((await sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_depenses WHERE bureau=?', office).first())?.c || 0)
   if (spent + cost > budget) return refuse(`Budget du bureau ${b?.label || office} insuffisant : ${spent}/${budget} ₳ dépensés, création à ${cost} ₳.`, 409)
   const now = Date.now()
   if (type === 'robot') {
@@ -697,8 +697,9 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
     const ins = await sql(db, 'INSERT INTO ville_edict_robots(nom,fonction,statut,cout,cree_par,bureau,tache,at) VALUES(?,?,?,?,?,?,?,?)',
       name, fonction, 'actif', cost, par || 'gongbu', office, tache, now).run()
     const cible = 'robot-' + ins.meta.last_row_id
-    await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
+    const cre = await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
       'robot', cible, name, office, par || 'gongbu', cost, par || 'gongbu', tache, now).run()
+    await villeBudgetDebiter(db, { agent: cible, bureau: office, type: 'creation', ref: 'creation:' + cre.meta.last_row_id, tache, cout: cost, at: now, detail: 'Création robot · ' + name }).catch(() => null)
     const message = `Robot « ${name} » fabriqué par ${par || 'gongbu'} · fonction : ${fonction} · statut : actif · coût ${cost} ₳ · bureau ${b?.label || office}.`
     return { ok: true, message, cible, cout: cost, budgetRestant: budget - spent - cost, robot: { id: cible, nom: name, fonction, statut: 'actif', cout: cost, cree_par: par || 'gongbu', bureau: office, tache, at: now } }
   }
@@ -730,8 +731,10 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
     id, JSON.stringify(data), 'ready', 'auto', now, now).run()
   await villeEquipeCreer(db, { agent: id, bureau: office, mission: missionCode, missionLabel, objectif: direct, motif: `Créé par ${par || 'libu_hr'} pour la tâche ${tache ? 'n°' + tache : 'de la ville'}.` }).catch(() => null)
   await villeDroitsCreerPostePourAgent(db, id, { building: data.building, room: data.room, par: par || 'libu_hr' }).catch(() => {})
-  await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
+  const cre = await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
     type, id, baseName, office, parent || null, cost, par || 'libu_hr', tache, now).run()
+  await villeBudgetDebiter(db, { agent: id, bureau: office, type: 'creation', ref: 'creation:' + cre.meta.last_row_id, tache, cout: cost, at: now, detail: `Création ${type} · ${baseName}` }).catch(() => null)
+  if (!recrutementId) await villeRecrutementEnregistrerAccepte(db, { candidat: baseName, role: data.role, bureau: office, motif: direct, par: par || 'libu_hr', agent: id, tache, at: now }).catch(() => null)
   for (const canalId of ['place:conseil', 'bureau:' + office]) {
     const c = await sql(db, 'SELECT members FROM ville_canaux WHERE id=?', canalId).first()
     if (c) { const members = JSON.parse(c.members || '[]'); if (!members.includes(id)) { members.push(id); await sql(db, 'UPDATE ville_canaux SET members=? WHERE id=?', JSON.stringify(members), canalId).run() } }
@@ -1065,7 +1068,7 @@ async function villeEdictOverview(db) {
   const creations = (await sql(db, 'SELECT * FROM ville_edict_creations ORDER BY id DESC LIMIT 60').all()).results
   const robots = (await sql(db, "SELECT * FROM ville_edict_robots WHERE statut!='retire' ORDER BY id DESC LIMIT 60").all()).results
     .map(r => ({ id: 'robot-' + r.id, nom: r.nom, fonction: r.fonction, statut: r.statut, cout: r.cout, cree_par: r.cree_par, bureau: r.bureau, tache: r.tache, at: r.at }))
-  const spentRows = (await sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_edict_creations GROUP BY bureau').all()).results
+  const spentRows = (await sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_depenses GROUP BY bureau').all()).results
   const spent = Object.fromEntries(spentRows.map(r => [r.bureau, Number(r.c)]))
   const budgets = org.bureaux.map(b => ({ bureau: b.id, label: b.label, budget: budgetsDefaut, depense: spent[b.id] || 0, restant: Math.max(0, budgetsDefaut - (spent[b.id] || 0)) }))
   const allLivRows = (await sql(db, 'SELECT * FROM ville_livraisons ORDER BY at DESC, id DESC LIMIT 300').all()).results

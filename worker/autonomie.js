@@ -10,11 +10,11 @@ const AUTONOMIE_ACTION_LABELS = {
   muter: 'Mutation', recruter: 'Recrutement', commander_robot: 'Robot commandé',
   creer_sous_agent: 'Sous-agent créé', relancer: 'Tâche relancée', redistribuer: 'Tâche redistribuée',
   escalader_jules: 'Escalade à Jules', constater: 'Constat de couverture', constater_besoin: 'Besoin mesuré', clore_bloquee: 'Blocage clos sans attente', auditer: 'Audit de nuit', approuver: 'Approbation du plan', distribuer: 'Distribution du plan',
-  boucle_arretee: 'Boucle arrêtée sans effet',
+  boucle_arretee: 'Boucle arrêtée sans effet', executer_tache: 'Tâche du cahier exécutée', plafond_bloque: 'Plafond de budget atteint', echec_tache: 'Tâche du cahier en échec',
 }
 
 const AUTONOMIE_CATEGORIE_LABELS = {
-  rh: 'RH', delegation: 'Délégation', evolution: 'Évolution', mesure: 'Mesure', notation: 'Notation', escalade: 'Escalade',
+  rh: 'RH', delegation: 'Délégation', evolution: 'Évolution', mesure: 'Mesure', notation: 'Notation', escalade: 'Escalade', cahier: 'Cahier des charges',
 }
 
 const AUTONOMIE_HR_UNUSED_MS = 10 * 60 * 1000
@@ -150,8 +150,14 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
     tachesAgentsOuvertes: needs?.tachesOuvertes?.length || 0,
     sourcesNonIntegrees: needs?.sourcesNonIntegrees?.length || 0,
     tachesAReprendre: 0, tachesBloquees: 0, rhAffectationsPossibles: 0,
+    tachesBacklogOuvertes: 0, tachesBacklogExecutables: 0,
     profilsInutilises: 0, missionsSansAgent: 0, total: 0,
   }
+  try {
+    const backlog = await villeBacklogStats(db)
+    out.tachesBacklogOuvertes = backlog.tachesOuvertes
+    out.tachesBacklogExecutables = backlog.tachesExecutablesOuvertes
+  } catch {}
   const runSet = running || globalThis.__villeEdictEnCours || new Set()
   const rules = await villeEdictRules(db).catch(() => ({}))
   const maxRetries = Math.max(1, Number(rules.maxReplanifications ?? 2) || 2)
@@ -180,7 +186,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
       out.tachesBloquees++
     }
   } catch {}
-  if (!out.zonesEnAttente && !out.tachesAgentsOuvertes && !out.tachesAReprendre && !out.tachesBloquees) {
+  if (!out.zonesEnAttente && !out.tachesAgentsOuvertes && !out.tachesAReprendre && !out.tachesBloquees && !out.tachesBacklogExecutables) {
     try {
       const besoins = await villeAutonomieBesoins(db, { plan })
       out.profilsInutilises = besoins.profilsInutilises.length
@@ -188,7 +194,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
       out.rhAffectationsPossibles = out.profilsInutilises > 0 && out.missionsSansAgent > 0 ? Math.min(out.profilsInutilises, out.missionsSansAgent) : 0
     } catch {}
   }
-  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles
+  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles + out.tachesBacklogExecutables
   return out
 }
 
@@ -267,7 +273,7 @@ async function villeAutonomieBesoins(db, ctx = {}) {
   }
 
   // Dépenses réelles par bureau et effectif réel.
-  const spentRows = (await sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_edict_creations GROUP BY bureau').all()).results
+  const spentRows = (await sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_depenses GROUP BY bureau').all()).results
   for (const r of spentRows) {
     const b = bureaux.get(r.bureau)
     if (!b) continue
@@ -1005,6 +1011,7 @@ async function villeAutonomieVue(db) {
     livraisonsNeufs24h,
     compteursInternes: orch?.compteursInternes || { total: 0, recentes24h: 0, unites: [] },
     besoinsOrch: orch?.besoins || null,
+    cahier: await villeBacklogStats(db).catch(() => null),
     etat: {
       derniereBoucle: await villeAutonomieGetEtat(db, 'derniere_boucle', null),
       escalade: await villeAutonomieGetEtat(db, 'escalade', null),

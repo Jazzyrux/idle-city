@@ -17,6 +17,8 @@
     { "type": "carte_roadmap", "label": "Carte de feuille de route", "outil": "roadmap", "icone": "◈", "description": "Affiche la feuille de route et les étapes réelles." },
     { "type": "terminal_edict", "label": "Terminal Édict", "outil": "edict", "icone": "☰", "description": "Ouvre la chaîne Édict : plan, revue, distribution et rapport." },
     { "type": "scanner_ckan", "label": "Scanner CKAN", "outil": "ckan", "icone": "◫", "description": "Interroge le catalogue CKAN dati.gov.it." },
-    { "type": "annuaire_entreprises", "label": "Annuaire des entreprises", "outil": "annuaire", "icone": "▤", "description": "Interroge l'annuaire réel des entreprises." }
+    { "type": "annuaire_entreprises", "label": "Annuaire des entreprises", "outil": "annuaire", "icone": "▤", "description": "Interroge l'annuaire réel des entreprises." },
+    { "type": "plante_bureau", "label": "Plante de bureau", "outil": "", "icone": "❦", "description": "Décor marqué sans outil : n'accorde aucun droit." },
+    { "type": "cadre_mur", "label": "Cadre au mur", "outil": "", "icone": "▢", "description": "Décor marqué sans outil : n'accorde aucun droit." }
   ]
 }

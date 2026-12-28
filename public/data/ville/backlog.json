@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "title": "Reste à faire du cahier · lots 2 à 5",
+  "source": "docs/ordre-taizi-cahier-2026-12-28.md · to-do lots 2 à 5",
+  "lots": [
+    {
+      "lot": 2,
+      "label": "StarNet — station d'agents (la ville)",
+      "bureau": "bases",
+      "agent": "gongbu",
+      "points": [
+        {
+          "label": "Pièce = équipe aux droits bornés ; couloir = passage autorisé ; objet posé = vrai droit (décor marqué sans outil).",
+          "verifs": { "0": "starnet_droits", "2": "starnet_objet" }
+        },
+        {
+          "label": "Un poste par agent ; bureau partagé possible, équipements communs.",
+          "verifs": { "0": "starnet_postes", "1": "starnet_partage" }
+        },
+        {
+          "label": "Recrutement avec dossier et entrevue ; plusieurs agents en même temps, indicateur qui travaille.",
+          "verifs": { "0": "starnet_recrutement" }
+        },
+        { "label": "Déléguer à un cadre ; importer un agent OpenClaw ou Hermes." },
+        { "label": "Clés par utilisateur (OpenRouter) ou compte (Anthropic, OpenAI, Google) ou Ollama local ; clés au coffre." },
+        {
+          "label": "Dépenses, budgets et historique réels par agent et bureau ; coût par exécution ; plafond qui arrête l'agent ; journal des exécutions ; réessai propre.",
+          "verifs": { "0": "starnet_budget", "1": "starnet_cout_execution", "2": "starnet_plafond", "3": "starnet_journal_executions", "4": "starnet_reessai" }
+        },
+        { "label": "Outils avec provenance ; accès complet et profils d'exécution ; autorisation avant action sensible ; baie d'approbation dans la ville ; retirer un objet enlève l'outil ; sandbox ; contrôle d'applications ; vrai état de connexion." },
+        { "label": "Brief de tâche (question concrète avec options) ; OUTBOX des vrais fichiers ; recettes ; compétences ; routines ; tâches ; lignes de convoyage (aperçu et essai réel)." },
+        { "label": "Canaux : Telegram, Discord, Slack, Signal, Matrix, webhooks LINE, ACP, API OpenAI-compatible." },
+        { "label": "Quart de nuit : laisse réglable, actions journalisées." },
+        { "label": "MCP, connecteurs à clé et OAuth. Voix : dicter et entendre. Panneau de commande vivant. Flux d'événements." }
+      ]
+    },
+    {
+      "lot": 3,
+      "label": "OpenClaw — passerelle et moteur",
+      "bureau": "bases",
+      "agent": "bingbu",
+      "points": [
+        { "label": "Canaux cœur (WebChat, Telegram, A2A, Reef) et plugins (Discord, Feishu, Google Chat, iMessage, IRC, LINE, Matrix, Mattermost, Teams, Nextcloud Talk, Nostr, QQ Bot, Raft, Signal, Slack, SMS, Synology Chat, Tlon, Twitch, appel vocal, WhatsApp, Zalo)." },
+        { "label": "Mention dans les groupes, listes d'autorisation et appairage, groupes d'accès, diffusion, routage, anti-boucle, réactions, localisation." },
+        { "label": "Moteur d'agent avec outils en continu ; sessions isolées ; flux et découpage ; espace de travail, consignes, âme, fuseau." },
+        { "label": "Compaction, élagage, file d'attente, pilotage, réessai, bascule de modèle." },
+        { "label": "Mémoire active, recherche, provenance ; intentions durables ; brouillons ; présence ; sous-agents et délégation." },
+        { "label": "Fournisseurs et OAuth abonnement ; auto-hébergés (vLLM, SGLang, Ollama, llama.cpp, LM Studio, compatible OpenAI/Anthropic)." },
+        { "label": "Médias entrée/sortie, images et vidéos, musique, transcription vocale, synthèse vocale, PDF." },
+        { "label": "Outils : navigateur, commandes, sandbox, approbations, mode élevé, code, correctifs, diffs, capture ; question à l'utilisateur, carte de progression, widgets, slash, secrets." },
+        { "label": "Recherche web (Brave, DuckDuckGo, Exa, Firecrawl, Gemini, Grok, Kimi, MiniMax, Ollama, Perplexity, SearXNG, Tavily)." },
+        { "label": "Cron, heartbeat, hooks, workflows Lobster, compétences, plugins. Interfaces : WebChat, Control UI, barre de menu macOS, applications Windows, nœuds iOS et Android." }
+      ]
+    },
+    {
+      "lot": 4,
+      "label": "Ce que ça devient dans la ville",
+      "bureau": "source",
+      "agent": "libu",
+      "points": [
+        { "label": "Bureau = room ; objet = droit réel ; personnage = agent complet ; ordre au maire = demande routée." },
+        { "label": "Autorisation = carte d'approbation ; livraison = fichier OUTBOX ouvrable ; tâche/mission/projet = tâche routée." },
+        { "label": "Budget en ₳ = vrai plafond ; quart de nuit = ce que font les agents quand Jules dort ; canal = parler aux agents hors de la ville." },
+        { "label": "Chaque fonctionnalité a un écran où on la voit marcher." }
+      ]
+    },
+    {
+      "lot": 5,
+      "label": "Jeu, mobile, preuves",
+      "bureau": "nuit",
+      "agent": "xingbu",
+      "points": [
+        { "label": "Économie réelle, objectifs reliés aux missions, jour/nuit et bonheur reliés au travail, événements avec effet, déblocages, sauvegarde." },
+        { "label": "Zéro hardcode, zéro chiffre inventé, champ absent = « — »." },
+        { "label": "Tests à chaque pièce, 190 actuels verts ; une vérification en ligne par publication ; capture à chaque changement visible." },
+        { "label": "iPhone : zones 44 px, une seule vue, pas de JSON brut, pas de bouton mort." },
+        { "label": "Modèle branché en production (Token Harbor, DeepSeek V4.1 Flash gratuit) avec coût réel visible." },
+        { "label": "Blocages datés (modèle, clés, canal non branché, plafond)." }
+      ]
+    }
+  ]
+}

@@ -490,9 +490,13 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
   }
   const droitMission = await villeDroitsVerifier(db, ch.id, connector, { contexte: 'mission ' + connector, par: ch.id })
   if (!droitMission.ok) {
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, kind, connector, JSON.stringify({ query: query || '', mission: mission || '' }), droitMission.motif, 0, Date.now(), 0).run()
-    return { ok: false, status: 403, error: droitMission.motif }
+    await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind, tool: connector, input: { query: query || '', mission: mission || '' },
+      output: droitMission.motif, ok: false, at: Date.now(), ms: 0, bureau: ch.office || null,
+      facturer: false, budget_bloque: Boolean(droitMission.budget_bloque), cout: droitMission.budget_bloque ? 0 : null,
+      detail: droitMission.budget_bloque ? 'plafond atteint' : 'droit refusé',
+    }).catch(() => null)
+    return { ok: false, status: droitMission.budget_bloque ? 402 : 403, error: droitMission.motif, budget_bloque: Boolean(droitMission.budget_bloque), execution_id: null }
   }
   const started = Date.now()
   let result
@@ -500,14 +504,16 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
     result = await villeReadConnector(db, connector, query)
   } catch (error) {
     const message = error?.publicMessage || String(error?.message || error).slice(0, 240)
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, kind, connector, JSON.stringify({ query: query || '', mission: mission || '' }), message, 0, started, Date.now() - started).run()
+    const ex = await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind, tool: connector, input: { query: query || '', mission: mission || '' },
+      output: message, ok: false, at: started, ms: Date.now() - started, bureau: ch.office || null, facturer: true,
+    }).catch(() => null)
     const reply = `${ch.name} · mission impossible : ${message}. Aucune donnée inventée.`
     await sql(db, "INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,at,meta) VALUES(?,?,?,?,?,?,?,?)",
       'person:' + ch.id, ch.id, ch.id, 'assistant', reply, 'mission', Date.now(), JSON.stringify({ ok: false, connector })).run()
     await setPersonnage(db, ch.id, { status: 'blocked' })
     await syncWorkspaceState(db, { force: true })
-    return { ok: false, status: 502, error: message, execution: { ok: false, message } }
+    return { ok: false, status: 502, error: message, execution: { ok: false, message, cout: ex?.cout ?? null }, execution_id: ex?.id ?? null, cout: ex?.cout ?? null }
   }
   const ms = Date.now() - started
   const ticket = crypto.randomUUID()
@@ -539,8 +545,10 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
     mesure: { resume: result.summary, lignes: result.rows || 0, connecteur: connector, requete: query || '', source: result.proof?.source || result.proof?.tool || null },
     source: result.proof?.source || result.proof?.tool || null,
   }).catch(() => null)
-  await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-    ch.id, kind, connector, JSON.stringify({ query: query || '', mission: mission || '' }), result.summary, 1, started, ms).run()
+  const ex = await villeBudgetEnregistrerExecution(db, {
+    personnage: ch.id, kind, tool: connector, input: { query: query || '', mission: mission || '' },
+    output: result.summary, ok: true, at: started, ms, bureau: bureau?.id || ch.office || null, facturer: true,
+  }).catch(() => null)
   const at = Date.now()
   await sql(db, 'INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,at,meta) VALUES(?,?,?,?,?,?,?,?)',
     'person:' + ch.id, ch.id, ch.id, 'assistant', `Mission accomplie · ${result.summary}`, 'mission', at,
@@ -551,5 +559,5 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
   await setPersonnage(db, ch.id, { status: 'done', lastAt: at, lastExecutionAt: at, lastAction: `Mission ${connector}`, lastOk: 1, lastResult: result.summary.slice(0, 300), history })
   await appendBayJournal(db, `${ch.name} · ${result.summary}`.slice(0, 180))
   await syncWorkspaceState(db, { force: true })
-  return { ok: true, output: { id: outputId, at, personnage: ch.id, name: ch.name, bureau: bureau?.label || ch.office, connector, query: query || '', summary: result.summary, rows: result.rows || 0, digest, proof: result.proof, file: fileRel, runId: receipt.runId, outbox }, ms }
+  return { ok: true, output: { id: outputId, at, personnage: ch.id, name: ch.name, bureau: bureau?.label || ch.office, connector, query: query || '', summary: result.summary, rows: result.rows || 0, digest, proof: result.proof, file: fileRel, runId: receipt.runId, outbox, cout: ex?.cout ?? null, execution_id: ex?.id ?? null }, execution_id: ex?.id ?? null, ms }
 }

@@ -127,8 +127,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         ...actionnables, zones: plan.zones, pays: plan.countries.length, themes: plan.themes.length,
         source: plan.source?.file || null, releve: plan.source?.releve || null,
       }
-      const motifSansEffet = `zones en attente ${plan.pending.length}, mesures manquantes ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)}, sources non intégrées ${needs.sourcesNonIntegrees.length}, tâches d’agent ouvertes ${needs.tachesOuvertes.length}, tâches à reprendre ${actionnables.tachesAReprendre}, tâches bloquées actionnables ${actionnables.tachesBloquees}, affectations RH possibles ${actionnables.rhAffectationsPossibles}`
-      const complet = !plan.pending.length && !needs.sourcesNonIntegrees.length && !actionnables.tachesAgentsOuvertes && !actionnables.tachesAReprendre && !actionnables.tachesBloquees && !actionnables.rhAffectationsPossibles
+      const motifSansEffet = `zones en attente ${plan.pending.length}, mesures manquantes ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)}, sources non intégrées ${needs.sourcesNonIntegrees.length}, tâches d’agent ouvertes ${needs.tachesOuvertes.length}, tâches à reprendre ${actionnables.tachesAReprendre}, tâches bloquées actionnables ${actionnables.tachesBloquees}, affectations RH possibles ${actionnables.rhAffectationsPossibles}, tâches du cahier ouvertes ${actionnables.tachesBacklogOuvertes || 0}, tâches du cahier exécutables ${actionnables.tachesBacklogExecutables || 0}`
+      const complet = !plan.pending.length && !needs.sourcesNonIntegrees.length && !actionnables.tachesAgentsOuvertes && !actionnables.tachesAReprendre && !actionnables.tachesBloquees && !actionnables.rhAffectationsPossibles && !actionnables.tachesBacklogExecutables
       const msgComplet = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.zones} zones dans ${plan.countries.length} pays (${plan.countries.join(', ')}) et ${plan.themes.length} thèmes (${plan.themes.join(', ')}) balayés — sources ${plan.files.join(' ; ')}, relevés du ${plan.dates.join(', ')}. Toutes les zones et tous les thèmes découverts sont déjà livrés ; aucun compteur interne produit.`
       const msgBase = complet ? msgComplet : `Passe sans effet : ${motifSansEffet}.`
       const arretAvant = await villeAutonomieGetEtat(db, 'boucle_arret', null)
@@ -168,13 +168,14 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       const premierSource = needs.sourcesNonIntegrees[0] || null
       const mesuresAttendues = plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)
       const seulementTaches = !zoneBesoin && (actionnables.tachesAReprendre || actionnables.tachesBloquees)
-      const besoinCible = zoneBesoin?.key || premierSource?.key || (seulementTaches ? 'taches' : (actionnables.rhAffectationsPossibles ? 'rh' : 'couverture'))
-      const besoinLabel = zoneBesoin ? villeAtlasZoneTitle(zoneBesoin) : (premierSource?.dataset || premierSource?.key || (seulementTaches ? 'Tâches à reprendre ou bloquées' : (actionnables.rhAffectationsPossibles ? 'Affectations RH réelles' : 'Couverture complète des sources')))
+      const backlogPrioritaire = !zoneBesoin && actionnables.tachesBacklogExecutables > 0
+      const besoinCible = zoneBesoin?.key || premierSource?.key || (seulementTaches ? 'taches' : (backlogPrioritaire ? 'cahier:backlog' : (actionnables.rhAffectationsPossibles ? 'rh' : 'couverture')))
+      const besoinLabel = zoneBesoin ? villeAtlasZoneTitle(zoneBesoin) : (premierSource?.dataset || premierSource?.key || (seulementTaches ? 'Tâches à reprendre ou bloquées' : (backlogPrioritaire ? 'Tâches ouvertes du cahier · lots 2 à 5' : (actionnables.rhAffectationsPossibles ? 'Affectations RH réelles' : 'Couverture complète des sources'))))
       await villeAutonomieLog(db, {
         cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'constater_besoin',
         cible: besoinCible, cible_label: besoinLabel, ref_zone: zoneBesoin?.key || null,
-        motif: `Besoin mesuré : ${plan.pending.length} zone(s) en attente, ${mesuresAttendues} mesure(s) manquante(s), ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${needs.tachesOuvertes.length} tâche(s) d’agent ouverte(s), ${actionnables.tachesAReprendre} tâche(s) à reprendre, ${actionnables.tachesBloquees} blocage(s) actionnable(s), ${actionnables.rhAffectationsPossibles} affectation(s) RH possible(s)${zoneBesoin ? ` · prochaine zone ${besoinLabel}` : ''}.`,
-        declencheur: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: needs.tachesOuvertes.length, tachesAReprendre: actionnables.tachesAReprendre, tachesBloquees: actionnables.tachesBloquees, rhAffectationsPossibles: actionnables.rhAffectationsPossibles, source: plan.source?.file || null, releve: plan.source?.releve || null },
+        motif: `Besoin mesuré : ${plan.pending.length} zone(s) en attente, ${mesuresAttendues} mesure(s) manquante(s), ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${needs.tachesOuvertes.length} tâche(s) d’agent ouverte(s), ${actionnables.tachesAReprendre} tâche(s) à reprendre, ${actionnables.tachesBloquees} blocage(s) actionnable(s), ${actionnables.rhAffectationsPossibles} affectation(s) RH possible(s), ${actionnables.tachesBacklogOuvertes || 0} tâche(s) du cahier ouverte(s) dont ${actionnables.tachesBacklogExecutables || 0} exécutable(s)${zoneBesoin ? ` · prochaine zone ${besoinLabel}` : ''}.`,
+        declencheur: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: needs.tachesOuvertes.length, tachesAReprendre: actionnables.tachesAReprendre, tachesBloquees: actionnables.tachesBloquees, rhAffectationsPossibles: actionnables.rhAffectationsPossibles, tachesBacklogOuvertes: actionnables.tachesBacklogOuvertes || 0, tachesBacklogExecutables: actionnables.tachesBacklogExecutables || 0, source: plan.source?.file || null, releve: plan.source?.releve || null },
         avant: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues },
         apres: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues },
         effet: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length },
@@ -225,6 +226,45 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     // a pu déclencher cette passe. S'il produit un effet, il est journalisé ; sinon la
     // passe est comptée sans effet et aucune décision de remplissage n'est écrite.
     if (!next) {
+      // 3 bis. Tâches ouvertes du cahier (lots 2 à 5) : une passe utile en exécute une,
+      // vérifie son critère réel, dépose une preuve OUTBOX et met l'avancement en base.
+      const backlogTasks = actionnables.tachesBacklogExecutables > 0 ? await villeBacklogActionnables(db).catch(() => []) : []
+      if (backlogTasks.length) {
+        const tacheBacklog = backlogTasks[0]
+        const resBacklog = await villeBacklogExecuterTache(db, env, tacheBacklog, { cycle: autoCycleId, at: Date.now() }).catch(e => ({ ok: false, motif: String(e?.message || e) }))
+        if (resBacklog.ok) {
+          await syncWorkspaceState(db, { force: true }).catch(() => {})
+          await villeHierarchyEnsure(db, { force: true }).catch(() => {})
+          const msg = `Tâche du cahier exécutée : ${resBacklog.task.label} (lot ${resBacklog.task.lot}) · vérificateur ${resBacklog.task.verif} vert · preuve OUTBOX ${resBacklog.outbox.nom} · coût ${resBacklog.execution.cout} ₳ · avancement ${resBacklog.progression.fait}/${resBacklog.progression.total}.`
+          await villeMarkActivity(db, tacheBacklog.agent || 'gongbu', {
+            status: 'done', action: 'Tâche du cahier exécutée', detail: msg, kind: 'cycle',
+            extra: { tache: resBacklog.task.tache, tache_id: resBacklog.task.id, outbox: resBacklog.outbox.id, cout: resBacklog.execution.cout },
+          }).catch(() => {})
+          await villeEdictCycleFeed(db, `Taizi · cycle autonome : ${msg}`, { cycle: true, autonome: true, nothing: false, tache: resBacklog.task.id, outbox: resBacklog.outbox, travaux: [{ tache: resBacklog.task.id, label: resBacklog.task.label }], livraisons: [resBacklog.outbox] })
+          await villeAutonomieCycleEnd(db, autoCycleId, {
+            statut: 'termine', resume: msg,
+            donnees: { nothing: false, tache: resBacklog.task.id, outbox: resBacklog.outbox.id, cout: resBacklog.execution.cout, progression: resBacklog.progression, preuve: resBacklog.preuve },
+          })
+          const compteurs = await villeAutonomiePasseUtile(db, { now: Date.now() })
+          return {
+            ok: true, nothing: false, message: msg, source: plan.source, date: plan.source?.releve, resumed,
+            tache: resBacklog.task.tache, tache_id: resBacklog.task.id, travaux: [{ tache: resBacklog.task.id, tache_numero: resBacklog.task.tache, label: resBacklog.task.label, verif: resBacklog.task.verif, ok: true }],
+            livraisons: [resBacklog.outbox], outbox: resBacklog.outbox, preuve: resBacklog.preuve, cout: resBacklog.execution.cout,
+            progression: resBacklog.progression, creations: [], compteurs, passe: 'utile',
+            autonome: { decisions: 1, promotions: 0, sanctions: 0, affectations: 0, mutations: 0, creations: 0, escalatees: reprise.escalades.length, refus: 0 },
+          }
+        }
+        await villeAutonomieLog(db, {
+          cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'cahier',
+          action: resBacklog.budget_bloque ? 'plafond_bloque' : 'echec_tache',
+          cible: tacheBacklog.id, cible_label: tacheBacklog.label, ref_tache: tacheBacklog.tache,
+          ref_mission: tacheBacklog.parent, ref_projet: 'cahier:lot:' + tacheBacklog.lot,
+          motif: `Tâche du cahier non terminée (${tacheBacklog.id}) : ${resBacklog.motif || '—'}.`,
+          declencheur: { source: 'ville_backlog', tache: tacheBacklog.id, verif: tacheBacklog.verif, budget_bloque: Boolean(resBacklog.budget_bloque) },
+          avant: { etat: 'ouverte' }, apres: { etat: 'ouverte', execution: resBacklog.execution?.id ?? null },
+          effet: { statut: resBacklog.budget_bloque ? 'bloquee_plafond' : 'echec', execution: resBacklog.execution?.id ?? null, cout: resBacklog.execution?.cout ?? null },
+        }).catch(() => {})
+      }
       const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
       const effetsReprise = resumed.length + reprise.relances.length + reprise.escalades.length
       const effetUtile = effetsReprise > 0 || (rh.decisions?.length || 0) > 0
@@ -232,7 +272,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         const passe = await villeAutonomiePasseSansEffet(db, {
           now: Date.now(),
           declencheur: { zonesEnAttente: 0, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: 0 },
-          motif: `aucune zone sans mesure, ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), aucune reprise ni décision RH réelle`,
+          motif: `aucune zone sans mesure, ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${actionnables.tachesBacklogOuvertes || 0} tâche(s) du cahier ouverte(s) dont ${actionnables.tachesBacklogExecutables || 0} exécutable(s), aucune reprise ni décision RH réelle`,
         })
         await villeAutonomieCycleEnd(db, autoCycleId, { statut: 'termine', resume: 'Passe sans effet : aucun travail réel produit.', donnees: { nothing: true, sansEffet: true, compteurs: passe.compteurs } })
         return { ok: true, nothing: true, sansEffet: true, passe: 'sans_effet', arret: passe.arret, compteurs: passe.compteurs, tache: null, travaux: [], livraisons: [], creations: [], resumed }

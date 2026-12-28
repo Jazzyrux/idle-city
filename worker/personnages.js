@@ -204,7 +204,13 @@ async function villeRunTools(db, env, ch, text, channel) {
   for (const intent of intents) {
     const connector = intent.connector
     const started = Date.now()
-    const log = async (output, ok) => { await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)', ch.id, 'outil', connector, JSON.stringify({ question: text.slice(0, 300), query: intent.query || '', channel }), String(output).slice(0, 900), ok, started, Date.now() - started).run() }
+    const log = async (output, ok, opts = {}) => await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind: 'outil', tool: connector,
+      input: { question: text.slice(0, 300), query: intent.query || '', channel },
+      output: String(output).slice(0, 900), ok, at: started, ms: Date.now() - started, bureau: ch.office || null,
+      facturer: opts.facturer ?? false, budget_bloque: Boolean(opts.budget_bloque), cout: opts.budget_bloque ? 0 : null,
+      detail: opts.detail || null,
+    }).catch(() => null)
     const known = ['istat', 'ckan', 'annuaire', 'observations', 'documents', 'connecteurs', 'mcp'].includes(connector)
     const allowed = known && (connector === 'mcp' ? (ch.tools || []).includes('mcp') : (ch.connectors || []).includes(connector))
     if (!allowed) {
@@ -218,21 +224,20 @@ async function villeRunTools(db, env, ch, text, channel) {
     }
     const droit = await villeDroitsVerifier(db, ch.id, connector, { contexte: 'outil ' + connector, par: ch.id })
     if (!droit.ok) {
-      await log(droit.motif, 0)
-      facts.push(droit.motif); tools.push({ connector, ok: false, refused: true, summary: droit.motif }); refusals.push(droit.motif)
+      await log(droit.motif, 0, { facturer: false, budget_bloque: droit.budget_bloque, detail: droit.budget_bloque ? 'plafond atteint' : 'droit refusé' })
+      facts.push(droit.motif); tools.push({ connector, ok: false, refused: true, budget_bloque: Boolean(droit.budget_bloque), summary: droit.motif }); refusals.push(droit.motif)
       continue
     }
     try {
       const result = await villeReadConnector(db, connector, intent.query)
-      const ms = Date.now() - started
-      await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)', ch.id, 'outil', connector, JSON.stringify({ question: text.slice(0, 300), query: intent.query || '', channel }), String(result.summary).slice(0, 900), 1, started, ms).run()
+      await log(result.summary, 1, { facturer: true, detail: 'exécution outil' })
       facts.push(`Résultat réel de l'outil ${connector} (appelé à l'instant) : ${result.summary}`)
       tools.push({ connector, ok: true, rows: result.rows || 0, summary: String(result.summary).slice(0, 400) })
       await villeRemember(db, ch.id, `Outil ${connector} : ${String(result.summary).slice(0, 300)}`, 'courte', 'outil:' + connector)
     } catch (error) {
       const message = error?.publicMessage || String(error?.message || error).slice(0, 240)
       const reason = `Outil « ${connector} » en échec : ${message}.`
-      await log(message, 0)
+      await log(message, 0, { facturer: true, detail: 'exécution outil en échec' })
       facts.push(reason); tools.push({ connector, ok: false, error: message, summary: reason })
     }
   }
@@ -272,9 +277,13 @@ async function villeModel(env, ch, history, question, context) {
 async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) {
   const posteChat = await villeDroitsVerifierPoste(db, ch.id, { contexte: 'chat ' + channel, par: ch.id })
   if (!posteChat.ok) {
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, 'chat', 'poste', JSON.stringify({ channel, question: String(text).slice(0, 200) }), posteChat.motif, 0, Date.now(), 0).run()
-    return { ok: false, status: 403, error: posteChat.motif }
+    await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind: 'chat', tool: 'poste', input: { channel, question: String(text).slice(0, 200) },
+      output: posteChat.motif, ok: false, at: Date.now(), ms: 0, bureau: ch.office || null, facturer: false,
+      budget_bloque: Boolean(posteChat.budget_bloque), cout: posteChat.budget_bloque ? 0 : null,
+      detail: posteChat.budget_bloque ? 'plafond atteint' : 'droit refusé',
+    }).catch(() => null)
+    return { ok: false, status: posteChat.budget_bloque ? 402 : 403, error: posteChat.motif, budget_bloque: Boolean(posteChat.budget_bloque) }
   }
   const allHistory = await villeHistory(db, channel, 12)
   // Le message en cours est déjà stocké : on ne le renvoie pas une seconde fois comme historique.
@@ -282,23 +291,38 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
   const baseContext = await villeContext(db, env, ch)
   const toolRun = await villeRunTools(db, env, ch, text, channel)
   const context = [toolRun.facts.join('\n'), baseContext].filter(Boolean).join('\n')
+  const budgetChat = await villeBudgetControle(db, { agent: ch.id, bureau: ch.office || null })
+  if (budgetChat.bloque) {
+    const ex = await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind: 'chat', tool: 'modele', input: { channel, question: String(text).slice(0, 200) },
+      output: budgetChat.motif, ok: false, at: Date.now(), ms: 0, bureau: ch.office || null, facturer: false,
+      budget_bloque: true, cout: 0, detail: 'plafond atteint avant le modèle',
+    }).catch(() => null)
+    return { ok: false, status: 402, error: budgetChat.motif, budget_bloque: true, execution: ex }
+  }
   const started = Date.now()
   try {
     const { text: modelAnswer, model } = await villeModel(env, ch, history, text, context)
     let answer = modelAnswer
     for (const refusal of toolRun.refusals) if (!answer.toLowerCase().includes('refus')) answer += '\n\n' + refusal
     const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: { contextUsed: Boolean(context), tools: toolRun.tools } })
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, 'modele', model, JSON.stringify({ question: text.slice(0, 300) }), answer.slice(0, 900), 1, started, Date.now() - started).run()
+    const exModele = await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind: 'modele', tool: model, input: { question: text.slice(0, 300) },
+      output: answer.slice(0, 900), ok: true, at: started, ms: Date.now() - started, bureau: ch.office || null, facturer: true,
+      detail: 'réponse modèle',
+    }).catch(() => null)
     await villeRemember(db, ch.id, `Échange : ${text.slice(0, 160)} → ${answer.slice(0, 240)}`, 'courte', 'chat:' + channel)
     const at = Date.now()
     await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?',
       JSON.stringify({ ...ch, status: 'done', lastAt: at, lastExecutionAt: at, lastAction: 'Chat · ' + String(text).slice(0, 80), lastOk: 1, lastResult: answer.slice(0, 200), history: [{ at, kind: 'chat', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
-    return { ok: true, message: msg }
+    return { ok: true, message: msg, cout: exModele?.cout ?? null }
   } catch (error) {
     const message = String(error?.message || error).slice(0, 240)
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, 'modele', ch.model || 'auto', JSON.stringify({ question: text.slice(0, 300) }), message, 0, started, Date.now() - started).run()
+    await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind: 'modele', tool: ch.model || 'auto', input: { question: text.slice(0, 300) },
+      output: message, ok: false, at: started, ms: Date.now() - started, bureau: ch.office || null, facturer: true,
+      detail: 'réponse modèle en échec',
+    }).catch(() => null)
     await villeAddMessage(db, { channel, personnage: ch.id, sender: 'systeme', role: 'assistant', body: `Réponse impossible : ${message}. Aucune réponse factice n'est affichée.`, kind: 'erreur', meta: { error: message } })
     return { ok: false, status: error?.status || 502, error: message }
   }
@@ -340,8 +364,8 @@ async function villeChat(db, env, body) {
     }
     const result = await villeRespond(db, env, ch, channel, text)
     const messages = await villeHistory(db, channel, 4)
-    if (!result.ok) return { status: result.status, body: { error: result.error, messages } }
-    return { status: 200, body: { ok: true, message: result.message, messages } }
+    if (!result.ok) return { status: result.status, body: { ok: false, error: result.error, budget_bloque: Boolean(result.budget_bloque), messages } }
+    return { status: 200, body: { ok: true, message: result.message, cout: result.cout ?? null, messages } }
   }
 
   // Canal de groupe : mention @Nom ou chef du bureau par défaut.
@@ -453,6 +477,7 @@ async function villeApi(req, env, url) {
       const approvals = (await sql(db, "SELECT * FROM ville_approbations WHERE status='pending' ORDER BY id DESC LIMIT 50").all()).results.map(a => ({ ...a, payload: JSON.parse(a.payload || '{}') }))
       return VILLE_JSON({ taches: tasks, approbations: approvals })
     }
+    { const starnet = await villeStarnetGet(db, pathname); if (starnet) return VILLE_JSON(starnet) }
     if (pathname === '/executions') {
       const executions = (await sql(db, 'SELECT * FROM ville_executions ORDER BY id DESC LIMIT 100').all()).results.map(e => ({ ...e, input: e.input ? JSON.parse(e.input) : null }))
       const livrables = (await sql(db, 'SELECT id,at,personnage,bureau,connector,query,summary,rows,run_id,file FROM ville_outputs ORDER BY id DESC LIMIT 50').all()).results
@@ -485,7 +510,7 @@ async function villeApi(req, env, url) {
 
   if (pathname === '/chat') {
     const r = await villeChat(db, env, body)
-    return r.status === 200 ? VILLE_JSON(r.body) : villeError(r.body.error || 'Échec', r.status)
+    return r.status === 200 ? VILLE_JSON(r.body) : Response.json({ ...r.body, error: r.body.error || 'Échec' }, { status: r.status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
   }
   if (pathname === '/mission') {
     const r = await runVilleMission(db, env, { personnage: body.personnage, connector: body.connector, query: body.query || '', mission: body.mission || '' })
@@ -565,6 +590,7 @@ async function villeApi(req, env, url) {
     const reply = await villeAddMessage(db, { channel: 'person:' + from.id, personnage: from.id, sender: from.id, role: 'assistant', body: `${to.name} (sous-agent) a terminé : ${mission.output.summary}`, kind: 'delegation', meta: { to: to.id, runId: mission.output.runId } })
     return VILLE_JSON({ ok: true, output: mission.output, reply })
   }
+  { const starnet = await villeStarnetPost(db, env, pathname, body); if (starnet) return starnet }
   if (pathname === '/droits/objet') {
     const r = await villeDroitsPoserObjet(db, { piece: body.piece, type: body.type, par: body.par || 'proprietaire', motif: body.motif || null })
     return r.ok ? VILLE_JSON(r) : villeError(r.error, r.status || 400)

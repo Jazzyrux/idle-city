@@ -7,11 +7,15 @@ const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;'
 const fin = v => typeof v === 'number' && Number.isFinite(v)
 const num = v => fin(v) ? v.toLocaleString('fr-FR') : null
 const asDate = t => { if (t == null || t === '') return null; const d = new Date(t); return Number.isFinite(d.getTime()) ? d : null }
-// Heure locale du visiteur avec son fuseau ; l'UTC reste lisible à côté.
+// Heure locale de Jules : UTC+11 fixe ; l'UTC reste lisible à côté en infobulle.
+const TZ_JULES = 'Etc/GMT-11', TZ_JULES_LABEL = 'UTC+11'
 const tzShort = d => {
-  try { return new Intl.DateTimeFormat('fr-FR', { timeZoneName: 'short' }).formatToParts(d).find(p => p.type === 'timeZoneName')?.value || '' } catch { return '' }
+  try {
+    const name = new Intl.DateTimeFormat('fr-FR', { timeZone: TZ_JULES, timeZoneName: 'short' }).formatToParts(d).find(p => p.type === 'timeZoneName')?.value || ''
+    return /11/.test(name) ? TZ_JULES_LABEL : (name || TZ_JULES_LABEL)
+  } catch { return TZ_JULES_LABEL }
 }
-const clock = t => { const d = asDate(t); return d ? [d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }), tzShort(d)].filter(Boolean).join(' ') : null }
+const clock = t => { const d = asDate(t); return d ? [d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: TZ_JULES }), tzShort(d)].filter(Boolean).join(' ') : null }
 const utcClock = t => { const d = asDate(t); return d ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'UTC' }) + ' UTC' : null }
 function age(ms) {
   if (!Number.isFinite(ms)) return null

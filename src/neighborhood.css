@@ -706,3 +706,15 @@ body.inside #note{top:calc(max(8px,env(safe-area-inset-top)) + 116px)}
 .actOrder h2{font-size:15px}
 .actOrder .ecranRow{padding:6px 8px!important;min-height:48px}
 @media(min-width:760px){.actNatureGrid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+/* ── StarNet · budget, recrutements, journal des exécutions dans l'écran unique ── */
+#ecranAir .btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:44px;padding:8px 12px;border-radius:10px;border:1px solid #335364;background:#102a38;color:#e6f3f0;font:600 12px system-ui;text-decoration:none;cursor:pointer;text-align:center}
+#ecranAir .btn.ghost{background:#16394a}
+#ecranAir .btn:hover{background:#1d4658}
+#ecranAir .pieceSection{margin-top:12px}
+#ecranAir .pieceForm{display:grid;gap:8px;margin:8px 0 12px}
+#ecranAir .pieceForm label{display:grid;gap:4px;font-size:12px;color:#bfe6e0}
+#ecranAir .pieceInput{width:100%;min-height:44px;padding:9px 11px;border-radius:10px;border:1px solid #335364;background:#0e2635;color:#f1fff9;font:inherit;font-size:16px}
+#ecranAir .pieceRecrQuestions{display:grid;gap:3px;margin:4px 0}
+#ecranAir .pieceFileActions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+@media(max-width:600px){#ecranAir .pieceInput{font-size:16px}}

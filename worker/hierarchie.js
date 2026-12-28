@@ -102,7 +102,9 @@ async function villeHierarchySignature(db) {
   const t = await sql(db, 'SELECT COUNT(*) n, COALESCE(MAX(maj),0) m FROM ville_edict_taches').first()
   const l = await sql(db, 'SELECT COUNT(*) n, COALESCE(MAX(at),0) m, COALESCE(MAX(id),\'\') i FROM ville_livraisons').first()
   const c = await sql(db, 'SELECT COUNT(*) n, COALESCE(SUM(cout),0) s FROM ville_edict_creations').first()
-  return [t?.n || 0, t?.m || 0, l?.n || 0, l?.m || 0, l?.i || '', c?.n || 0, c?.s || 0].join('|')
+  let b = null
+  try { b = await sql(db, 'SELECT COUNT(*) n, COALESCE(MAX(updated),0) m FROM ville_backlog').first() } catch {}
+  return [t?.n || 0, t?.m || 0, l?.n || 0, l?.m || 0, l?.i || '', c?.n || 0, c?.s || 0, b?.n || 0, b?.m || 0].join('|')
 }
 
 const __hDeliveryCache = new WeakMap()
@@ -127,6 +129,7 @@ function hTaskCache(db) {
 async function villeHierarchyCompute(db) {
   const now = Date.now()
   const org = villeOrg()
+  await villeBacklogEnsure(db, now).catch(() => null)
   const chars = await getPersonnages(db).catch(() => [])
   const charById = new Map(chars.map(c => [c.id, c]))
   const rules = await villeEdictRules(db).catch(() => ({}))
@@ -482,6 +485,79 @@ async function villeHierarchyCompute(db) {
     }
   }
 
+  // ── Cahier des charges · lots 2 à 5 : projets, missions, objectifs, tâches et sous-tâches ouverts ──
+  const backlogRows = await villeBacklogRows(db).catch(() => [])
+  if (backlogRows.length) {
+    const byId = new Map(backlogRows.map(r => [r.id, r]))
+    const bgTasks = backlogRows.filter(r => r.kind === 'tache')
+    const bgStats = villeBacklogStatsDepuis(backlogRows)
+    const parsePreuve = r => { try { return r.preuve ? JSON.parse(r.preuve) : null } catch { return null } }
+    const root = byId.get('cahier:lots')
+    if (root) {
+      putProject({
+        id: root.id, parent: null, kind: 'projet', label: root.label, source: root.source || 'cahier des charges · lots 2 à 5',
+        statut: root.etat === 'terminee' ? 'termine' : root.etat === 'en_cours' ? 'en_cours' : 'ouverte', etat: root.etat,
+        agent: null, budget: hBudgetFor(rules, org.bureaux.map(b => b.id)), zone: null, echeance: null,
+        progression: bgStats.taches ? bgStats.fait / bgStats.taches : null,
+        mesure: JSON.stringify({ cible: bgStats.taches, atteint: bgStats.fait, unite: 'tâches' }),
+        details: JSON.stringify({ source: 'ville_backlog', kinds: bgStats.etats, lots: bgStats.lots, ouvertes: bgStats.tachesOuvertes, executablesOuvertes: bgStats.tachesExecutablesOuvertes }),
+      })
+    }
+    for (const row of backlogRows.filter(r => r.kind === 'sous-projet')) {
+      const lt = bgStats.lots[row.lot] || { fait: 0, total: 0 }
+      putProject({
+        id: row.id, parent: 'cahier:lots', kind: 'sous-projet', label: row.label, source: row.source,
+        statut: row.etat === 'terminee' ? 'termine' : row.etat === 'en_cours' ? 'en_cours' : 'ouverte', etat: row.etat,
+        agent: row.agent || null, budget: hBudgetFor(rules, [row.bureau]), zone: null, echeance: null,
+        progression: lt.total ? lt.fait / lt.total : null,
+        mesure: JSON.stringify({ cible: lt.total, atteint: lt.fait, unite: 'tâches' }),
+        details: JSON.stringify({ source: 'ville_backlog', lot: row.lot, bureau: row.bureau, fait: lt.fait, total: lt.total }),
+      })
+    }
+    for (const row of backlogRows.filter(r => r.kind === 'mission')) {
+      const tasks = bgTasks.filter(t => t.parent === row.id)
+      const fait = tasks.filter(t => t.etat === 'terminee').length
+      const obj = byId.get(row.id + ':objectif')
+      const mesure = JSON.stringify({ cible: tasks.length, atteint: fait, unite: 'tâches', reste: tasks.length - fait })
+      putMission({
+        id: row.id, projet: row.parent, tache: null, label: row.label, bureau: row.bureau || null,
+        statut: row.etat, etat: row.etat, agent: row.agent || null, zone: null, source: row.source,
+        debut: row.created, fin: row.fin, resultat: `${fait}/${tasks.length} tâche(s) terminée(s) · ${tasks.filter(t => Number(t.executable) === 1 && t.etat !== 'terminee').length} exécutable(s) en attente`,
+        details: JSON.stringify({ source: 'ville_backlog', cahier: true, lot: row.lot, point: row.rang, cible: tasks.length, atteint: fait, executable: tasks.filter(t => Number(t.executable) === 1).length }),
+        mesure,
+      })
+      putObjective({
+        id: obj?.id || row.id + ':objectif', mission: row.id, label: obj?.label || ('Objectif · ' + row.label),
+        cible: tasks.length, atteint: fait, unite: 'tâches', source: obj?.source || row.source,
+        etat: obj?.etat || row.etat, agent: row.agent || null, zone: null, mesure,
+      })
+    }
+    for (const row of backlogRows.filter(r => r.kind === 'tache')) {
+      const pv = parsePreuve(row)
+      const outId = pv?.outbox?.id ?? null
+      putWork({
+        id: 'tache:' + row.tache, mission: row.parent, parent: null, kind: 'tache', tache: Number(row.tache), lot: row.lot ?? null, ordre: row.rang,
+        label: row.label, etat: row.etat, agent: row.agent || null, bureau: row.bureau || null, zone: null, source: row.source,
+        livraison: outId, livraisons: JSON.stringify(outId ? [outId] : []), debut: row.created, fin: row.fin,
+        resultat: pv ? `Vérificateur ${row.verif} vert · preuve OUTBOX ${pv.outbox?.nom || '—'} · exécution n°${pv.execution ?? '—'}` : (Number(row.executable) === 1 ? `Exécutable automatiquement · vérificateur ${row.verif}` : 'Tâche ouverte du cahier · réalisation manuelle'),
+        mesure: row.verif ? JSON.stringify({ verif: row.verif, outbox: pv?.outbox || null, cout: pv?.cout ?? null }) : null,
+      })
+    }
+    for (const row of backlogRows.filter(r => r.kind === 'sous-tache')) {
+      const task = byId.get(row.parent)
+      const pv = parsePreuve(row)
+      const outId = pv?.outbox?.id ?? null
+      putWork({
+        id: `sous:cahier:${row.tache}:${row.rang}`, mission: task?.parent || null, parent: 'tache:' + row.tache, kind: 'sous-tache',
+        tache: Number(row.tache), lot: row.lot ?? null, ordre: row.rang, label: row.label, etat: row.etat, agent: row.agent || null, bureau: row.bureau || null,
+        zone: null, source: row.source, livraison: outId, livraisons: JSON.stringify(outId ? [outId] : []),
+        debut: row.created, fin: row.fin,
+        resultat: pv ? `${row.verif} vérifié · preuve OUTBOX ${pv.outbox?.nom || '—'}` : (Number(row.executable) === 1 ? 'En attente de la passe de la boucle' : 'À réaliser'),
+        mesure: pv ? JSON.stringify({ verif: row.verif, outbox: pv.outbox }) : (row.verif ? JSON.stringify({ verif: row.verif }) : null),
+      })
+    }
+  }
+
   return { goal: goalRow, projects: [...projects.values()], missions: [...missions.values()], objectives: [...objectives.values()], works: [...works.values()] }
 }
 
@@ -550,7 +626,8 @@ function hRowObjective(r) {
 }
 function hRowWork(r) {
   if (!r) return null
-  return { ...r, etat: r.etat || null, agent: r.agent || null, zone: hStoredZone(r.zone), livraisons: hParse(r.livraisons, []), mesure: hParse(r.mesure, null), details: hParse(r.details, null) }
+  const lot = /^cahier · lot (\d+)/.exec(String(r.source || ''))?.[1]
+  return { ...r, etat: r.etat || null, agent: r.agent || null, lot: lot != null ? Number(lot) : null, zone: hStoredZone(r.zone), livraisons: hParse(r.livraisons, []), mesure: hParse(r.mesure, null), details: hParse(r.details, null) }
 }
 
 async function villeHierarchyMaps(db) {
@@ -731,6 +808,7 @@ async function villeHierarchyView(db) {
     ok: true, at: Date.now(), goal: hier.goal,
     projects: [...hier.projects.values()], missions: [...hier.missions.values()],
     objectives: [...hier.objectives.values()], tasks: [...hier.works.values()],
+    cahier: await villeBacklogStats(db).catch(() => null),
     counts: {
       projets: [...hier.projects.values()].filter(p => p.kind === 'projet').length,
       sousProjets: [...hier.projects.values()].filter(p => p.kind === 'sous-projet').length,

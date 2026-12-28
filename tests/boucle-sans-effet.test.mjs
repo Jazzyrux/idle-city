@@ -41,7 +41,7 @@ function fixture() {
 
 // Couvre tout le catalogue réel avec des lignes de livraison factuelles de test :
 // plus aucune zone sans mesure ni source non intégrée, donc plus aucun besoin actionnable.
-function seedFullCoverage(f) {
+async function seedFullCoverage(f) {
   const hooks = globalThis.__villeOrchTestHooks
   assert.ok(hooks?.villeAtlasZoneCatalog && hooks?.villeAtlasDeliveryId, 'hooks réels disponibles')
   const catalog = hooks.villeAtlasZoneCatalog()
@@ -71,13 +71,20 @@ function seedFullCoverage(f) {
   for (const [, json] of sourceKeys) {
     ins.bind('test-seed-source-' + (++i), 'test', JSON.stringify({ country: 'IT', type: 'country', code: 'IT' }), 0, 'source', new Date(now).toISOString(), json, 'source', 'hubu', null, 'test-seed.json', now).run()
   }
+  // Le backlog du cahier (lots 2 à 5) est la nouvelle source de besoin réelle : dans ce
+  // scénario « plus rien à faire », ses tâches exécutables sont déjà terminées.
+  const bg = globalThis.__villeBacklogTestHooks
+  assert.ok(bg?.villeBacklogEnsure && bg?.villeBacklogRafraichirEtats, 'hooks réels du backlog disponibles')
+  await bg.villeBacklogEnsure(f.DB)
+  f.DB.prepare("UPDATE ville_backlog SET etat='terminee', fin=? WHERE kind='tache' AND executable=1").bind(now).run()
+  await bg.villeBacklogRafraichirEtats(f.DB, now)
   return { catalogSize: catalog.length, measureIds }
 }
 
 test('Boucle · sans besoin réel, aucune décision de remplissage ni notation ; compteurs, arrêt daté et reprise avec du vrai travail', async () => {
   const f = fixture()
   try {
-    const seeded = seedFullCoverage(f)
+    const seeded = await seedFullCoverage(f)
     assert.ok(seeded.measureIds.length > 0)
     const before = {
       decisions: f.DB.prepare('SELECT COUNT(*) n FROM ville_autonomie_decisions').first().n,

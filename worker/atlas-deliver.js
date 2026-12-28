@@ -1464,7 +1464,42 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
   }
   if (kind === 'task') {
     const t = await sql(db, 'SELECT id,titre,etat,auteur,cree,maj,rapport,revue,plan,resultats FROM ville_edict_taches WHERE id=?', Number(cleanId)).first()
-    if (!t) return { ok: false, status: 404, error: 'Tâche inconnue : ' + cleanId }
+    if (!t) {
+      // Tâche du cahier (ville_backlog) sans ligne Édict : fiche réelle construite depuis la base.
+      await villeBacklogEnsure(db).catch(() => null)
+      const b = await sql(db, "SELECT * FROM ville_backlog WHERE tache=? AND kind='tache' LIMIT 1", Number(cleanId)).first()
+      if (!b) return { ok: false, status: 404, error: 'Tâche inconnue : ' + cleanId }
+      const hier = ctx.hier
+      let pv = null
+      try { pv = b.preuve ? JSON.parse(b.preuve) : null } catch {}
+      const mission = hier?.missions?.get(b.parent) || null
+      const objective = hier?.objectives?.get(b.parent + ':objectif') || null
+      const project = mission ? hier?.projects?.get(mission.projet) || null : null
+      const rootProject = project?.kind === 'sous-projet' && project.parent ? (hier?.projects?.get(project.parent) || null) : project
+      const works = [...(hier?.works?.values() || [])]
+      const work = works.find(w => w.id === 'tache:' + Number(cleanId)) || null
+      const subtasks = works.filter(w => w.parent === 'tache:' + Number(cleanId) && w.kind === 'sous-tache')
+      const hierarchie = {
+        goal: hier?.goal ? { id: hier.goal.id, label: hier.goal.label } : null,
+        project: rootProject ? { id: rootProject.id, label: rootProject.label } : null,
+        subproject: project?.kind === 'sous-projet' ? { id: project.id, label: project.label } : null,
+        mission: mission ? { id: mission.id, label: mission.label } : null,
+        objective: objective ? { id: objective.id, label: objective.label } : null,
+        task: { id: `tache:${Number(cleanId)}`, tache: Number(cleanId), label: b.label },
+        subtask: null,
+      }
+      return {
+        ok: true, kind, count: pv?.outbox ? 1 : 0, work, source: 'ville_backlog',
+        task: {
+          id: Number(cleanId), titre: b.label, etat: b.etat, auteur: b.agent || '', cree: b.created, maj: b.updated,
+          revue: '', rapport: work?.resultat || null, plan: [], resultats: [], verif: b.verif || null,
+          executable: Number(b.executable) === 1, lot: b.lot, preuve: pv,
+        },
+        deliveries: [], subtasks, hierarchie,
+        breadcrumbs: villeHierarchyCrumbs(hier || { goal: null, projects: new Map(), missions: new Map(), workByTache: new Map() }, mission?.projet, mission?.id, Number(cleanId)),
+        message: pv?.outbox ? '' : 'Tâche du cahier ouverte : aucune preuve OUTBOX pour le moment.',
+      }
+    }
     const list = deliveries.filter(d => d.task && d.task.id === Number(cleanId))
     const hier = ctx.hier
     const tNum = Number(cleanId)

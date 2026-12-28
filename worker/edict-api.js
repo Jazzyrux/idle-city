@@ -108,6 +108,7 @@ async function edictApi(req, env, url) {
   }
   if (req.method === 'GET' && pathname === '/autonomie') return VILLE_JSON(await villeAutonomieVue(db))
   if (req.method === 'GET' && pathname === '/droits') return VILLE_JSON(await villeDroitsView(db))
+  if (req.method === 'GET' && ['/budget', '/recrutements', '/executions'].includes(pathname)) { const starnet = await villeStarnetGet(db, pathname); if (starnet) return VILLE_JSON(starnet) }
   if (req.method === 'GET' && pathname === '/outbox') {
     const limit = Number(url.searchParams.get('limit') || 60)
     return VILLE_JSON(await villeOutboxView(db, { bureau: url.searchParams.get('bureau') || '', limit: Number.isFinite(limit) && limit > 0 ? Math.min(200, limit) : 60 }))
@@ -141,6 +142,7 @@ async function edictApi(req, env, url) {
   if (req.headers.get('x-city') !== '1' || !villeEdictOrigineOk(req, url)) return villeError('Origine refusée', 403)
   let body
   try { body = JSON.parse((await req.text()) || '{}') } catch { return villeError('Corps JSON illisible') }
+  { const starnet = await villeStarnetPost(db, env, pathname, body); if (starnet) return starnet }
   if (pathname === '/ordre') {
     const text = String(body?.text || '').trim()
     if (!text || text.length > 20000) return villeError('Message vide ou trop long (20000 caractères maximum)')

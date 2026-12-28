@@ -302,6 +302,10 @@ function objectifsView(d) {
   const missionByObjective = new Map(missions.map(m => [m.id, m]))
   const missionsShown = [...missions].sort((a, b) => (a.tache != null ? 0 : 1) - (b.tache != null ? 0 : 1))
   const objectivesShown = [...objectives].sort((a, b) => (missionByObjective.get(a.mission)?.tache != null ? 0 : 1) - (missionByObjective.get(b.mission)?.tache != null ? 0 : 1))
+  const allTasks = Array.isArray(h?.tasks) ? h.tasks : []
+  const backlogTasks = allTasks.filter(t => t.kind === 'tache' && String(t.source || '').startsWith('cahier'))
+  const backlogOrdered = [...backlogTasks].sort((a, b) => (a.etat === 'terminee' ? 1 : 0) - (b.etat === 'terminee' ? 1 : 0) || Number(a.lot || 0) - Number(b.lot || 0) || String(a.id).localeCompare(String(b.id)))
+  const cahier = h?.cahier || null
   const phases = Array.isArray(roadmap?.phases) ? roadmap.phases : []
   return `
   <article class="ecranCard">
@@ -335,7 +339,17 @@ function objectifsView(d) {
   <div class="ecranList">${missionsShown.slice(0, 30).map(m => linkRow('mission', m.id, m.label, `${hierarchyState(m.etat || m.statut)} · resp. ${dash(m.agent)} · mesure ${mesureShort(m.mesure)}${m.bureau ? ' · bureau ' + dash(m.bureau) : ''}${m.resultat ? ' · ' + String(m.resultat).slice(0, 90) : ''}`)).join('') || empty('Aucune mission réelle.')}</div>
   <h3 id="ecranObjectives">Objectifs mesurés</h3>
   <div class="ecranList">${objectivesShown.slice(0, 24).map(o => linkRow('objective', o.id, o.label, `${numDash(o.atteint)} / ${numDash(o.cible)} ${dash(o.unite)} · resp. ${dash(o.agent)}${o.zone?.key ? ' · ' + zoneName(o.zone) : ''} · ${dash(o.source)}`)).join('') || empty('Aucun objectif mesuré.')}</div>
-  <h3 id="ecranTaches">Tâches et sous-tâches</h3>
+  <h3 id="ecranTaches">Tâches et sous-tâches du cahier · lots 2 à 5</h3>
+  <p class="ecranMeta">Tâches ouvertes ${esc(countDash(cahier?.tachesOuvertes ?? null))} · terminées ${esc(countDash(cahier?.fait ?? null))} / ${esc(countDash(cahier?.taches ?? null))} · exécutables en attente ${esc(countDash(cahier?.tachesExecutablesOuvertes ?? null))}.</p>
+  <div class="ecranList">${backlogOrdered.slice(0, 48).map(t => {
+    const subs = allTasks.filter(w => w.kind === 'sous-tache' && w.parent === t.id)
+    return `<article class="ecranItem">
+      <div class="ecranItemTop"><button type="button" class="ecranChip" data-fiche="task:${esc(t.tache ?? '')}">Lot ${esc(dash(t.lot))} · ${esc(dash(t.label))}</button><span class="ecranTag">${esc(hierarchyState(t.etat))}</span></div>
+      <small>${esc(dash(t.agent))}${t.bureau ? ' · bureau ' + esc(t.bureau) : ''} · ${esc(dash(t.resultat))}</small>
+      ${subs.length ? `<ul class="ecranSubs">${subs.map(st => `<li><b>${esc(dash(st.label))}</b> · ${esc(hierarchyState(st.etat))}</li>`).join('')}</ul>` : `<small>Sous-tâches : ${DASH}</small>`}
+    </article>`
+  }).join('') || empty('Aucune tâche du cahier enregistrée.')}</div>
+  <h3 id="ecranTachesEdict">Tâches et sous-tâches Édict</h3>
   <div class="ecranList">${taches.slice(0, 20).map(t => {
     const plan = Array.isArray(t.plan) ? t.plan : []
     return `<article class="ecranItem">
@@ -360,6 +374,9 @@ function bureauxView(d) {
   const { map: prodAgents } = personStatus(d)
   const working = workingAgents(d)
   const workingByAgent = new Map(working.map(w => [w.agent?.id, w]))
+  const budget = d.droits?.budget || null
+  const bureauBudget = new Map((Array.isArray(budget?.bureaux) ? budget.bureaux : []).map(x => [x.bureau, x]))
+  const agentBudget = new Map((Array.isArray(budget?.agents) ? budget.agents : []).map(x => [x.id, x]))
   const buildings = []
   for (const b of bureaux) if (b.building && !buildings.some(x => x.name === b.building)) buildings.push({ name: b.building, bureaux: bureaux.filter(x => x.building === b.building) })
   return `
@@ -368,7 +385,8 @@ function bureauxView(d) {
   <div class="ecranList">${bureaux.map(b => {
     const pb = prodBureaux.get(b.id)
     const n = fin(pb?.count) ? pb.count : people.filter(p => p.office === b.id).length
-    return linkRow('bureau', b.id, b.label, `${[b.building, b.room].filter(Boolean).join(' · ') || DASH} · ${countDash(n)} agent(s)${b.mission ? ' · ' + String(b.mission).slice(0, 90) : ''}`)
+    const bb = bureauBudget.get(b.id)
+    return linkRow('bureau', b.id, b.label, `${[b.building, b.room].filter(Boolean).join(' · ') || DASH} · ${countDash(n)} agent(s)${b.mission ? ' · ' + String(b.mission).slice(0, 90) : ''}${bb ? ` · dépense ${budgetDash(bb.depense)} / ${budgetDash(bb.budget)} · reste ${budgetDash(bb.restant)}${bb.agentsBloques ? ' · ' + countDash(bb.agentsBloques) + ' plafonné(s)' : ''}` : ''}`)
   }).join('') || empty('Aucun bureau enregistré.')}</div>
   <h3>Bâtiments de la ville · ${esc(countDash(buildings.length || null))}</h3>
   <div class="ecranList">${buildings.map(bt => {
@@ -383,9 +401,10 @@ function bureauxView(d) {
   <h3 id="ecranAgents">Agents · ${esc(countDash(hasPeople ? people.length : null))}</h3>
   <div class="ecranList">${people.map(p => {
     const pa = prodAgents.get(p.id), w = workingByAgent.get(p.id)
+    const ab = agentBudget.get(p.id)
     const task = w?.task?.id != null ? `tâche n°${w.task.id}${w.task.titre ? ' · ' + w.task.titre : ''}` : DASH
     const zone = w?.zone?.key ? zoneName(w.zone) : DASH
-    return linkRow('agent', p.id, `${p.glyph || '●'} ${p.name}`, `${dash(p.role)} · ${dash(labels.get(p.office) || p.bureau)} · ${dash(p.room)} · ${dash(pa?.status || p.status)} · ${task} · ${zone}`)
+    return linkRow('agent', p.id, `${p.glyph || '●'} ${p.name}`, `${dash(p.role)} · ${dash(labels.get(p.office) || p.bureau)} · ${dash(p.room)} · ${dash(pa?.status || p.status)} · ${task} · ${zone}${ab ? ` · dépense ${budgetDash(ab.depense)} / ${budgetDash(ab.plafond)}${ab.bloque ? ' · plafond atteint' : ''}` : ''}`)
   }).join('') || empty('Aucun agent enregistré.')}</div>
   <h3>Qui travaille sur quoi</h3>
   <div class="ecranList">${working.slice(0, 12).map(a => `<article class="ecranItem">
