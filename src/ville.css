@@ -35,6 +35,8 @@
 .threadWho b{display:block;font-size:17px;line-height:1.25;color:#e8faf5;overflow-wrap:anywhere}
 .threadWho small{margin-top:2px;font-size:12px;color:#9fc6c7;line-height:1.35;overflow-wrap:anywhere}
 .thread{display:flex;flex-direction:column;gap:10px;overflow:auto;flex:1;min-height:120px;padding:4px 0}
+.threadLog{display:flex;flex-direction:column;gap:10px;flex:0 0 auto;min-height:0}
+#threadExtras{flex:0 0 auto}
 .msg{background:#143345;border:1px solid #21495a;border-radius:14px 14px 14px 4px;padding:9px 12px 10px;overflow-wrap:anywhere;max-width:90%;align-self:flex-start;flex:0 0 auto}
 .msg.mine{background:#1a514c;border-color:#2d7168;border-radius:14px 14px 4px 14px;align-self:flex-end}
 .msg.err{background:#3a2430;border-left:3px solid #ffc08f;max-width:100%}

@@ -62,6 +62,31 @@ async function api(path, body) {
 let dialog, mounted = false
 let state = { tab: 'personnages', char: null, channel: null, org: null, chars: [], canaux: [], taches: [], approbations: [], executions: [], livrables: [], modeles: null, edict: null, messages: [], memory: [], livraisons: null, busy: false, error: '', notice: '' }
 let refreshTimer = null
+let renderedKey = null
+const NEAR_BOTTOM_PX = 40
+
+const currentThreadKey = () => state.tab === 'thread' ? (state.char ? 'person:' + state.char : state.channel ? 'canal:' + state.channel : null) : null
+const viewScrollKey = () => state.tab === 'thread' ? currentThreadKey() : state.tab === 'ordonner' ? 'ordonner' : null
+const threadAtBottom = el => !!el && el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX
+const draftInCompose = () => {
+  const ta = dialog?.querySelector('#compose textarea')
+  return !!ta && (document.activeElement === ta || ta.value !== '')
+}
+function captureDraft() {
+  const ta = dialog?.querySelector('#compose textarea, #composeOrdonner textarea')
+  if (!ta) return null
+  return { view: renderedKey, form: ta.form?.id, value: ta.value, start: ta.selectionStart, end: ta.selectionEnd, focused: document.activeElement === ta }
+}
+function restoreDraft(draft) {
+  if (!draft || draft.view !== viewScrollKey()) return
+  const ta = dialog?.querySelector('#' + draft.form + ' textarea')
+  if (!ta) return
+  ta.value = draft.value
+  if (draft.focused) {
+    ta.focus({ preventScroll: true })
+    try { ta.setSelectionRange(draft.start, draft.end) } catch {}
+  }
+}
 
 function ensureDialog() {
   if (mounted) return
@@ -70,7 +95,7 @@ function ensureDialog() {
   dialog.id = 'parler'
   dialog.setAttribute('aria-label', 'Personnages et conversations')
   document.body.append(dialog)
-  dialog.addEventListener('close', () => { clearInterval(refreshTimer); refreshTimer = null; state.char = null; state.channel = null })
+  dialog.addEventListener('close', () => { clearInterval(refreshTimer); refreshTimer = null; state.char = null; state.channel = null; renderedKey = null })
   dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close() })
 }
 
@@ -118,7 +143,7 @@ async function load() {
   render()
 }
 
-async function refreshThread() {
+async function refreshThread({ forceBottom = false } = {}) {
   try {
     if (state.char) {
       const d = await api('/personnages?id=' + encodeURIComponent(state.char))
@@ -133,7 +158,32 @@ async function refreshThread() {
       state.messages = d.messages
     }
   } catch (e) { if (state.busy) return; state.error = e.message }
-  render()
+  // Rafraîchit le fil sans reconstruire le champ de saisie : brouillon, curseur et défilement restent intacts.
+  updateThreadDom({ forceBottom })
+}
+
+function updateThreadDom({ forceBottom = false } = {}) {
+  const key = currentThreadKey()
+  const ready = dialog?.open && state.tab === 'thread' && key && renderedKey === key && (!state.char || state.current?.id === state.char)
+  const thread = dialog?.querySelector('#thread')
+  const log = dialog?.querySelector('#threadLog')
+  if (!ready || !thread || !log) { render({ scroll: forceBottom ? 'bottom' : 'auto' }); return }
+  const active = document.activeElement
+  const editingPanel = !!(active && thread.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName))
+  const wasAtBottom = threadAtBottom(thread)
+  const prevTop = thread.scrollTop
+  const userWriting = draftInCompose()
+  if (!editingPanel) {
+    const group = !state.char
+    const ch = state.current
+    log.innerHTML = threadLogHtml(group, ch)
+    const extras = thread.querySelector('#threadExtras')
+    if (extras && !extras.querySelector('details[open]')) { extras.innerHTML = agentExtrasHtml(group, ch); bind() }
+  }
+  const alerts = dialog.querySelector('#threadAlerts')
+  if (alerts) alerts.innerHTML = alertsHtml()
+  if (forceBottom || (!editingPanel && wasAtBottom && !userWriting)) thread.scrollTop = thread.scrollHeight
+  else thread.scrollTop = prevTop
 }
 
 function messagesHtml(list, group = false, whoName = '') {
@@ -153,19 +203,19 @@ function messagesHtml(list, group = false, whoName = '') {
   }).join('')
 }
 
-function threadView() {
-  const group = !state.char
-  const ch = state.current
-  if (!group && !ch) return '<p>Chargement du personnage…</p>'
-  const canalLabel = state.canaux.find(c => c.id === state.channel)?.label || state.channel
-  const canal = state.canaux.find(c => c.id === state.channel)
-  const members = group && canal ? state.chars.filter(c => canal.members.includes(c.id)) : []
-  const connectors = (!group && ch) ? (ch.connectors || []) : []
-  const delegateTargets = (!group && ch && (ch.permissions || []).includes('delegate')) ? state.chars.filter(c => c.id !== ch.id && (c.connectors || []).length) : []
+const alertsHtml = () => `${state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}${state.notice ? `<p class="okline" role="status">${esc(state.notice)}</p>` : ''}`
+
+function threadLogHtml(group, ch) {
   const typing = state.busy ? `<div class="msg typing" role="status" aria-live="polite"><span class="typingDot" aria-hidden="true">●</span>${esc(group ? 'Un agent écrit…' : `${ch?.name || 'L’agent'} écrit…`)}</div>` : ''
-  const agentExtras = (!group && ch) ? (() => {
-    const liv = state.livraisons || { count: 0, items: [] }
-    return `<details class="tools chatMore"><summary>Outils et mémoire de ${esc(ch.name)}</summary><div class="chatMoreBody">
+  return messagesHtml(state.messages, group) + typing
+}
+
+function agentExtrasHtml(group, ch) {
+  if (group || !ch) return ''
+  const connectors = ch.connectors || []
+  const delegateTargets = (ch.permissions || []).includes('delegate') ? state.chars.filter(c => c.id !== ch.id && (c.connectors || []).length) : []
+  const liv = state.livraisons || { count: 0, items: [] }
+  return `<details class="tools chatMore"><summary>Outils et mémoire de ${esc(ch.name)}</summary><div class="chatMoreBody">
       <details class="tools"><summary>Mémoire longue · ${state.memory.length} repère(s)</summary>
         <ul class="mem">${state.memory.map(m => `<li><small>${esc(when(m.at))} · ${esc(m.kind)}</small> ${esc(m.body)} <button type="button" class="mini" data-forget="${m.id}">Oublier</button></li>`).join('') || '<li>Aucun repère.</li>'}</ul>
         <form data-form="remember"><input name="text" maxlength="400" placeholder="Ajouter un souvenir durable" aria-label="Souvenir"><button type="submit" class="mini">Mémoriser</button></form>
@@ -195,15 +245,23 @@ function threadView() {
       </details>
       <details class="tools"><summary>Livraisons ATLAS · ${liv.count}</summary>${liv.items.slice(0, 12).map(liveDeliveryButton).join('') || '<p class="muted">Aucune livraison ATLAS pour cet agent.</p>'}<button type="button" class="mini" data-fiche="agent:${esc(ch.id)}">Voir la fiche de l’agent</button></details>
     </div></details>`
-  })() : ''
+}
+
+function threadView() {
+  const group = !state.char
+  const ch = state.current
+  if (!group && !ch) return '<p>Chargement du personnage…</p>'
+  const canalLabel = state.canaux.find(c => c.id === state.channel)?.label || state.channel
+  const canal = state.canaux.find(c => c.id === state.channel)
+  const members = group && canal ? state.chars.filter(c => canal.members.includes(c.id)) : []
+  const extras = agentExtrasHtml(group, ch)
   return `
   <header class="threadTop">
     <button type="button" data-act="back" class="ghost back" aria-label="Retour aux agents">←</button>
     <div class="threadWho"><b>${group ? esc(canalLabel) : esc(ch.name)}</b><small>${group ? 'Canal de groupe · mentionnez @Nom' : esc([ch.role, ch.bureau, stateLabels[ch.status] || ch.status].filter(Boolean).join(' · '))}</small></div>
   </header>
-  <div id="thread" class="thread" role="log" aria-live="polite">${messagesHtml(state.messages, group)}${typing}${agentExtras}</div>
-  ${state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}
-  ${state.notice ? `<p class="okline" role="status">${esc(state.notice)}</p>` : ''}
+  <div id="thread" class="thread" role="log" aria-live="polite"><div id="threadLog" class="threadLog">${threadLogHtml(group, ch)}</div>${extras ? `<div id="threadExtras">${extras}</div>` : ''}</div>
+  <div id="threadAlerts">${alertsHtml()}</div>
   ${group ? `<div class="mentions">${members.map(m => `<button type="button" class="chip" data-mention="${esc(m.name)}">@${esc(m.name)}</button>`).join('')}</div>` : ''}
   <form id="compose" class="compose">
     <textarea name="text" rows="2" maxlength="1500" placeholder="${group ? 'Message au canal (mentionnez @Nom)…' : 'Écrire à ' + esc(ch?.name || '') + '…'}" aria-label="Message" ${state.busy ? 'disabled' : ''}></textarea>
@@ -218,8 +276,12 @@ async function refreshEdict() {
     const [e, m] = await Promise.all([api('/edict'), api('/messages?channel=person:taizi')])
     state.edict = e; state.messages = m.messages; state.error = ''
   } catch (e) { state.error = e.message }
+  if (state.tab !== 'ordonner') return
   const active = document.activeElement
-  if (state.tab === 'ordonner' && !(active && dialog.contains(active) && ['TEXTAREA', 'INPUT'].includes(active.tagName))) render()
+  const activeField = !!(active && dialog?.contains(active) && ['TEXTAREA', 'INPUT'].includes(active.tagName))
+  const draft = dialog?.querySelector('#composeOrdonner textarea')?.value || ''
+  // Ne redessine jamais l'onglet pendant la rédaction : le cahier collé reste intact.
+  if (!activeField && !draft) render()
 }
 function ordonnerView() {
   const e = state.edict
@@ -293,8 +355,15 @@ function listView() {
   return ''
 }
 
-function render() {
+function render({ scroll = 'auto' } = {}) {
   if (!dialog) return
+  const key = viewScrollKey()
+  const oldThread = dialog.querySelector('#thread')
+  const sameView = !!key && renderedKey === key && !!oldThread && (state.tab !== 'thread' || !state.char || state.current?.id === state.char)
+  const prevTop = oldThread ? oldThread.scrollTop : 0
+  const wasAtBottom = sameView && threadAtBottom(oldThread)
+  const userWriting = sameView && draftInCompose()
+  const draft = captureDraft()
   const tabs = [['ordonner', 'Ordonner'], ['personnages', 'Personnages'], ['canaux', 'Canaux'], ['taches', 'Tâches'], ['journal', 'Journal'], ['modeles', 'Modèles'], ['starnet', 'StarNet']]
   const inThread = state.tab === 'thread'
   dialog.innerHTML = `<div class="villeWrap ${inThread ? 'inThread' : ''}">
@@ -303,10 +372,16 @@ function render() {
     <main class="vbody">${state.tab === 'ordonner' ? ordonnerView() : inThread ? threadView() : listView()}</main>
     ${!inThread && state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}
   </div>`
+  renderedKey = viewScrollKey()
   bind()
   if (state.tab === 'starnet') mountStarNet(dialog.querySelector('#starnetMount'))
+  restoreDraft(draft)
   const thread = dialog.querySelector('#thread')
-  if (thread) thread.scrollTop = thread.scrollHeight
+  if (thread) {
+    // Défile vers le bas seulement après un envoi, à l'ouverture, ou si l'utilisateur y était déjà et n'écrit pas.
+    if (scroll === 'bottom' || !sameView || (wasAtBottom && !userWriting)) thread.scrollTop = thread.scrollHeight
+    else thread.scrollTop = prevTop
+  }
 }
 
 function bind() {
@@ -334,9 +409,10 @@ function bind() {
     e.preventDefault()
     const text = compose.elements.text.value.trim()
     if (!text || state.busy) return
+    compose.elements.text.value = ''
     state.busy = true; state.error = ''; state.notice = ''
     state.messages = [...state.messages, { id: 'local-' + Date.now(), channel: state.char ? 'person:' + state.char : state.channel, role: 'user', sender: 'proprietaire', body: text, kind: 'chat', model: null, at: Date.now(), meta: null }]
-    render()
+    render({ scroll: 'bottom' })
     try {
       const r = await api('/chat', state.char ? { channel: 'person:' + state.char, text } : { channel: state.channel, text })
       state.messages = r.messages || state.messages
@@ -346,15 +422,16 @@ function bind() {
     } catch (err) {
       state.error = err.message
       try { const d = state.char ? await api('/personnages?id=' + encodeURIComponent(state.char)) : await api('/messages?channel=' + encodeURIComponent(state.channel)); state.messages = d.messages || state.messages } catch {}
-    } finally { state.busy = false; render(); refreshThread().then(() => { const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight }) }
+    } finally { state.busy = false; render({ scroll: 'bottom' }); refreshThread({ forceBottom: true }) }
   }
   const ord = dialog.querySelector('#composeOrdonner')
   if (ord) ord.onsubmit = async e => {
     e.preventDefault()
     const text = ord.elements.text.value.trim()
     if (!text || state.busy) return
+    ord.elements.text.value = ''
     state.busy = true; state.error = ''; state.notice = 'Taizi lit votre message…'
-    render()
+    render({ scroll: 'bottom' })
     try {
       const r = await api('/edict/ordre', { text })
       state.messages = r.messages || state.messages
@@ -365,8 +442,7 @@ function bind() {
     } finally {
       state.busy = false
       try { state.edict = await api('/edict') } catch {}
-      render()
-      const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight
+      render({ scroll: 'bottom' })
       if (state.edict?.taches?.some(t => !['terminee', 'rejetee', 'bloquee', 'attribuee'].includes(t.etat))) setTimeout(() => { if (state.tab === 'ordonner' && dialog.open) refreshEdict() }, 3000)
     }
   }
@@ -388,7 +464,7 @@ function bind() {
       state.notice = 'Mission accomplie : ' + r.output.summary
       state.messages = r.messages || state.messages
       await loadCurrentChar()
-    } catch (err) { state.error = err.message } finally { state.busy = false; render(); const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight }
+    } catch (err) { state.error = err.message } finally { state.busy = false; render({ scroll: 'bottom' }) }
   }
   const delegate = dialog.querySelector('[data-form="delegate"]')
   if (delegate) delegate.onsubmit = async e => {
@@ -400,7 +476,7 @@ function bind() {
       const r = await api('/deleguer', { from: state.char, to: delegate.elements.to.value, mission: delegate.elements.mission.value.trim(), query: delegate.elements.mission.value.trim() })
       state.notice = 'Sous-agent terminé : ' + r.output.summary
       await loadCurrentChar()
-    } catch (err) { state.error = err.message } finally { state.busy = false; render(); refreshThread() }
+    } catch (err) { state.error = err.message } finally { state.busy = false; render({ scroll: 'bottom' }); refreshThread({ forceBottom: true }) }
   }
   const schedule = dialog.querySelector('[data-form="schedule"]')
   if (schedule) schedule.onsubmit = async e => {
