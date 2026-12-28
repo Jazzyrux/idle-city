@@ -350,8 +350,9 @@ async function villeModel(env, ch, history, question, context) {
     catch (error) { throw Object.assign(Error('Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160)), { status: 503 }) }
     if (!r?.ok) {
       let detail = ''
-      try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 180) } catch {}
+      try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
       if (r?.status === 504) throw Object.assign(Error(detail || 'Le modèle n’a pas répondu à temps (délai dépassé).'), { status: 504 })
+      if (/^tous les fournisseurs sont épuisés/i.test(detail)) throw Object.assign(Error(detail), { status: 503 })
       throw Object.assign(Error(detail ? 'Passerelle OpenClaw : ' + detail : 'Passerelle OpenClaw indisponible (HTTP ' + (r?.status ?? '—') + ').'), { status: 503 })
     }
     const data = await r.json().catch(() => null)

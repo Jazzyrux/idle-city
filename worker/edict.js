@@ -643,7 +643,11 @@ async function villeEdictJsonModel(env, ch, question, context) {
     lines.push('Message du propriétaire : ' + question)
     const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds uniquement en JSON valide, sans texte autour et sans balises Markdown.\n\n` + lines.join('\n')
     const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id })
-    if (!r?.ok) throw Object.assign(Error('Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
+    if (!r?.ok) {
+      let detail = ''
+      try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
+      throw Object.assign(Error(detail || 'Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
+    }
     const data = await r.json()
     const text = String(data?.choices?.[0]?.message?.content || '').trim()
     if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })

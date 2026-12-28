@@ -11,6 +11,7 @@ const AUTONOMIE_ACTION_LABELS = {
   creer_sous_agent: 'Sous-agent créé', relancer: 'Tâche relancée', redistribuer: 'Tâche redistribuée',
   escalader_jules: 'Escalade à Jules', constater: 'Constat de couverture', constater_besoin: 'Besoin mesuré', clore_bloquee: 'Blocage clos sans attente', auditer: 'Audit de nuit', approuver: 'Approbation du plan', distribuer: 'Distribution du plan',
   boucle_arretee: 'Boucle arrêtée sans effet', executer_tache: 'Tâche du cahier exécutée', plafond_bloque: 'Plafond de budget atteint', echec_tache: 'Tâche du cahier en échec',
+  bascule_fournisseur: 'Bascule de fournisseur', retour_fournisseur: 'Retour de fournisseur',
 }
 
 const AUTONOMIE_CATEGORIE_LABELS = {

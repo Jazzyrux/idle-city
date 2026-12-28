@@ -28,7 +28,11 @@ async function decide(a,prompt,call,fail){
   let result,answer,lastError='Modèle indisponible'
   if(call.gateway){
    const r=await call.gateway(a.i??a.profileId,request.messages)
-   if(!r.ok)fail('Modèle HTTP '+r.status)
+   if(!r.ok){
+    let detail=''
+    try{const e=await r.json();detail=String(e?.error?.message||(typeof e?.error==='string'?e.error:'')).trim().slice(0,180)}catch{}
+    fail(detail||'Modèle HTTP '+r.status)
+   }
    result=await r.json()
   }else{
    for(const {provider,model} of modelAttempts(call.env,request.model)){

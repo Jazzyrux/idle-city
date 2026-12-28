@@ -24,7 +24,11 @@ export function chatService(env,gateway){
   const session=typeof data.session==='string'&&/^[a-zA-Z0-9:_-]{1,100}$/.test(data.session)?data.session:('bureau-'+data.agent)
   const response=gateway?await gateway(data.agent,messages,{session}):await fetch(url,{method:'POST',redirect:'error',headers,signal:AbortSignal.timeout(25000),
    body:JSON.stringify({model:env.IDLE_DESK_MODEL,max_tokens:500,response_format:{type:'json_object'},messages})})
-  if(!response.ok)throw Error('Réponse du modèle HTTP '+response.status)
+  if(!response.ok){
+   let detail=''
+   try{const e=await response.json();detail=String(e?.error?.message||(typeof e?.error==='string'?e.error:'')).trim().slice(0,180)}catch{}
+   throw Error('Réponse du modèle HTTP '+response.status+(detail?' : '+detail:''))
+  }
   return chatJson((await response.json()).choices?.[0]?.message?.content)
  }
 }

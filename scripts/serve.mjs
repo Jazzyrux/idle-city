@@ -11,11 +11,13 @@ if(!AGENTS.url && !AGENTS.local && !process.env.IDLE_MODEL){
  AGENTS.turns=3
 }
 import {openClaw} from './gateway.mjs'
-const GATEWAY=openClaw(process.env)
-if(GATEWAY&&sextant)throw Error('OpenClaw exige le mode écosystème')
+import {inferenceGatewayFromEnv} from './inference.mjs'
 import {sessionPool,chatService} from './desk.mjs'
-const DESK_WEB=sextant?null:sessionPool(process.env),DESK_CHAT=sextant?null:chatService(process.env,GATEWAY)
 const DB=openDB(sextant?'.idle.sqlite':'.idle.sqlite.ecosystem')
+const INFERENCE=sextant?null:inferenceGatewayFromEnv(process.env,{db:DB})
+const GATEWAY=INFERENCE||openClaw(process.env)
+if(GATEWAY&&sextant)throw Error('OpenClaw exige le mode écosystème')
+const DESK_WEB=sextant?null:sessionPool(process.env),DESK_CHAT=sextant?null:chatService(process.env,GATEWAY)
 const services={DB,AGENTS,GATEWAY,DESK_CHAT,DESK_WEB}
 http.createServer(async(req,res)=>{
  try{
