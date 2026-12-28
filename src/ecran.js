@@ -9,6 +9,7 @@ import {
 import { renderEcranFiche, ficheAtlasUrl } from './outputs.js'
 import { autonomieViewHtml } from './autonomie.js'
 import { piecesOverviewHtml, pieceDetailHtml, outboxFileHtml, setPiecesFocus } from './pieces.js'
+import { activiteViewHtml } from './activite.js'
 
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const fin = v => typeof v === 'number' && Number.isFinite(v)
@@ -21,6 +22,7 @@ export const ECRAN_ATLAS_LABEL = 'Ouvrir dans ATLAS · production et ajouts'
 
 // Barre d'onglets : identifiants et libellés, jamais de chiffres figés.
 export const ECRAN_TABS = [
+  ['activite', 'Activité'],
   ['production', 'Production'],
   ['globe', 'Globe ATLAS'],
   ['objectifs', 'Objectifs'],
@@ -30,6 +32,7 @@ export const ECRAN_TABS = [
 
 // Routes réelles lues par l'écran (aucune donnée inventée, aucune route dupliquée).
 export const ECRAN_ROUTES = {
+  activite: '/api/ville/edict/activite',
   city: '/api/ville/city',
   production: '/api/ville/edict/production',
   hierarchie: '/api/ville/edict/hierarchie',
@@ -51,7 +54,7 @@ const FICHE_LABELS = {
   objective: 'Objectif', subtask: 'Sous-tâche', piece: 'Pièce', outbox: 'Fichier OUTBOX',
 }
 const detail = { stack: [], data: null, atlas: null, file: null, error: '', loading: false, seq: 0 }
-const ecranState = { dlg: null, body: null, data: null, loading: false, error: '', tab: 'production', filtre: 'toutes', timer: null, spin: null, globeLon: 10, seq: 0, agrandi: false }
+const ecranState = { dlg: null, body: null, data: null, loading: false, error: '', tab: 'activite', filtre: 'toutes', nature: 'tous', ordre: null, timer: null, spin: null, globeLon: 10, seq: 0, agrandi: false }
 
 async function getJson(url) {
   const r = await fetch(url, { cache: 'no-store' })
@@ -351,8 +354,9 @@ function decisionsView(d) {
 }
 
 // Rendu pur d'un onglet à partir des données d'API : testable sans navigateur.
-export function ecranView(tab, data) {
+export function ecranView(tab, data, ui = {}) {
   const d = data || {}
+  if (tab === 'activite') return activiteViewHtml(d.activite, { nature: ui?.nature || 'tous', ordre: ui?.ordre || null, taches: d.taches })
   if (tab === 'globe') return globeView(d)
   if (tab === 'objectifs') return objectifsView(d)
   if (tab === 'bureaux') return bureauxView(d)
@@ -497,14 +501,29 @@ function ensureEcran() {
   dlg.addEventListener('click', e => {
     const t = e.target
     const tab = t.closest('[data-ecran-tab]')
-    if (tab) { ecranState.tab = tab.dataset.ecranTab; resetDetail(); renderEcran(); return }
+    if (tab) { ecranState.tab = tab.dataset.ecranTab; ecranState.ordre = null; resetDetail(); renderEcran(); return }
+    const natureBtn = t.closest('[data-activite-nature]')
+    if (natureBtn) { e.stopPropagation(); ecranState.nature = natureBtn.dataset.activiteNature || 'tous'; ecranState.ordre = null; resetDetail(); renderEcran(); return }
+    const ordreOuvrir = t.closest('[data-ordre-ouvrir]')
+    if (ordreOuvrir) { e.stopPropagation(); dlg.close(); window.dispatchEvent(new CustomEvent('open-ville', { detail: { tab: 'ordonner' } })); return }
+    const ordreBack = t.closest('[data-ordre-back]')
+    if (ordreBack) { e.stopPropagation(); ecranState.ordre = null; renderEcran(); return }
+    const ordreOpen = t.closest('[data-ordre-open]')
+    if (ordreOpen) {
+      e.stopPropagation()
+      const id = ordreOpen.dataset.ordreOpen
+      const part = ordreOpen.dataset.ordrePart
+      ecranState.tab = 'activite'; ecranState.nature = 'tous'; resetDetail()
+      ecranState.ordre = { id, part: part != null && part !== '' ? part : null }
+      renderEcran(); return
+    }
     if (t.closest('[data-ecran-toggle-size]')) {
       ecranState.agrandi = !ecranState.agrandi
       dlg.classList.toggle('ecranAgrandi', ecranState.agrandi)
       renderEcran()
       return
     }
-    if (t.closest('[data-ecran-close]')) { dlg.close(); return }
+    if (t.closest('[data-ecran-close]')) { dlg.close(); window.dispatchEvent(new CustomEvent('activite-refresh')); return }
     if (t.closest('[data-ecran-refresh]')) { refreshEcran(); if (detail.stack.length) loadDetail(); return }
     const back = t.closest('[data-fiche-back]') || t.closest('[data-pieces-back]')
     if (back) {
@@ -597,7 +616,7 @@ function renderEcran() {
       ${ECRAN_TABS.map(([id, label]) => `<button type="button" role="tab" data-ecran-tab="${esc(id)}" aria-selected="${known === id}" aria-pressed="${known === id}">${esc(label)}</button>`).join('')}
     </nav>
     <p class="ecranStatus ${ecranState.error ? 'errline' : ''}" role="status">${esc(status)}</p>
-    <main class="ecranBody" id="ecranBody" aria-live="polite">${detail.stack.length ? detailView() : ecranView(known, d)}</main>`
+    <main class="ecranBody" id="ecranBody" aria-live="polite">${detail.stack.length ? detailView() : ecranView(known, d, { nature: ecranState.nature, ordre: ecranState.ordre })}</main>`
   const nb = ecranState.body.querySelector('#ecranBody')
   if (nb) nb.scrollTop = keepTop
   startSpin()
@@ -619,6 +638,7 @@ export function openEcran(tab = null, opts = {}) {
   if (!ecranState.dlg) return
   if (opts.filtre) ecranState.filtre = opts.filtre
   if (tab && ECRAN_TABS.some(([id]) => id === tab)) ecranState.tab = tab
+  ecranState.ordre = null
   // show() non modal : pas de ::backdrop, la ville reste visible et cliquable derrière.
   if (!ecranState.dlg.open) { ecranState.agrandi = false; ecranState.dlg.classList.remove('ecranAgrandi'); ecranState.dlg.show() }
   resetDetail()

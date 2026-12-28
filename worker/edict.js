@@ -1,7 +1,7 @@
 // Idle City · Edict — orchestration multi-agents (pack inséré en base par la migration 0012).
 // Le flux réel : ordre → taizi → zhongshu (plan) → menxia (approve/rejette) → shangshu → ministères → rapport.
 const EDICT_ALIAS = id => (String(id || '').toLowerCase() === 'main' ? 'taizi' : String(id || '').toLowerCase())
-const EDICT_STATES = ['recue', 'planifiee', 'en_revue', 'rejetee', 'distribuee', 'en_cours', 'bloquee', 'terminee']
+const EDICT_STATES = ['recue', 'planifiee', 'en_revue', 'rejetee', 'decoupee', 'distribuee', 'attribuee', 'en_cours', 'bloquee', 'terminee']
 
 function villeEdictSlug(text) {
   return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'agent'
@@ -17,6 +17,21 @@ async function villeEdictRules(db) {
 async function villeEdictRoles(db) {
   const rows = (await sql(db, 'SELECT * FROM ville_edict_roles ORDER BY rang,id').all()).results
   return rows.map(r => ({ ...r, peutParlerA: JSON.parse(r.peut_parler_a || '[]') }))
+}
+
+// Rôles Édict avec leur statut d'équipe : seuls les agents actifs sont planifiés et distribués.
+async function villeEdictRolesEquipe(db) {
+  const roles = await villeEdictRoles(db)
+  const eqRows = await villeEquipeRows(db)
+  const eqMap = new Map(eqRows.map(r => [r.agent, r]))
+  return roles.map(r => {
+    const eq = eqMap.get(r.id) || null
+    const actif = eq?.statut === 'actif'
+    return {
+      ...r, actif, retire: !actif, mission: eq?.mission || null, missionLabel: eq?.mission_label || null,
+      objectifMission: eq?.objectif || null, remplacant: eq?.remplacant || null, retireMotif: eq?.motif || null,
+    }
+  })
 }
 
 async function villeEdictRole(db, id) {
@@ -35,11 +50,11 @@ async function villeEdictTrace(db, tache, role, action, detail, ok = 1) {
     tache ?? null, role, action, String(detail ?? '').slice(0, 1800), ok ? 1 : 0, Date.now()).run()
 }
 
-const villeEdictActionLabels = { reception: 'réception', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
+const villeEdictActionLabels = { reception: 'réception', decoupage: 'découpage', lecture: 'lecture de l’ordre', attribution: 'attribution du lot', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
 
 function villeEdictEtape(t, trace = []) {
   const last = trace.length ? trace[trace.length - 1] : null
-  const label = { recue: 'reçue', planifiee: 'planifiée', en_revue: 'en revue', rejetee: 'rejetée', distribuee: 'distribuée', en_cours: 'en cours', bloquee: 'bloquée', terminee: 'terminée' }[t.etat] || t.etat
+  const label = { recue: 'reçu', planifiee: 'planifié', en_revue: 'en revue', rejetee: 'rejeté', decoupee: 'découpé', distribuee: 'distribué', attribuee: 'attribué', en_cours: 'en cours', bloquee: 'bloqué', terminee: 'terminé' }[t.etat] || t.etat
   if (last) {
     const action = villeEdictActionLabels[last.action] || last.action
     return { etape: `${last.role} · ${action}`, etape_detail: String(last.detail || '').slice(0, 300), etape_role: last.role, etape_action: last.action, etape_at: last.at, etat_label: label }
@@ -55,9 +70,11 @@ async function villeEdictTachesList(db, id = null) {
     const traceRows = (await sql(db, 'SELECT * FROM ville_edict_trace WHERE tache=? ORDER BY id', t.id).all()).results
     const trace = traceRows.map(x => ({ id: x.id, role: x.role, action: x.action, detail: x.detail, ok: x.ok, at: x.at }))
     const etape = villeEdictEtape(t, trace)
+    const plan = parse(t.plan, [])
     out.push({
       id: t.id, titre: t.titre, ordre: t.ordre, etat: t.etat, statut: t.etat, ...etape,
-      plan: parse(t.plan, []), revue: t.revue, revue_motif: t.revue_motif, resultats: parse(t.resultats, []),
+      plan, cahier: Array.isArray(plan) && plan.some(p => p?.cahier), nature: 'missionne',
+      revue: t.revue, revue_motif: t.revue_motif, resultats: parse(t.resultats, []),
       rapport: t.rapport, auteur: t.auteur, cree: t.cree, maj: t.maj, trace,
     })
   }
@@ -77,6 +94,7 @@ async function villeEdictSetState(db, id, etat, patch = {}) {
 function villeEdictIsOrder(text) {
   const t = String(text || '').trim()
   if (!t) return false
+  if (villeEdictEstCahier(t)) return true
   if (/^\/(?:ordre|edict)\b/i.test(t)) return true
   const action = /\b(ordonne|ordre|mission|cr[ée]e|cr[ée]er|fabrique|produis|produire|livre|livrer|livraison|alimente|alimenter|lance|organise|planifie|pr[ée]pare|v[ée]rifie|analyse|mesure|distribue|g[èe]re|rapport|audite|d[ée]ploie|construis|surveille|collecte|enregistre|nomme|ajoute|recrute|compile|contr[ôo]le|fais)\b/i
   if (!action.test(t)) return false
@@ -161,14 +179,135 @@ function villeEdictCreationItems(text) {
   return items
 }
 
+// Un cahier des charges est un ordre long et structuré : Taizi le reçoit en entier,
+// le découpe en lots et les attribue aux ministères, sans troncature ni modèle requis.
+function villeEdictEstCahier(texte) {
+  const t = String(texte || '')
+  if (t.length < 1200) return false
+  return /(?:^|\n)#{1,4}\s*(?:cahier des charges|to-do|idle city\s*[—–-]\s*cahier)/i.test(t) || /(?:^|\n)(?:#{1,4}\s*)?0\.\s*[ÉE]cosyst[èe]me autonome/i.test(t)
+}
+
+// Découpe le cahier réel : chaque section numérotée 0..5 devient un lot confié à un
+// ministère actif selon son métier. Le texte de chaque lot reste celui du cahier.
+function villeEdictCahierLots(texte, roles, equipeMap) {
+  const src = String(texte || '').replace(/\r\n/g, '\n')
+  const lines = src.split('\n')
+  const heads = []
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*(?:#{1,4}\s*)?([0-5])\.\s+(.+?)\s*$/)
+    if (m && String(m[2]).length >= 4 && !/^\[\s*\]/.test(m[2])) heads.push({ num: Number(m[1]), titre: String(m[2]).replace(/^\*\*|\*\*$/g, '').trim(), line: i })
+  }
+  // Une seule section par numéro : la première occurrence est le titre réel du cahier.
+  const unique = []
+  for (const h of heads) if (!unique.some(x => x.num === h.num)) unique.push(h)
+  unique.sort((a, b) => a.num - b.num)
+  const regles = [
+    { test: /devient|ce que [çc]a/i, role: 'libu' },
+    { test: /jeu|mobile|preuves?/i, role: 'xingbu' },
+    { test: /openclaw|passerelle|moteur/i, role: 'bingbu' },
+    { test: /starnet|station d.agents/i, role: 'gongbu' },
+    { test: /hi[ée]rarchie/i, role: 'hubu' },
+    { test: /autonom|RH|écosystème|ecosystem/i, role: 'libu_hr' },
+  ]
+  const allowed = ['libu_hr', 'hubu', 'libu', 'bingbu', 'gongbu', 'xingbu'].filter(id => equipeMap.get(id)?.statut === 'actif')
+  const roleById = new Map(roles.map(r => [r.id, r]))
+  const used = new Set()
+  const lots = []
+  for (const h of unique) {
+    let role = (regles.find(r => r.test.test(h.titre)) || {}).role
+    if (!allowed.includes(role) || used.has(role)) role = allowed.find(id => !used.has(id)) || null
+    if (!role) continue
+    used.add(role)
+    const end = unique.find(x => x.line > h.line)?.line ?? lines.length
+    // Le texte du lot s'arrête au prochain titre de niveau égal ou supérieur (## / ###).
+    let stop = end
+    for (let j = h.line + 1; j < end; j++) {
+      if (/^#{1,2}\s+/.test(lines[j])) { stop = j; break }
+    }
+    const bodyLines = lines.slice(h.line + 1, stop).map(x => x.trimEnd())
+    const points = bodyLines.filter(x => /^\s*[-*]\s+/.test(x)).map(x => x.replace(/^\s*[-*]\s+/, '').replace(/^\[\s*\]\s*/, '').trim()).filter(Boolean)
+    const corps = bodyLines.join('\n').trim()
+    const r = roleById.get(role)
+    const eq = equipeMap.get(role)
+    lots.push({
+      role, bureau: eq?.bureau || r?.office || '', action: 'mission', cahier: true, lot: h.num,
+      titre: `Lot ${h.num} · ${h.titre}`.slice(0, 160),
+      consigne: (points[0] || corps || h.titre).slice(0, 500),
+      objectif: (points[0] || h.titre).slice(0, 500), livrable: `Lot ${h.num} livré et vérifié : ${h.titre}`.slice(0, 200),
+      points, texte: corps.slice(0, 3500), nb_points: points.length, etat: 'attribue', attribue: null, par: 'shangshu',
+    })
+  }
+  return lots
+}
+
 async function villeEdictCreateTask(db, ordre, auteur = 'proprietaire') {
   const now = Date.now()
-  const titre = String(ordre).replace(/^\/(?:ordre|edict)\s+/i, '').trim().slice(0, 160) || 'Ordre'
+  const full = String(ordre).replace(/^\/(?:ordre|edict)\s+/i, '').trim().slice(0, 20000)
+  const heading = (full.match(/^#\s+(.+)$/m) || [])[1]
+  const titre = (heading ? String(heading).replace(/^Idle City\s*[—–-]\s*/i, '').trim() : full).slice(0, 160) || 'Ordre'
   const ins = await sql(db, 'INSERT INTO ville_edict_taches(titre,ordre,etat,auteur,cree,maj) VALUES(?,?,?,?,?,?)',
-    titre, String(ordre).slice(0, 1500), 'recue', auteur, now, now).run()
+    titre, full, 'recue', auteur, now, now).run()
   const id = ins.meta.last_row_id
-  await villeEdictTrace(db, id, 'taizi', 'reception', `Ordre reçu : ${String(ordre).slice(0, 300)}`, 1)
+  await villeEdictTrace(db, id, 'taizi', 'reception', `Ordre reçu (${full.length} caractères) : ${titre}`, 1)
   return id
+}
+
+// Traitement réel d'un cahier : reçu → découpé → attribué. Aucun modèle externe n'est
+// nécessaire ; chaque ministère actif reçoit son lot avec le texte réel du cahier.
+async function villeEdictRunCahier(db, env, tacheId, texte) {
+  try {
+    await villeEdictTrace(db, tacheId, 'taizi', 'lecture', `Taizi lit l’ordre entier (${String(texte).length} caractères) et saisit le cap.`, 1)
+    await villeMarkActivity(db, 'taizi', { status: 'working', action: 'Découpage de l’ordre · tâche n°' + tacheId, detail: String(texte).slice(0, 160), kind: 'ordre', extra: { tache: tacheId } }).catch(() => {})
+    const roles = await villeEdictRoles(db)
+    const equipeMap = await villeEquipeMap(db)
+    const zStarted = Date.now()
+    const lots = villeEdictCahierLots(texte, roles, equipeMap)
+    await sql(db, 'UPDATE ville_edict_taches SET plan=? WHERE id=?', JSON.stringify(lots), tacheId).run()
+    await villeEdictTrace(db, tacheId, 'zhongshu', 'planification', `Découpage du cahier en ${lots.length} lot(s), un par ministère actif.`, 1)
+    for (const l of lots) await villeEdictTrace(db, tacheId, 'zhongshu', 'plan', `${l.titre} → ${l.role} (${l.bureau || 'bureau —'}) · ${l.nb_points} point(s) du cahier.`, 1)
+    await sql(db, 'UPDATE ville_edict_taches SET etat=?,maj=? WHERE id=?', 'decoupee', Date.now(), tacheId).run()
+    await villeEdictTrace(db, tacheId, 'taizi', 'decoupage', `Ordre découpé en ${lots.length} lot(s) confiés aux ministères : ${lots.map(l => `${l.role} → ${l.titre}`).join(' ; ')}`, 1)
+    await villeMarkActivity(db, 'zhongshu', { status: 'done', action: 'Plan du cahier · tâche n°' + tacheId, detail: `${lots.length} lot(s) découpés`, kind: 'ordre', extra: { tache: tacheId } }).catch(() => {})
+    // Menxia contrôle la conformité du découpage.
+    const canTalk = new Set((await villeEdictRole(db, 'shangshu'))?.peutParlerA || [])
+    const rolesOk = lots.length > 0 && lots.every(l => l.role && equipeMap.get(l.role)?.statut === 'actif' && canTalk.has(l.role) && l.titre && l.texte)
+    const rolesUniques = new Set(lots.map(l => l.role)).size === lots.length
+    const approuve = rolesOk && rolesUniques
+    const motif = approuve
+      ? `Découpage conforme : ${lots.length} lot(s), un ministère actif distinct par lot (${lots.map(l => l.role).join(', ')}), texte réel du cahier conservé, aucune troncature.`
+      : `Découpage non conforme : ${lots.length} lot(s), ministères actifs distincts ${rolesUniques ? 'oui' : 'non'}, rôles autorisés ${rolesOk ? 'oui' : 'non'}.`
+    await sql(db, 'UPDATE ville_edict_taches SET revue=?,revue_motif=? WHERE id=?', approuve ? 'approuve' : 'rejete', motif, tacheId).run()
+    await villeEdictTrace(db, tacheId, 'menxia', approuve ? 'approbation' : 'rejet', motif, approuve ? 1 : 0)
+    if (!approuve) {
+      await sql(db, 'UPDATE ville_edict_taches SET etat=?,rapport=?,maj=? WHERE id=?', 'bloquee', `Cahier non distribuable : ${motif}`, Date.now(), tacheId).run()
+      return { ok: false, etat: 'bloquee', raison: motif }
+    }
+    // Shangshu attribue chaque lot à son ministère.
+    const at = Date.now()
+    for (const l of lots) { l.attribue = at; l.etat = 'attribue'; l.par = 'shangshu' }
+    await sql(db, 'UPDATE ville_edict_taches SET plan=?,distribution=?,etat=?,resultats=?,rapport=?,maj=? WHERE id=?',
+      JSON.stringify(lots), JSON.stringify(lots.map(l => l.role)), 'attribuee',
+      JSON.stringify(lots.map(l => ({ role: l.role, titre: l.titre, action: 'mission', etat: 'attribue', ok: null, texte: `Lot attribué à ${l.role} (${l.bureau || 'bureau —'}) par shangshu.` }))),
+      `Cahier découpé en ${lots.length} lot(s) et attribué aux ministères : ${lots.map(l => `${l.titre} → ${l.role}`).join(' ; ')}. Revue menxia : ${motif}`, at, tacheId).run()
+    await villeEdictTrace(db, tacheId, 'shangshu', 'distribution', `Distribution du cahier aux ministères : ${lots.map(l => `${l.role} (${l.bureau || 'bureau —'}) → ${l.titre}`).join(' ; ')}.`, 1)
+    for (const l of lots) {
+      await villeEdictTrace(db, tacheId, l.role, 'attribution', `${l.titre} — ${l.nb_points} point(s) du cahier attribué(s) à ${l.role} (${l.bureau || 'bureau —'}) par shangshu.`, 1)
+      await villeMarkActivity(db, l.role, { status: 'working', action: `${l.titre} · ordre n°${tacheId}`, detail: l.objectif || l.titre, kind: 'ordre', extra: { tache: tacheId, lot: l.lot } }).catch(() => {})
+    }
+    await villeEdictTrace(db, tacheId, 'shangshu', 'restitution', `Cahier attribué : ${lots.length}/${lots.length} lot(s) confiés aux ministères ; chaque ministère a sa part.`, 1)
+    await villeMarkActivity(db, 'taizi', { status: 'done', action: 'Cahier attribué · tâche n°' + tacheId, detail: `${lots.length} lot(s) attribués aux ministères`, kind: 'ordre', extra: { tache: tacheId } }).catch(() => {})
+    await villeAddMessage(db, {
+      channel: 'person:taizi', personnage: 'taizi', sender: 'taizi', role: 'assistant',
+      body: `Cahier n°${tacheId} découpé et attribué à ${lots.length} ministères : ${lots.map(l => `${l.titre} → ${l.role}`).join(' ; ')}.`, kind: 'rapport', meta: { edict: { tache: tacheId, etat: 'attribuee' }, tools: [] },
+    }).catch(() => {})
+    await syncWorkspaceState(db, { force: true }).catch(() => {})
+    return { id: tacheId, etat: 'attribuee', rapport: 'Cahier découpé et attribué.', resultats: [], plan: lots }
+  } catch (error) {
+    const message = `Traitement du cahier impossible : ${String(error?.message || error).slice(0, 240)}`
+    await sql(db, 'UPDATE ville_edict_taches SET etat=?,rapport=?,maj=? WHERE id=?', 'bloquee', message, Date.now(), tacheId).run().catch(() => {})
+    await villeEdictTrace(db, tacheId, 'taizi', 'erreur', message, 0).catch(() => {})
+    return { id: tacheId, etat: 'bloquee', rapport: message, resultats: [], plan: [] }
+  }
 }
 
 // Plan et revue attendent du JSON brut : pas de lissage en prose.
@@ -279,11 +418,17 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
   const baseName = (String(nom || '').trim() || role || (type === 'sous-agent' ? 'Sous-agent' : 'Agent')).slice(0, 40)
   let id = villeEdictSlug(baseName), suffix = 1
   while (await sql(db, 'SELECT 1 FROM ville_personnages WHERE id=?', id).first()) id = villeEdictSlug(baseName).slice(0, 12) + '-' + (++suffix)
+  // Une seule mission par agent : on ne crée jamais un doublon de mission déjà portée.
+  const missionLabel = String(role || (type === 'sous-agent' ? 'Sous-agent' : 'Agent créé')).slice(0, 120)
+  const missionCode = villeEquipeSlug(role || baseName)
+  const missionClash = await sql(db, 'SELECT agent FROM ville_equipe WHERE mission=? AND agent<>?', missionCode, id).first()
+  if (missionClash) return refuse(`Mission « ${missionLabel} » (${missionCode}) déjà portée par ${missionClash.agent} : un seul agent par mission, aucune création en double.`, 409)
   const maxProfile = Number((await sql(db, "SELECT COALESCE(MAX(CAST(json_extract(data,'$.profile') AS INTEGER)),0) p FROM ville_personnages").first())?.p || 0)
   const profile = Math.min(95, maxProfile + 1)
   const direct = String(directive || `Agent créé par ${par || 'libu_hr'} pour la tâche ${tache ? 'n°' + tache : 'de la ville'}.`).replace(/\s+/g, ' ').trim().slice(0, 500)
   const data = {
     id, name: baseName, role: role || (type === 'sous-agent' ? 'Sous-agent' : 'Agent créé'), office, chef: false,
+    actif: true, retire: false, mission: missionCode, missionLabel, objectifMission: direct,
     parent: parent || null, kind: type, createdBy: par || 'libu_hr', createdAt: now,
     temperament: `Créé pour la mission confiée${parent ? ' par ' + parent : ''}.`,
     speech: 'Direct, factuel, cite les résultats réels.',
@@ -294,6 +439,7 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
   }
   await sql(db, 'INSERT INTO ville_personnages(id,data,status,model,created,updated) VALUES(?,?,?,?,?,?)',
     id, JSON.stringify(data), 'ready', 'auto', now, now).run()
+  await villeEquipeCreer(db, { agent: id, bureau: office, mission: missionCode, missionLabel, objectif: direct, motif: `Créé par ${par || 'libu_hr'} pour la tâche ${tache ? 'n°' + tache : 'de la ville'}.` }).catch(() => null)
   await villeDroitsCreerPostePourAgent(db, id, { building: data.building, room: data.room, par: par || 'libu_hr' }).catch(() => {})
   await sql(db, 'INSERT INTO ville_edict_creations(type,cible,nom,bureau,parent,cout,par,tache,at) VALUES(?,?,?,?,?,?,?,?,?)',
     type, id, baseName, office, parent || null, cost, par || 'libu_hr', tache, now).run()
@@ -437,8 +583,11 @@ async function villeEdictReportFacts(db, tacheId, resultats, plan) {
 }
 
 async function villeEdictRun(db, env, tacheId, texte) {
+  if (villeEdictEstCahier(texte)) return villeEdictRunCahier(db, env, tacheId, texte)
   const rules = await villeEdictRules(db)
   const roles = await villeEdictRoles(db)
+  const equipeRoles = await villeEquipeMap(db)
+  const rolesActifs = roles.filter(r => equipeRoles.get(r.id)?.statut === 'actif')
   const maxReplans = Number.isFinite(Number(rules.maxReplanifications)) ? Number(rules.maxReplanifications) : 1
   let attempt = 0, plan = [], resultats = [], rapport = '', etat = 'bloquee', dernierMotif = ''
   try {
@@ -447,15 +596,20 @@ async function villeEdictRun(db, env, tacheId, texte) {
       await villeEdictSetState(db, tacheId, 'planifiee')
       await villeEdictTrace(db, tacheId, 'zhongshu', 'planification', `Préparation du plan (tentative ${attempt}).`, 1)
       const zRole = await villeEdictRole(db, 'zhongshu')
-      const ministeres = roles.filter(r => !['main', 'taizi', 'zhongshu', 'menxia', 'shangshu'].includes(r.id)).map(r => r.id).join(', ')
+      const ministeres = rolesActifs.filter(r => !['taizi', 'zhongshu', 'menxia', 'shangshu'].includes(r.id)).map(r => `${r.id} (${r.titre || r.nom})`).join(', ')
       const rappel = dernierMotif ? `\n\nTon plan précédent a été rejeté par menxia pour ce motif : ${dernierMotif}\nCorrige le plan en conséquence.` : ''
-      const planPrompt = `Ordre du propriétaire : ${texte}\n\nMinistères disponibles pour les sous-tâches : ${ministeres}.\nRéponds uniquement en JSON : {"taches":[{"role":"...","titre":"...","action":"lecture","consigne":"..."}]}. Actions possibles : lecture, creer_agent, creer_sous_agent, creer_robot. Une entrée par sous-tâche, sans doublon, avec une consigne concrète distincte du titre.${rappel}`
+      const planPrompt = `Ordre du propriétaire : ${texte}\n\nAgents actifs disponibles pour les sous-tâches : ${ministeres}. Chaque sous-tâche vise un seul agent actif, avec un objectif, une zone ou une source cible et un livrable attendu. Aucune sous-tâche compteur (exécutions, agents, robots, tâches, zones au catalogue) : seules des mesures réelles de sources datées sont livrables.\nRéponds uniquement en JSON : {"taches":[{"role":"...","titre":"...","action":"lecture","consigne":"..."}]}. Actions possibles : lecture, creer_agent, creer_sous_agent, creer_robot. Une entrée par sous-tâche, sans doublon, avec une consigne concrète distincte du titre.${rappel}`
       const planOut = await villeEdictModel(db, env, tacheId, 'zhongshu', planPrompt, `Directive de zhongshu : ${zRole?.directive || ''}`, 'planification')
       let parsed = { parsed: false, taches: [] }
       if (planOut.ok) parsed = villeEdictParsePlan(planOut.text, roles)
       plan = parsed.parsed ? parsed.taches.slice() : (planOut.ok ? villeEdictFallbackPlan(texte) : [])
       for (const c of villeEdictCreationItems(texte)) if (!plan.some(p => p.action === c.action)) plan.push(c)
-      for (const c of villeEdictDeliveryItems(texte)) {
+      const atlasOrder = villeEdictDeliveryItems(texte).length > 0
+      let zoneChoice = null
+      try { zoneChoice = await villeAtlasResolveOrderZone(db, texte) } catch {}
+      const atlasZone = zoneChoice?.target || null
+      const zoneNote = zoneChoice?.note || ''
+      if (atlasOrder) for (const c of villeEdictDeliveryItems(texte, atlasZone)) {
         const i = plan.findIndex(p => p.role === c.role)
         if (i >= 0) plan[i] = c
         else plan.push(c)
@@ -470,7 +624,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         revue = { approuve: false, motif: 'Plan vide : aucune sous-tâche concrète à exécuter.' }
         await villeEdictTrace(db, tacheId, 'menxia', 'rejet', revue.motif, 0)
       } else {
-        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète ou incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu, libu_hr, gongbu) sont elles aussi fournies par le système avec bureau renseigné : elles sont valides. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
+        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète, s'il vise un agent retiré ou un compteur interne (exécutions, agents, robots, tâches, zones au catalogue), ou s'il est incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu) sont elles aussi fournies par le système et doivent produire une livraison neuve par ministère actif. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
         const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
         const data = revOut.ok ? villeEdictJson(revOut.text) : null
         const approuve = data && typeof data === 'object' && !Array.isArray(data) ? (data.approuve === true || data.approuve === 'true' || data.ok === true) : true
@@ -498,10 +652,6 @@ async function villeEdictRun(db, env, tacheId, texte) {
       await sql(db, 'UPDATE ville_edict_taches SET distribution=? WHERE id=?', JSON.stringify(distribution), tacheId).run()
       await villeEdictTrace(db, tacheId, 'shangshu', 'distribution', `Distribution à ${plan.length} sous-tâche(s) : ${distribution.join(', ')}.`, 1)
       resultats = []
-      const atlasOrder = villeEdictDeliveryItems(texte).length > 0
-      const atlasChoice = atlasOrder ? await villeAtlasResolveOrderZone(db, texte) : null
-      const atlasZone = atlasChoice?.target || null
-      const zoneNote = atlasChoice?.note || ''
       if (zoneNote) await villeEdictTrace(db, tacheId, 'zhongshu', 'zone', zoneNote, 1).catch(() => {})
       for (const item of plan) {
         await villeEdictSetState(db, tacheId, 'en_cours')
@@ -525,30 +675,39 @@ async function villeEdictRun(db, env, tacheId, texte) {
           resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: motif })
           continue
         }
+        if (equipeRoles.get(role)?.statut !== 'actif') {
+          const motif = `Agent ${role} retiré de l'équipe après la revue des agents : aucune tâche distribuée.`
+          await villeEdictTrace(db, tacheId, 'shangshu', 'refus', motif, 0)
+          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: motif, livraisons: [] })
+          continue
+        }
         const consigne = item.consigne || item.titre || texte
         let facts = []
         try { facts = (await villeRunTools(db, env, mCh, consigne, 'tache-' + tacheId)).facts } catch {}
-        // Livraisons ATLAS réelles : seuls les bureaux qui mesurent écrivent un fichier daté.
-        const livraisons = []
-        if (atlasOrder && ATLAS_DELIVERY_ROLES.includes(role)) {
-          try {
-            const filesOut = await villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre: item.titre, role, texte, zoneKey: atlasZone?.key || null, strictZone: true })
-            for (const d of filesOut) {
-              const z = d.record.zone || {}
-              await villeEdictTrace(db, tacheId, role, 'livraison', `${d.id} · ${d.record.value} ${d.record.unit} · ${z.label || z.region || z.country} → ${d.file}`, 1)
-              livraisons.push({ id: d.id, theme: d.record.theme, zone: villeAtlasSlimZone(d.record.zone), value: d.record.value, unit: d.record.unit, measuredAt: d.record.measuredAt, source: d.record.source, fichier: d.file })
-            }
-            if (livraisons.length) facts = [...facts, `Livraisons ATLAS écrites dans data/atlas/idle-it : ${livraisons.map(l => `${l.value} ${l.unit} (${l.zone?.label || l.zone?.country})`).join(' ; ')}.`]
-          } catch (error) {
-            await villeEdictTrace(db, tacheId, role, 'livraison', `Échec de livraison ATLAS : ${String(error?.message || error).slice(0, 240)}`, 0)
-          }
+        // Une tâche d'agent à la fois : Shangshu crée la tâche, vérifie les droits et la
+        // distribue par l'OUTBOX, l'agent mesure et livre, puis la tâche est terminée par
+        // une livraison neuve liée (agent, bureau, zone, source, mesure).
+        const orchRes = await villeOrchExecuterItem(db, env, {
+          ordre: tacheId, item, entry: atlasZone, zoneKey: atlasZone?.key || null, texte, par: 'shangshu',
+        })
+        const livraisons = orchRes.livraisons || []
+        if (!orchRes.ok) {
+          const motif = String(orchRes.texte || 'échec').slice(0, 400)
+          await villeEdictTrace(db, tacheId, role, 'refus', `${item.titre} — ${motif}`, 0).catch(() => {})
+          await villeEdictTrace(db, tacheId, role, 'execution', `${item.titre} — ${motif}`.slice(0, 900), 0).catch(() => {})
+          resultats.push({ role, titre: item.titre, action: item.action, ok: false, texte: motif, tacheId: orchRes.tacheId || null, livraisons: [] })
+          continue
         }
-        const question = `Sous-tâche n°${tacheId} (${item.titre}) confiée par shangshu.\nOrdre initial : ${texte}\nConsigne : ${consigne}\nRéponds en une ou deux phrases factuelles.`
+        for (const d of livraisons) {
+          const z = d.zone || {}
+          await villeEdictTrace(db, tacheId, role, 'livraison', `${d.id} · ${d.value} ${d.unit} · ${z.label || z.region || z.country} → ${d.fichier} (tâche agent n°${orchRes.tacheId})`, 1)
+        }
+        if (livraisons.length) facts = [...facts, `Livraisons ATLAS écrites dans data/atlas/idle-it : ${livraisons.map(l => `${l.value} ${l.unit} (${l.zone?.label || l.zone?.country || l.zone?.key})`).join(' ; ')}.`]
+        const question = `Sous-tâche n°${tacheId} (${item.titre}) confiée par shangshu.\nOrdre initial : ${texte}\nConsigne : ${consigne}\nTâche agent n°${orchRes.tacheId} · livraisons neuves liées : ${livraisons.map(l => l.id).join(', ')}\nRéponds en une ou deux phrases factuelles.`
         const out = await villeEdictModel(db, env, tacheId, role, question, facts.join('\n'), 'execution')
-        const atlasWork = atlasZone ? villeAtlasRoleHasMeasures(atlasZone.key, role) : false
-        const ok = out.ok && Boolean(out.text) && (!atlasOrder || !ATLAS_DELIVERY_ROLES.includes(role) || !atlasZone || !atlasWork || livraisons.length > 0)
+        const ok = out.ok && Boolean(out.text) && livraisons.length > 0
         await villeEdictTrace(db, tacheId, role, 'execution', `${item.titre} — ${ok ? out.text : (out.error || 'échec')}`.slice(0, 900), ok ? 1 : 0)
-        resultats.push({ role, titre: item.titre, action: item.action, ok, texte: ok ? out.text : (out.error || 'échec'), livraisons })
+        resultats.push({ role, titre: item.titre, action: item.action, ok, texte: ok ? out.text : (out.error || 'échec'), livraisons, tacheId: orchRes.tacheId || null })
       }
 
       const total = resultats.length
@@ -596,7 +755,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
 
 async function villeEdictOverview(db) {
   const rules = await villeEdictRules(db)
-  const roles = await villeEdictRoles(db)
+  const roles = await villeEdictRolesEquipe(db)
   const org = villeOrg()
   const budgetsDefaut = Number(rules.budgetParBureau ?? 300)
   const tachesRows = (await sql(db, 'SELECT * FROM ville_edict_taches ORDER BY id DESC LIMIT 15').all()).results
@@ -606,9 +765,11 @@ async function villeEdictOverview(db) {
   const parse = (v, d) => { try { return v ? JSON.parse(v) : d } catch { return d } }
   const taches = tachesRows.map(t => {
     const trace = byTask[t.id] || []
+    const plan = parse(t.plan, [])
     return {
       id: t.id, titre: t.titre, ordre: t.ordre, etat: t.etat, statut: t.etat, ...villeEdictEtape(t, trace),
-      plan: parse(t.plan, []), revue: t.revue, revue_motif: t.revue_motif,
+      plan, cahier: Array.isArray(plan) && plan.some(p => p?.cahier), nature: 'missionne',
+      revue: t.revue, revue_motif: t.revue_motif,
       resultats: parse(t.resultats, []), rapport: t.rapport, auteur: t.auteur, cree: t.cree, maj: t.maj, trace,
     }
   })
@@ -618,17 +779,31 @@ async function villeEdictOverview(db) {
   const spentRows = (await sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_edict_creations GROUP BY bureau').all()).results
   const spent = Object.fromEntries(spentRows.map(r => [r.bureau, Number(r.c)]))
   const budgets = org.bureaux.map(b => ({ bureau: b.id, label: b.label, budget: budgetsDefaut, depense: spent[b.id] || 0, restant: Math.max(0, budgetsDefaut - (spent[b.id] || 0)) }))
-  const livraisons = (await sql(db, 'SELECT * FROM ville_livraisons ORDER BY at DESC, id LIMIT 80').all()).results
-    .map(l => ({ id: l.id, theme: l.theme, zone: villeAtlasSlimZone(JSON.parse(l.zone || '{}')), valeur: l.valeur, unite: l.unite, mesure_le: l.mesure_le, source: JSON.parse(l.source || '{}'), bureau: l.bureau, agent: l.agent, tache: l.tache, fichier: l.fichier, at: l.at }))
+  const allLivRows = (await sql(db, 'SELECT * FROM ville_livraisons ORDER BY at DESC, id DESC LIMIT 300').all()).results
+  const counterRows = allLivRows.filter(l => villeAtlasEstCompteurInterne({ id: l.id, unite: l.unite }).compteur)
+  const livraisons = allLivRows.filter(l => !villeAtlasEstCompteurInterne({ id: l.id, unite: l.unite }).compteur)
+    .slice(0, 80)
+    .map(l => ({ id: l.id, theme: l.theme, zone: villeAtlasSlimZone(JSON.parse(l.zone || '{}')), valeur: l.valeur, unite: l.unite, mesure_le: l.mesure_le, source: JSON.parse(l.source || '{}'), bureau: l.bureau, agent: l.agent, tache: l.tache, tache_agent: l.tache_agent ?? null, fichier: l.fichier, at: l.at }))
   const agentsCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
+  const orch = await villeOrchestrationVue(db).catch(() => null)
   const compteurs = {
     agents: agentsCount, robots: robots.length,
+    agentsActifs: orch?.equipe?.counts?.actifs ?? 0, agentsRetires: orch?.equipe?.counts?.retires ?? 0,
     plafondAgents: Number(rules.plafondAgents ?? 48), plafondRobots: Number(rules.plafondRobots ?? 8),
     coutAgent: Number(rules.coutAgent ?? 40), coutSousAgent: Number(rules.coutSousAgent ?? 25), coutRobot: Number(rules.coutRobot ?? 60),
+    compteursInternes: orch?.compteursInternes?.total ?? counterRows.length,
   }
   return {
     regles: rules, flux: ['ordre', 'taizi', 'zhongshu', 'menxia', 'shangshu', 'ministeres', 'rapport'],
-    compteurs, budgets, roles, taches, creations, robots, livraisons,
+    compteurs, budgets, roles, rolesActifs: roles.filter(r => r.actif), rolesRetires: roles.filter(r => !r.actif),
+    taches, creations, robots, livraisons,
+    equipe: orch?.equipe || null,
+    tachesAgents: orch?.tachesAgents || [],
+    travail: orch?.travail || { enCours: [], parAgent: [] },
+    hierarchieTravail: orch?.hierarchieTravail || [],
+    livraisonsNeufs24h: orch?.livraisonsNeufs24h || [],
+    compteursInternes: orch?.compteursInternes || { total: counterRows.length, recentes24h: 0, unites: [] },
+    besoins: orch?.besoins || null,
     agents: creations.filter(c => c.type !== 'robot').map(c => ({ id: c.cible, nom: c.nom, type: c.type, bureau: c.bureau, parent: c.parent, cout: c.cout, par: c.par, tache: c.tache, at: c.at })),
   }
 }

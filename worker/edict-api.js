@@ -6,6 +6,15 @@ async function villeEdictOrderReply(db, env, text) {
   // Conversation simple : Taizi répond en son nom, sans créer de tâche.
   if (!villeEdictIsOrder(text)) return villeChat(db, env, { channel, text })
   const started = Date.now()
+  const cahier = villeEdictEstCahier(text)
+  // Anti-doublon : un même cahier déjà enregistré n'est pas recréé une seconde fois.
+  if (cahier) {
+    const deja = await sql(db, 'SELECT id,etat FROM ville_edict_taches WHERE ordre=? ORDER BY id LIMIT 1', text.trim().slice(0, 20000)).first()
+    if (deja) {
+      const messages = await villeHistory(db, channel, 6)
+      return { status: 200, body: { ok: true, deja: true, tache: deja.id, etat: deja.etat, cahier: true, message: { body: `Cahier déjà enregistré sous la tâche n°${deja.id} (${deja.etat}).` }, messages } }
+    }
+  }
   await villeAddMessage(db, { channel, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
   let tacheId
   try { tacheId = await villeEdictCreateTask(db, text, 'proprietaire') } catch { tacheId = null }
@@ -19,7 +28,9 @@ async function villeEdictOrderReply(db, env, text) {
   if (villeEdictDeliveryItems(text).length) {
     try { zoneNote = (await villeAtlasResolveOrderZone(db, text))?.note || '' } catch {}
   }
-  const answer = `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.${zoneNote ? ' ' + zoneNote : ''}`
+  const answer = cahier
+    ? `Cahier des charges reçu en entier (${text.length} caractères) et enregistré sous la tâche réelle n°${tacheId}. Taizi le découpe et le distribue aux ministères ; l’avancement se voit dans l’écran Activité.`
+    : `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.${zoneNote ? ' ' + zoneNote : ''}`
   const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind: 'ordre', meta: { edict: { tache: tacheId, etat: 'recue' }, tools: [] } })
   await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
     ch.id, 'ordre', 'edict', JSON.stringify({ question: text.slice(0, 300), tache: tacheId }), answer, 1, started, Date.now() - started).run()
@@ -27,7 +38,7 @@ async function villeEdictOrderReply(db, env, text) {
   await villeMarkActivity(db, ch.id, { status: 'done', action: 'Ordre reçu · tâche n°' + tacheId, detail: text.slice(0, 200), kind: 'ordre', extra: { tache: tacheId } }).catch(() => {})
   // Lancement en arrière-plan, sans bloquer la réponse HTTP.
   setTimeout(() => { villeEdictRunSafe(db, env, tacheId, text).catch(() => {}) }, 0)
-  return { status: 200, body: { ok: true, message: msg, tache: tacheId, etat: 'recue', messages: await villeHistory(db, channel, 6) } }
+  return { status: 200, body: { ok: true, message: msg, tache: tacheId, etat: 'recue', cahier, messages: await villeHistory(db, channel, 6) } }
 }
 
 // L'origine d'un POST est acceptée si elle est celle de la requête (accès direct)
@@ -50,17 +61,39 @@ function villeEdictOrigineOk(req, url) {
 async function edictApi(req, env, url) {
   const db = env.DB
   await ensureVille(db)
-  // Les directives du pack Édict font foi : elles sont resynchronisées en base.
+  // Les directives du pack Édict sont resynchronisées en base, complétées par la mission
+  // propre de l'équipe : rôles actifs seulement, aucun compteur interne dans les planifications.
   try {
     const pack = JSON.parse(files['/data/ville/edict.json'])
+    const equipeRows = await villeEquipeRows(db)
+    const eqById = new Map(equipeRows.map(r => [r.agent, r]))
+    const actifs = equipeRows.filter(r => r.statut === 'actif').map(r => `${r.agent} (${r.mission_label})`).join(', ')
     for (const r of pack.roles || []) {
+      let directive = String(r.directive || '')
+      const eq = eqById.get(r.id)
+      if (r.id === 'zhongshu') directive = `Tu planifies pour l'équipe active : ${actifs}. Chaque sous-tâche cite un agent actif, un bureau, un objectif, une zone ou une source cible et un livrable attendu. N'inclus jamais de compteur interne (exécutions, agents, robots, tâches, zones au catalogue) : seules des mesures réelles de sources datées sont livrables. Pour ATLAS, le plan couvre les ministères qui mesurent réellement la zone (hubu, bingbu, libu).`
+      if (r.id === 'menxia') directive = `Tu contrôles chaque plan avant distribution. Refuse tout plan vide, sans consigne concrète, visant un agent retiré ou un compteur interne (exécutions, agents, robots, tâches, zones au catalogue). Vérifie que chaque sous-tâche promet une livraison neuve vérifiable avec sa provenance. Réponds uniquement en JSON {"approuve":true|false,"motif":"..."}. Pour ATLAS, tu vérifies que le plan produit des livraisons réelles par les bureaux.`
+      if (r.id === 'shangshu') directive = `Tu distribues une tâche à la fois par les droits et l'OUTBOX. Chaque tâche finit par une livraison neuve liée à l'agent, au bureau, à la zone, à la source et à la mesure ; sans livraison neuve, tu refuses de clore la tâche. Puis tu compiles le rapport réel. Pour ATLAS, tu comptes les livraisons réellement écrites et tu les cites dans le rapport.`
+      if (eq && eq.statut === 'actif') directive += ` Ta mission propre : ${eq.objectif}`
       await sql(db, 'UPDATE ville_edict_roles SET nom=?,titre=?,directive=?,office=?,peut_parler_a=?,profil=? WHERE id=?',
-        r.name, r.titre, r.directive, r.office, JSON.stringify(r.peutParlerA || []), Number(r.profile) || 0, r.id).run()
+        r.name, r.titre, directive, r.office, JSON.stringify(r.peutParlerA || []), Number(r.profile) || 0, r.id).run()
+      const prow = await sql(db, 'SELECT data FROM ville_personnages WHERE id=?', r.id).first()
+      if (prow) {
+        try {
+          const data = JSON.parse(prow.data || '{}')
+          if (data.directive !== directive || data.instruction !== directive) {
+            data.directive = directive
+            data.instruction = directive
+            await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?', JSON.stringify(data), Date.now(), r.id).run()
+          }
+        } catch {}
+      }
     }
   } catch {}
   const pathname = url.pathname.replace(/^\/api\/ville\/edict/, '').replace(/\/+$/, '') || '/'
   if (req.method === 'GET' && pathname === '/') return VILLE_JSON(await villeEdictOverview(db))
   if (req.method === 'GET' && pathname === '/hierarchie') return VILLE_JSON(await villeHierarchyView(db))
+  if (req.method === 'GET' && pathname === '/activite') return VILLE_JSON(await villeActiviteVue(db))
   if (req.method === 'GET' && pathname === '/autonomie') return VILLE_JSON(await villeAutonomieVue(db))
   if (req.method === 'GET' && pathname === '/droits') return VILLE_JSON(await villeDroitsView(db))
   if (req.method === 'GET' && pathname === '/outbox') {
@@ -98,7 +131,7 @@ async function edictApi(req, env, url) {
   try { body = JSON.parse((await req.text()) || '{}') } catch { return villeError('Corps JSON illisible') }
   if (pathname === '/ordre') {
     const text = String(body?.text || '').trim()
-    if (!text || text.length > 1500) return villeError('Message vide ou trop long (1500 caractères maximum)')
+    if (!text || text.length > 20000) return villeError('Message vide ou trop long (20000 caractères maximum)')
     const r = await villeEdictOrderReply(db, env, text)
     return r.status === 200 ? VILLE_JSON(r.body) : villeError(r.body.error || 'Échec', r.status)
   }

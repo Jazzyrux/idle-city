@@ -52,8 +52,8 @@ test('Interface unique · un seul point d’entrée vers l’écran, aucun menu 
   assert.doesNotMatch(ecran, /showModal\(\)/)
   assert.match(ecran, /data-ecran-tab/)
   assert.match(ecran, /data-fiche-back/)
-  // Les 5 onglets existants restent atteignables, comme les 5 onglets du HUD.
-  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['production', 'globe', 'objectifs', 'bureaux', 'decisions'])
+  // Les 6 onglets de l'écran unique restent atteignables, Activité en tête ; les 5 onglets du HUD sont conservés.
+  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions'])
   for (const tab of ['city', 'people', 'buildings', 'data', 'settings']) {
     assert.match(arch, new RegExp("\\['" + tab + "'"), 'onglet HUD conservé : ' + tab)
   }
@@ -130,11 +130,16 @@ test('Interface unique · les unités de bureau viennent des rôles, tâches et 
   for (const old of ["'décisions autonomes'", "'zones au catalogue'", "'robots actifs'", "'mesures de la zone'", "'exécutions autonomes'", "'agents du bureau'"]) {
     assert.ok(!src.includes(old), 'unité écrite en dur supprimée : ' + old)
   }
-  assert.match(src, /ville_executions WHERE tool=\?/)
-  assert.match(src, /roles\[0\]/)
-  assert.match(src, /bureau\.label/)
-  // Preuve serveur : deux cycles réels écrivent une mesure par bureau, unité issue du rôle réel,
-  // et la valeur change avec les exécutions réelles (jamais le même chiffre réécrit).
+  assert.doesNotMatch(src, /villeAutonomieMesureBureau|villeAutonomieTravailBureaux/, 'générateurs de compteurs supprimés')
+  assert.doesNotMatch(src, /ville_executions WHERE tool=\?/, 'aucune livraison fabriquée depuis les exécutions')
+  // Une seule version de la garde anti-compteurs et de l’anti-doublon dans l’écriture ATLAS.
+  const atlas = read('worker/atlas-deliver.js')
+  assert.match(atlas, /ATLAS_COMPTEUR_UNITE_RE/, 'garde anti-compteurs unique')
+  assert.match(atlas, /doublon: true/, 'anti-doublon unique zone+source+mesure+jour')
+  assert.match(atlas, /neuve: false/, 'livraison existante non réécrite')
+  assert.match(atlas, /ATLAS_DELIVERY_ROLES = \['hubu', 'bingbu', 'libu'\]/, 'seuls les ministères de mesure livrent')
+  // Preuve serveur : deux cycles réels livrent des faits neufs, jamais de compteurs,
+  // chaque livraison est liée à une tâche d’agent terminée et aucune n’est rejouée.
   const dir = mkdtempSync(join(tmpdir(), 'idle-interface-'))
   const previous = process.env.IDLE_ATLAS_DIR
   process.env.IDLE_ATLAS_DIR = dir
@@ -148,23 +153,27 @@ test('Interface unique · les unités de bureau viennent des rôles, tâches et 
     }
     const c1 = await post('/edict/cycle')
     assert.equal(c1.ok, true)
-    const first = new Map(c1.travaux.map(t => [t.bureau, t]))
     const c2 = await post('/edict/cycle')
     assert.equal(c2.ok, true)
-    const second = new Map(c2.travaux.map(t => [t.bureau, t]))
-    const bureaux = (await (await worker.fetch(new Request('https://local/api/ville/organisation'), env)).json()).bureaux
-    const rows = DB.prepare('SELECT bureau,unite,valeur,agent FROM ville_livraisons').all().results
-    for (const b of bureaux) {
-      const t1 = first.get(b.id), t2 = second.get(b.id)
-      assert.ok(t1 && t2, 'livraison réelle du bureau ' + b.id)
-      const row = rows.find(r => r.agent === t2.agent.id && r.bureau === b.id && r.unite === t2.unit)
-      assert.ok(row, 'ligne en base pour le bureau ' + b.id)
-      const all = DB.prepare('SELECT data FROM ville_personnages').all().results.map(r => JSON.parse(r.data || '{}'))
-      const realLabels = new Set([b.label, ...bureaux.map(x => x.label), ...all.map(p => String(p.role || '').trim())].filter(Boolean))
-      const suffix = String(t2.unit || '').replace(/^exécutions · /, '')
-      assert.ok(realLabels.has(suffix), 'unité issue d’un rôle ou libellé réel pour ' + b.id + ' : ' + t2.unit)
-      assert.ok(Number.isFinite(t2.value), 'valeur mesurée réelle')
-      assert.notEqual(t2.value, t1.value, 'le relevé suivant ne réécrit pas le même chiffre : ' + b.id)
+    const ids1 = new Set(c1.livraisons.map(l => l.id))
+    assert.ok(c2.livraisons.length >= 5, 'deuxième cycle avec livraisons neuves')
+    assert.ok(c2.livraisons.every(l => !ids1.has(l.id)), 'aucune livraison rejouée')
+    assert.ok([...new Set(c1.livraisons.map(l => l.zone.key))].length >= 1)
+    for (const l of [...c1.livraisons, ...c2.livraisons]) {
+      assert.ok(['hubu', 'bingbu', 'libu'].includes(l.agent.id), 'agent de mesure réel : ' + l.agent.id)
+      assert.ok(!/exécutions|agents|robots|tâches|zones au catalogue/i.test(l.unit), 'unité de fait réel : ' + l.unit)
+      assert.ok(l.task?.agentTask != null, 'livraison rattachée à une tâche d’agent')
+      assert.ok(l.source?.name && (l.source?.file || l.source?.url || l.source?.dataset), 'provenance réelle')
+      const row = DB.prepare('SELECT * FROM ville_livraisons WHERE id=?').bind(l.id).first()
+      assert.ok(row && row.tache_agent === l.task.agentTask, 'ligne en base liée à la tâche agent')
+    }
+    const taches = DB.prepare('SELECT * FROM ville_taches_agents').all().results
+    assert.ok(taches.length >= 3)
+    for (const t of taches.filter(x => x.etat === 'terminee')) {
+      const ids = JSON.parse(t.livraison || '[]')
+      assert.ok(ids.length >= 1, 'tâche terminée avec livraison neuve : ' + t.id)
+      const nb = DB.prepare('SELECT COUNT(*) n FROM ville_livraisons WHERE tache_agent=?').bind(t.id).first().n
+      assert.equal(nb, ids.length, 'livraisons rattachées cohérentes pour la tâche ' + t.id)
     }
   } finally {
     if (previous == null) delete process.env.IDLE_ATLAS_DIR

@@ -195,8 +195,8 @@ function threadView() {
   </form>`
 }
 
-const etatLabels = { recue: 'reçue', planifiee: 'planifiée', en_revue: 'en revue', rejetee: 'rejetée', distribuee: 'distribuée', en_cours: 'en cours', bloquee: 'bloquée', terminee: 'terminée' }
-const actionLabels = { reception: 'réception', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
+const etatLabels = { recue: 'reçu', planifiee: 'planifié', en_revue: 'en revue', rejetee: 'rejeté', decoupee: 'découpé', distribuee: 'distribué', attribuee: 'attribué', en_cours: 'en cours', bloquee: 'bloqué', terminee: 'terminé' }
+const actionLabels = { reception: 'réception', lecture: 'lecture de l’ordre', decoupage: 'découpage', attribution: 'attribution du lot', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
 async function refreshEdict() {
   try {
     const [e, m] = await Promise.all([api('/edict'), api('/messages?channel=person:taizi')])
@@ -210,7 +210,7 @@ function ordonnerView() {
   const roleName = id => e?.roles?.find(r => r.id === (id === 'main' ? 'taizi' : id))?.nom || (id === 'main' ? 'Main' : id)
   const head = `<header class="threadTop"><div><b>♛ Taizi · point d'entrée de la ville</b><small>Une conversation simple reçoit une réponse. Un ordre crée une tâche réelle : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.</small></div></header>`
   const thread = `<div id="thread" class="thread ordThread" role="log" aria-live="polite">${messagesHtml(state.messages, false, 'Taizi')}</div>`
-  const form = `<form id="composeOrdonner" class="compose ordCompose"><textarea name="text" rows="2" maxlength="1500" placeholder="Donner un ordre à Taizi (ex. Crée un robot nommé Rivet pour surveiller les sources, puis fais un rapport sur les pharmacies ISTAT de la région 18)…" aria-label="Ordre à Taizi" ${state.busy ? 'disabled' : ''}></textarea><button type="submit" class="primary" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Envoi…' : 'Ordonner'}</button></form>`
+  const form = `<form id="composeOrdonner" class="compose ordCompose"><textarea name="text" rows="4" maxlength="20000" placeholder="Donner un ordre à Taizi ou coller le cahier des charges complet (20000 caractères maximum)…" aria-label="Ordre à Taizi" ${state.busy ? 'disabled' : ''}></textarea><button type="submit" class="primary" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Envoi…' : 'Ordonner'}</button></form>`
   const alerts = `${state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}${state.notice ? `<p class="okline" role="status">${esc(state.notice)}</p>` : ''}`
   if (!e) return head + thread + alerts + form + '<p class="muted">Chargement des tâches et de la ville autonome…</p>'
   const c = e.compteurs
@@ -218,10 +218,14 @@ function ordonnerView() {
     <p class="muted">${c.agents} / ${c.plafondAgents} agents · ${c.robots} / ${c.plafondRobots} robots · coût : agent ${c.coutAgent} ₳, sous-agent ${c.coutSousAgent} ₳, robot ${c.coutRobot} ₳. Chaque création est enregistrée par libu_hr et débitée du budget du bureau.</p>
     <div class="cards">${e.budgets.map(b => `<div class="card"><b>${esc(b.label)}</b><small>${b.depense} / ${b.budget} ₳ dépensés · reste ${b.restant} ₳</small></div>`).join('')}</div>
     <details class="tools"><summary>Les ${e.roles.length} rôles du pack Edict et leurs directives</summary><ul class="mem">${e.roles.map(r => `<li><small>${esc(r.id)} · ${esc(r.office)} · peut parler à : ${esc((r.peutParlerA || []).join(', ') || '—')}</small><b>${esc(r.nom)}</b> · ${esc(r.titre)}<br>${esc(r.directive)}</li>`).join('')}</ul></details></section>`
+  const stepAt = (t, actions) => { const x = (t.trace || []).find(y => actions.includes(y.action)); return x ? x.at : null }
   const taches = e.taches.length ? e.taches.map(t => `<article class="edictTask">
       <div class="taskHead"><b>#${t.id} · ${esc(t.titre)}</b><span class="tag">${esc(etatLabels[t.etat] || t.etat)}</span></div>
       <small>créée ${esc(when(t.cree))} · mise à jour ${esc(when(t.maj))} · étape : ${esc(t.etape || t.etat)}${t.etape_detail ? ' — ' + esc(String(t.etape_detail).slice(0, 180)) : ''}</small>
+      ${t.cahier || /^(decoupee|attribuee|distribuee|en_cours|terminee)$/.test(t.etat) ? `<div class="row" aria-label="Étapes de l’ordre"><span class="tag">Reçu · ${esc(when(t.cree))}</span><span class="tag">Découpé · ${esc(when(stepAt(t, ['decoupage', 'plan'])))}</span><span class="tag">Attribué · ${esc(when(stepAt(t, ['distribution', 'attribution'])))}</span></div>` : ''}
       <small>${t.plan.length} sous-tâche(s)${t.revue ? ' · revue : ' + (t.revue === 'approuve' ? 'approuvé' : 'rejeté') : ''}${t.revue_motif ? ' — ' + esc(t.revue_motif) : ''}</small>
+      ${Array.isArray(t.plan) && t.plan.length ? `<ul class="mem">${t.plan.map(p => `<li><b>${esc(roleName(p.role))}</b> · ${esc(p.titre || '—')}${p.bureau ? ' · bureau ' + esc(p.bureau) : ''}${p.etat ? ' · ' + esc(p.etat === 'attribue' ? 'attribué' : p.etat) : ''}${Array.isArray(p.points) && p.points.length ? ` — ${p.points.length} point(s) du cahier` : ''}</li>`).join('')}</ul>` : ''}
+      ${t.ordre && String(t.ordre).length > 200 ? `<details class="tools"><summary>Lire l’ordre entier · ${esc(String(t.ordre).length)} caractères</summary><pre style="white-space:pre-wrap;font:12px/1.45 ui-monospace,monospace">${esc(t.ordre)}</pre></details>` : ''}
       <ol class="trace">${t.trace.map(x => `<li class="${x.ok ? 'ok' : 'ko'}"><b>${esc(roleName(x.role))}</b> · ${esc(actionLabels[x.action] || x.action)} — ${esc(x.detail)}</li>`).join('') || '<li>En attente de la première étape.</li>'}</ol>
       ${t.rapport ? `<div class="rapport">${esc(smoothText(t.rapport))}</div>` : ''}
     </article>`).join('') : '<p class="muted">Aucune tâche pour le moment. Donnez un ordre à Taizi.</p>'
@@ -341,7 +345,7 @@ function bind() {
     try {
       const r = await api('/edict/ordre', { text })
       state.messages = r.messages || state.messages
-      if (r.tache) state.notice = `Tâche n°${r.tache} enregistrée. Le travail continue derrière et l’avancement se met à jour.`
+      if (r.tache) state.notice = r.deja ? `Cahier déjà enregistré sous la tâche n°${r.tache} (${etatLabels[r.etat] || r.etat || '—'}).` : (r.cahier ? `Cahier reçu en entier et enregistré sous la tâche n°${r.tache} : Taizi le découpe et le distribue aux ministères.` : `Tâche n°${r.tache} enregistrée. Le travail continue derrière et l’avancement se met à jour.`)
     } catch (err) {
       state.error = err.message
       try { const d = await api('/messages?channel=person:taizi'); state.messages = d.messages || state.messages } catch {}
@@ -350,7 +354,7 @@ function bind() {
       try { state.edict = await api('/edict') } catch {}
       render()
       const th = dialog.querySelector('#thread'); if (th) th.scrollTop = th.scrollHeight
-      if (state.edict?.taches?.some(t => !['terminee', 'rejetee', 'bloquee'].includes(t.etat))) setTimeout(() => { if (state.tab === 'ordonner' && dialog.open) refreshEdict() }, 3000)
+      if (state.edict?.taches?.some(t => !['terminee', 'rejetee', 'bloquee', 'attribuee'].includes(t.etat))) setTimeout(() => { if (state.tab === 'ordonner' && dialog.open) refreshEdict() }, 3000)
     }
   }
   const remember = dialog.querySelector('[data-form="remember"]')

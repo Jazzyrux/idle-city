@@ -87,10 +87,10 @@ test('Écran flottant · panneau au-dessus de la ville : moitié haute au plus s
   assert.doesNotMatch(js, /innerWidth\s*=/, 'aucune largeur d’écran forcée')
 })
 
-test('Écran flottant · barre d’onglets vivante : 5 onglets, sans chiffre ni libellé de données en dur', async () => {
+test('Écran flottant · barre d’onglets vivante : 6 onglets dont Activité en premier, sans chiffre ni libellé de données en dur', async () => {
   const DB = openDB()
   const js = await (await worker.fetch(new Request('https://local/src/ecran.js'), { DB })).text()
-  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['production', 'globe', 'objectifs', 'bureaux', 'decisions'])
+  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions'])
   for (const [id, label] of ECRAN_TABS) {
     assert.ok(label.length > 0)
     assert.doesNotMatch(label, /\d/, 'libellé d’onglet sans chiffre figé : ' + label)
@@ -98,7 +98,7 @@ test('Écran flottant · barre d’onglets vivante : 5 onglets, sans chiffre ni 
   }
   // Les routes de l'API sont celles de la ville et de StarNet, lues dans le module.
   for (const route of ROUTES) assert.ok(js.includes("'" + route + "'"), 'route lue ' + route)
-  for (const route of ['/api/ville/edict/production', '/api/ville/edict/hierarchie', '/api/ville/edict/autonomie', '/api/ville/organisation', '/api/ville/personnages', '/api/ville/city', '/api/ville/edict/taches', '/api/starnet/map', '/api/starnet/goal', '/api/starnet/world', '/api/starnet/roadmap']) {
+  for (const route of ['/api/ville/edict/activite', '/api/ville/edict/production', '/api/ville/edict/hierarchie', '/api/ville/edict/autonomie', '/api/ville/organisation', '/api/ville/personnages', '/api/ville/city', '/api/ville/edict/taches', '/api/starnet/map', '/api/starnet/goal', '/api/starnet/world', '/api/starnet/roadmap']) {
     assert.ok(ROUTES.includes(route), 'route utilisée par l’écran : ' + route)
   }
   assert.match(js, /from '\.\/atelier-model\.js'/)
