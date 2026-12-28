@@ -253,7 +253,6 @@ test('Autonomie · l’écran des décisions est réellement servi et relié à 
   const arch = await (await get('/src/archipelago.js')).text()
   assert.match(arch, /from '\.\/autonomie\.js'/)
   assert.match(arch, /refreshAutonomie/)
-  assert.match(arch, /autonomieSummaryHtml\(\)/)
   assert.match(arch, /officeAutonomieHtml\(bureaux\)/)
   assert.match(arch, /officeAutonomieHtml\(bureaux\)/)
   assert.match(arch, /data-act="ecran"/)

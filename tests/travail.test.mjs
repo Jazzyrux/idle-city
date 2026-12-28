@@ -85,7 +85,6 @@ test('Statique · aucun texte d’âge « il y a N … » en dur, âge calculé 
   }
   const arch = readFileSync('src/archipelago.js', 'utf8')
   assert.match(arch, /ageText\(Date\.now\(\)\s*-/, 'archipelago calcule l’âge depuis Date.now() et la date réelle')
-  assert.match(arch, /data-age=/, 'archipelago pose la date réelle en data-age')
   assert.match(arch, /tickAges\(document\)/, 'archipelago rafraîchit les âges à chaque tick')
   assert.match(arch, /refreshFacts\(\)\},\s*5000\)/, 'les faits de la ville sont relus toutes les 5 s')
   const outs = readFileSync('src/outputs.js', 'utf8')

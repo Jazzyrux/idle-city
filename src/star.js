@@ -1,13 +1,14 @@
 import {mount} from './observatory.js'
+// Dialogue créé à la demande (lien profond #starnet) : aucun dialogue orphelin au chargement.
 const panel=document.createElement('dialog')
 panel.id='star'
-document.body.append(panel)
 const escape=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const link=(url,t)=>/^https:\/\//.test(url)?'<a target="_blank" rel="noreferrer" href="'+escape(url)+'">'+escape(t)+' ↗</a>':''
 const repo='https://github.com/Jazzyrux/sextant/'
 const root='https://github.com/Jazzyrux/idle-city/tree/main/connectors'
 let tab=0,groups,sources
 async function openDesk(){
+ if(!panel.isConnected)document.body.append(panel)
  tab=0;if(!panel.open)panel.showModal()
  panel.innerHTML='<button id="back">Retour</button> Chargement des registres…'
  panel.querySelector('button').onclick=()=>panel.close()
@@ -61,5 +62,5 @@ function liveStatus(){
  if(tab<2)panel.querySelector('input').oninput()
 }
 window.addEventListener('italia',()=>{if(panel.open)liveStatus()})
-document.querySelector('#desk').onclick=openDesk
+document.querySelector('#desk')?.addEventListener('click',openDesk)
 if(location.hash==='#starnet')openDesk()

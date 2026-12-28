@@ -248,7 +248,6 @@ test('Écran agent · l’ordinateur plein écran est servi, branché sur la vil
   assert.match(arch.text, /openAgentComputer\(String\(a\.charId\)\)/)
   assert.match(arch.text, /openAgentComputer\(String\(user\.agentId\)\)/)
   assert.match(arch.text, /data-computer="\$\{esc\(a\.id\)\}"/)
-  assert.match(arch.text, /data-act="computer"/)
   assert.match(arch.text, /\/api\/ville\/agent\/exchanges/)
   assert.match(arch.text, /officeExchanges/)
   const mod = await get('/src/computer.js')
@@ -289,7 +288,7 @@ test('Bureaux · navigation fiable avec historique et retour, pièces accessible
     /for\(const group of \[screens,roomLabels\]\)/, /Poste libre/,
     /roomAgents\.slice\(0,4\)/, /Tâche '\+a\.task/, /a\.atText/, /light\.intensity=2\.8;sky\.intensity=2\.2/,
     /if\(location\.hash==='#production'\)\{history\.replaceState/, /else if\(parseInteriorHash\(location\.hash\)\)syncFromLocation\(\)/,
-    /if\(t\.dataset\.door\)\{enter\(t\.dataset\.door\)/, /enter\(building,\+b\.dataset\.room\)/,
+    /window\.addEventListener\('visit-office',e=>\{/, /enter\(building,\+b\.dataset\.room\)/,
   ]) assert.match(js, pattern, 'bureaux : ' + pattern)
   const css = (await get('/src/neighborhood.css')).text
   assert.match(css, /#rooms \.roomGrid\{display:grid/)

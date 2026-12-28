@@ -1,7 +1,7 @@
 import {renderDesk} from './desk.js'
+// Dialogue créé à la demande (open-desk) : aucun dialogue orphelin dans le DOM au chargement.
 const d=document.createElement('dialog')
 d.id='monitor'
-document.body.append(d)
 d.innerHTML=`<style>
 #monitor{color:#e5f3f6;background:#0a1d29;border:1px solid #335463;border-radius:18px;width:min(1040px,96vw);height:min(820px,92dvh);padding:20px;user-select:text;overflow:auto;line-height:1.55}
 #monitor::backdrop{background:#02121cc9}
@@ -136,7 +136,7 @@ d.onclick=e=>{
  refresh()
 }
 d.addEventListener('desk-refresh',refresh)
-function show(){if(!d.open)d.showModal();refresh();clearInterval(timer);timer=setInterval(async()=>{if(polling||document.hidden)return;polling=true;try{await refresh()}finally{polling=false}},3000)}
+function show(){if(!d.isConnected)document.body.append(d);if(!d.open)d.showModal();refresh();clearInterval(timer);timer=setInterval(async()=>{if(polling||document.hidden)return;polling=true;try{await refresh()}finally{polling=false}},3000)}
 window.addEventListener('open-desk',e=>{selected=e.detail;tab=5;show()})
-document.querySelector('#control').onclick=show
+document.querySelector('#control')?.addEventListener('click',show)
 d.onclose=()=>{clearInterval(timer);serial++;signature='';q('article').replaceChildren()}

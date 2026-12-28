@@ -1,4 +1,4 @@
-// Idle City · Grand écran flottant dans l'air de la ville : point d'entrée unique
+// Idle City · Écran unique de la ville (panneau non modal ouvert à la demande) : point d'entrée unique
 // de tout le travail de la ville (production, globe, objectifs, bureaux, décisions,
 // pièces et OUTBOX). Chaque onglet lit sa route réelle par l'API ; un champ absent
 // s'affiche « — ». Aucune liste de chiffres ni de libellés de données n'est écrite en dur.
@@ -130,6 +130,7 @@ function productionView(d) {
   const city = d.city, prod = d.production
   const deliveries = fin(city?.deliveries) ? city.deliveries : (fin(prod?.total) ? prod.total : null)
   const zonesCount = fin(city?.counts?.zones) ? city.counts.zones : prod?.counts?.zones
+  const sourcesCount = fin(city?.counts?.sources) ? city.counts.sources : prod?.counts?.sources
   const agentsCount = fin(city?.counts?.agents) ? city.counts.agents : (prod?.counts?.agents ?? (workingAgents(d).length || null))
   const bureauxCount = fin(city?.counts?.bureaux) ? city.counts.bureaux : prod?.counts?.bureaux
   const tasksCount = fin(city?.counts?.tasks) ? city.counts.tasks : prod?.counts?.tasks
@@ -142,16 +143,17 @@ function productionView(d) {
   const working = workingAgents(d)
   const openTasks = Array.isArray(prod?.working?.openTasks) ? prod.working.openTasks : []
   return `
+  <h3 id="ecranDeliveries">Dernières livraisons utiles</h3>
+  <div class="ecranList">${deliveryList.slice(0, 12).map(deliveryRow).join('') || empty('Aucune livraison récente lue pour le moment.')}</div>
+  <p class="ecranMeta">Dernière livraison : ${esc(lastDeliveredAt ? whenDash(lastDeliveredAt) : DASH)}${cycle ? ` · dernier cycle ${esc(dash(cycle.titre || (cycle.id != null ? 'n°' + cycle.id : null)))} · ${esc(clockDash(cycle.at))}` : ''}</p>
   <section class="ecranCards">
     ${gotoCard('#ecranDeliveries', 'Livraisons', countDash(deliveries))}
     ${gotoCard('#ecranZones', 'Zones livrées', countDash(zonesCount))}
+    <div class="card"><small>Sources</small><b>${esc(countDash(sourcesCount))}</b></div>
     ${gotoCard('#ecranBureauxLink', 'Agents', countDash(agentsCount)).replace('data-ecran-goto="#ecranBureauxLink"', 'data-ecran-tab="bureaux"')}
     ${gotoCard('#ecranBureauxLink', 'Bureaux', countDash(bureauxCount)).replace('data-ecran-goto="#ecranBureauxLink"', 'data-ecran-tab="bureaux"')}
     ${gotoCard('#ecranObjectifsLink', 'Tâches', countDash(tasksCount)).replace('data-ecran-goto="#ecranObjectifsLink"', 'data-ecran-tab="objectifs"')}
   </section>
-  <p class="ecranMeta">Dernière livraison : ${esc(lastDeliveredAt ? whenDash(lastDeliveredAt) : DASH)}${cycle ? ` · dernier cycle ${esc(dash(cycle.titre || (cycle.id != null ? 'n°' + cycle.id : null)))} · ${esc(clockDash(cycle.at))}` : ''}</p>
-  <h3 id="ecranDeliveries">Dernières mesures</h3>
-  <div class="ecranList">${deliveryList.slice(0, 12).map(deliveryRow).join('') || empty('Aucune livraison récente lue pour le moment.')}</div>
   <h3 id="ecranZones">Zones livrées</h3>
   <div class="ecranList">${deliveredZones.slice(0, 20).map(z => linkRow('zone', z.key, zoneName(z), `${zoneMeta(z)} · ${countDash(z.count)} mesure(s)${z.lastAt ? ' · ' + whenDash(z.lastAt) : ''}`)).join('') || empty('Aucune zone livrée pour le moment.')}</div>
   <h3>Thèmes livrés · ${esc(countDash(themes.length))}</h3>
@@ -166,7 +168,17 @@ function productionView(d) {
     ${openTasks.slice(0, 6).map(t => `<article class="ecranItem"><div class="ecranItemTop"><button type="button" class="ecranChip" data-fiche="task:${esc(dash(t.id))}">Tâche n°${esc(dash(t.id))} · ${esc(dash(t.titre))}</button><span class="ecranTag">${esc(dash(t.etat))}</span></div>${t.zone?.key ? `<div class="ecranTags"><button type="button" class="ecranChip" data-fiche="zone:${esc(t.zone.key)}">${esc(zoneName(t.zone))}</button></div>` : ''}</article>`).join('')}
   </div>
   <h3>Droits, postes et OUTBOX</h3>
-  ${piecesOverviewHtml(d.droits, d.outbox)}`
+  ${piecesOverviewHtml(d.droits, d.outbox)}
+  <h3>Réglages de la ville</h3>
+  <div class="ecranTags" data-ecran-settings>
+    <button type="button" class="ecranChip" data-hud-act="pause">Pause</button>
+    <button type="button" class="ecranChip" data-hud-act="normal">×1</button>
+    <button type="button" class="ecranChip" data-hud-act="fast">×2</button>
+    <button type="button" class="ecranChip" data-hud-act="overview">Vue d’ensemble</button>
+    <button type="button" class="ecranChip" data-hud-act="islandview">Voir l’île active</button>
+    <button type="button" class="ecranChip" data-hud-act="closeup">Rue</button>
+  </div>
+  <p class="ecranMeta">Un jour de ville dure 12 minutes réelles. La nuit, les habitants se reposent. La ville se tourne, zoome et se clique au geste.</p>`
 }
 
 // ── Onglet Globe ATLAS : production réelle posée sur le globe (points réels /api/starnet/map) ──
@@ -322,6 +334,8 @@ function bureauxView(d) {
   const { map: prodAgents } = personStatus(d)
   const working = workingAgents(d)
   const workingByAgent = new Map(working.map(w => [w.agent?.id, w]))
+  const buildings = []
+  for (const b of bureaux) if (b.building && !buildings.some(x => x.name === b.building)) buildings.push({ name: b.building, bureaux: bureaux.filter(x => x.building === b.building) })
   return `
   <h3 id="ecranBureaux">Bureaux · ${esc(countDash(hasBureaux ? bureaux.length : null))}</h3>
   <div class="ecranList">${bureaux.map(b => {
@@ -329,6 +343,16 @@ function bureauxView(d) {
     const n = fin(pb?.count) ? pb.count : people.filter(p => p.office === b.id).length
     return linkRow('bureau', b.id, b.label, `${[b.building, b.room].filter(Boolean).join(' · ') || DASH} · ${countDash(n)} agent(s)${b.mission ? ' · ' + String(b.mission).slice(0, 90) : ''}`)
   }).join('') || empty('Aucun bureau enregistré.')}</div>
+  <h3>Bâtiments de la ville · ${esc(countDash(buildings.length || null))}</h3>
+  <div class="ecranList">${buildings.map(bt => {
+    const first = bt.bureaux[0]
+    const agentsN = people.filter(p => bt.bureaux.some(b => b.id === p.office)).length
+    const rooms = [...new Set(bt.bureaux.map(b => b.room).filter(Boolean))]
+    return `<button type="button" class="ecranRow" data-visit-bureau="${esc(first.id)}">
+      <span class="ecranTxt"><b>${esc(bt.name)}</b><small>${esc(countDash(bt.bureaux.length))} bureau(x) · ${esc(countDash(rooms.length))} pièce(s) · ${esc(countDash(agentsN))} agent(s)${rooms.length ? ' · ' + esc(rooms.slice(0, 3).join(', ')) : ''}</small></span>
+      <span class="ecranArrow" aria-hidden="true">Visiter ›</span>
+    </button>`
+  }).join('') || empty('Aucun bâtiment enregistré.')}</div>
   <h3 id="ecranAgents">Agents · ${esc(countDash(hasPeople ? people.length : null))}</h3>
   <div class="ecranList">${people.map(p => {
     const pa = prodAgents.get(p.id), w = workingByAgent.get(p.id)
@@ -438,43 +462,6 @@ function detailView() {
   return `${back}${renderEcranFiche(top.kind, detail.data, detail.atlas, detail.stack.length, true)}`
 }
 
-// ── Panneau 3D flottant : texte réel dessiné sur la texture de l'écran ──
-export function ecranPanelLines(data) {
-  const d = data || ecranState.data || {}
-  const city = d.city, prod = d.production
-  const total = fin(city?.deliveries) ? city.deliveries : (fin(prod?.total) ? prod.total : null)
-  const zones = fin(city?.counts?.zones) ? city.counts.zones : prod?.counts?.zones
-  const agents = fin(city?.counts?.agents) ? city.counts.agents : (prod?.counts?.agents ?? null)
-  const recent = mergedDeliveries(d)
-  const last = recent[0] ? deliveryView(recent[0]) : null
-  const goal = d.goal || {}
-  const located = d.map?.totals?.located
-  return [
-    { kind: 'title', text: 'Écran de la ville · Idle City' },
-    { kind: 'line', text: `Livraisons ${countDash(total)} · Zones ${countDash(zones)} · Agents ${countDash(agents)}` },
-    { kind: 'line', text: last ? `Dernière mesure · ${last.agent} · ${last.value} → ${last.zone} · ${last.atText}` : `Dernière mesure · ${DASH}` },
-    { kind: 'line', text: `Globe ATLAS · ${countDash(located)} point(s) · Objectif observé ${valueDash(goal.observedUsd, goal.currency || 'USD')}` },
-    { kind: 'cta', text: 'Toucher ou cliquer pour ouvrir en grand →' },
-  ]
-}
-export function drawEcranPanel(ctx, w, h) {
-  if (!ctx) return
-  const g = ctx.createLinearGradient(0, 0, 0, h)
-  g.addColorStop(0, '#0c2a3a'); g.addColorStop(1, '#071a26')
-  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h)
-  ctx.strokeStyle = '#7be6c6'; ctx.lineWidth = Math.max(2, w / 180); ctx.strokeRect(4, 4, w - 8, h - 8)
-  const lines = ecranPanelLines()
-  ctx.textBaseline = 'top'
-  let y = Math.round(h * .035)
-  for (const l of lines) {
-    const size = l.kind === 'title' ? Math.round(h * .125) : l.kind === 'cta' ? Math.round(h * .078) : Math.round(h * .084)
-    ctx.font = (l.kind === 'title' ? '700 ' : l.kind === 'cta' ? '600 ' : '') + size + 'px ' + (l.kind === 'line' ? 'ui-monospace,monospace' : 'system-ui,sans-serif')
-    ctx.fillStyle = l.kind === 'title' ? '#9ef4ce' : l.kind === 'cta' ? '#ffd995' : '#e6f6f6'
-    ctx.fillText(l.text, 22, y, w - 44)
-    y += Math.round(size * (l.kind === 'line' ? 1.85 : 1.7))
-  }
-}
-
 // ── Dialogue plein écran unique : confortable sur téléphone, fermeture claire, zones 44 px ──
 function ensureEcran() {
   if (ecranState.dlg || typeof document === 'undefined') return
@@ -496,6 +483,8 @@ function ensureEcran() {
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); dlg.close() } })
   dlg.addEventListener('click', e => {
     const t = e.target
+    const hudAct = t.closest('[data-hud-act]')
+    if (hudAct) { e.stopPropagation(); window.dispatchEvent(new CustomEvent('hud-action', { detail: { act: hudAct.dataset.hudAct } })); return }
     const tab = t.closest('[data-ecran-tab]')
     if (tab) { ecranState.tab = tab.dataset.ecranTab; resetDetail(); renderEcran(); return }
     if (t.closest('[data-ecran-toggle-size]')) {

@@ -298,7 +298,6 @@ test('Droits et OUTBOX · l’écran est servi, relié à la ville et aux bureau
   const arch = await (await get('/src/archipelago.js')).text()
   assert.match(arch, /from '\.\/pieces\.js'/)
   assert.match(arch, /refreshDroits\(\)/)
-  assert.match(arch, /piecesSummaryHtml\(\)/)
   assert.match(arch, /officeDroitsHtml\(bureaux\)/)
   assert.match(arch, /data-act="ecran"/)
 

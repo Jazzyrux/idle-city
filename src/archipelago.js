@@ -8,9 +8,12 @@ import {refreshAutonomie,autonomieSummaryHtml,officeAutonomieHtml} from './auton
 import {refreshDroits,piecesSummaryHtml,officeDroitsHtml} from './pieces.js'
 import {openAgentComputer} from './computer.js'
 import {DASH,dash,numDash,countDash,valueDash,clockDash,deliveryView,officeAgentView,zoneName,hierarchyState} from './atelier-model.js'
-import {openEcran,refreshEcran,drawEcranPanel} from './ecran.js'
+import {openEcran,refreshEcran} from './ecran.js'
 const $=id=>document.getElementById(id),C=document.querySelector('canvas'),rand=i=>Math.abs(Math.sin(i*736.11+2)*15467)%1
 const endpoint='/api/bay'
+// Anciens contrôles fixes de l'interface précédente : retirés du DOM. La caméra se pilote
+// au geste (pincer, glisser, molette) et les réglages sont dans l'écran unique.
+for(const el of document.querySelectorAll('body > aside, #parler, #desk, #control, #italy, #outlink')) el.remove()
 let s={cash:18000,day:1},rev=0,ready=false,dirty=false,saving=false,night=false,err=''
 let msgTimer
 function message(msg){const n=$('note');if(!n)return;n.textContent=msg||'';clearTimeout(msgTimer);if(msg)msgTimer=setTimeout(()=>{if(n.textContent===msg)n.textContent=''},6000)}
@@ -294,15 +297,6 @@ const safe=str=>String(str).replaceAll('&','&amp;').replaceAll('<','&lt;').repla
 const seats=[[4,17,19,23],[0,1,15,24],[2,3,5,8,16,18],[7,12,20],[13,14,21,22,26],[6,9,10,11,25]]
 const screens=new T.Group()
 scene.add(screens)
-// ── Grand écran flottant dans l'air de la ville : panneau 3D lisible en tournant, clic → plein écran ──
-const airCanvas=document.createElement('canvas');airCanvas.width=1024;airCanvas.height=480
-const airTexture=new T.CanvasTexture(airCanvas)
-const airScreen=new T.Mesh(new T.PlaneGeometry(8.6,4.03),new T.MeshBasicMaterial({map:airTexture,transparent:true,side:T.DoubleSide,depthTest:false,depthWrite:false}))
-airScreen.position.set(13,6.6,13);airScreen.name='ecranAir';airScreen.renderOrder=10;airScreen.visible=false
-scene.add(airScreen)
-function paintAirScreen(){drawEcranPanel(airCanvas.getContext('2d'),airCanvas.width,airCanvas.height);airTexture.needsUpdate=true;stamp=''}
-paintAirScreen()
-window.addEventListener('ecran-updated',paintAirScreen)
 const roomLabels=new T.Group()
 scene.add(roomLabels)
 function membersAt(j){
@@ -562,7 +556,6 @@ const feed=window.Italia
 feed.visible=()=>true
 function refreshOffices(){feed.refresh()}
 window.addEventListener('italia',()=>{if(building==='Centre Data'){stamp='';panel()}})
-$('italy').onclick=()=>enter('Centre Data')
 
 function rebuild(){
  for(const group of [screens,roomLabels])for(const m of [...group.children]){
@@ -618,7 +611,7 @@ function trackHierarchy(h){
  }
  return changed
 }
-let tab='city',residentOpen=false,busy=false,hydrated=false
+let busy=false,hydrated=false
 const hour=()=>elapsed/Life.HOUR
 const peopleMesh=new T.InstancedMesh(cube,mat,4096)
 peopleMesh.frustumCulled=false;peopleMesh.count=0;scene.add(peopleMesh)
@@ -627,11 +620,6 @@ const fmt=n=>typeof n==='number'&&Number.isFinite(n)?Math.round(n).toLocaleStrin
 const signed=n=>(n>0?'+':'')+fmt(n||0)
 const clockH=()=>{const h=hour();return String(Math.floor(h)%24).padStart(2,'0')+':'+String(Math.floor(h*60)%60).padStart(2,'0')}
 const asDate=t=>{if(t==null)return null;const d=new Date(t);return Number.isFinite(d.getTime())?d:null}
-const logDate=t=>{const d=asDate(t);return d?d.toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—'}
-const logDay=t=>{const d=asDate(t);return d?d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}):'—'}
-function whenAgo(t){const d=asDate(t);return d?ageText(Date.now()-d.getTime())||'—':'—'}
-// Âge calculé à l'instant du rendu depuis la date réelle (at/writtenAt) et rafraîchi chaque seconde.
-function ageSpan(t){const d=asDate(t);if(!d)return esc('—');return `<span data-age="${esc(d.toISOString())}">${esc(ageText(Date.now()-d.getTime())||'—')}</span>`}
 function tickAges(root){if(typeof document==='undefined'||!root)return;root.querySelectorAll('[data-age]').forEach(node=>{const d=asDate(node.dataset.age);const text=d?ageText(Date.now()-d.getTime()):null;if(text&&node.textContent!==text)node.textContent=text})}
 const LOG_TAGS={city:'Ville',theme:'Quartier',building:'Bâtiment',floor:'Étage',island:'Île',resident:'Habitant'}
 const saveLabel=()=>saving?'Enregistrement…':err?'Hors ligne · '+err:dirty?'Modifications en attente':'Sauvegardé en base'
@@ -736,148 +724,17 @@ async function refreshFacts(){
  if(ready)renderHud()
 }
 
-// ── Panneau unique : 5 onglets, chacun mène à une action ou une lecture réelle ──
-const TABS=[['city','Ville','⌂'],['people','Habitants','☺'],['buildings','Bâtiments','▦'],['data','Données','▤'],['settings','Réglages','⚙']]
-const titleOf=id=>(TABS.find(t=>t[0]===id)||TABS[0])[1]
-function cityTab(c,happy){
- // Uniquement du réel lu par l'API (ville + production) : aucun compteur de simulation.
- const prod=getProduction()
- const recent=liveRows(5)
- return `
- <p class="muted">Dernière livraison réelle : ${ageSpan(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
- <h3>Ce qui vient d’être livré</h3>
- <div class="stack">${recent.map(liveDeliveryButton).join('')||'<p class="empty">Aucune livraison récente lue pour le moment.</p>'}</div>
- <div class="hudLinks">
- ${hierarchieSummaryHtml(prod?.hierarchie)}
- ${autonomieSummaryHtml()}
- ${piecesSummaryHtml()}
- </div>`
-}
-function peopleTab(c,robots){
- const sorted=citizens.slice().sort((a,b)=>(a.zone-b.zone)||a.slot-b.slot)
- return `
- <p class="muted">${citizens.length-robots} agents · ${robots} robots${c.machines?.length?' dont '+c.machines.length+' simulés':''}</p>
- <p>Choisis un habitant pour le suivre, lui parler ou l’envoyer en mission réelle.</p>
- <div class="list">${sorted.map(x=>`<button data-resident="${esc(x.key)}"><span>${x.robot?'🤖':'●'} ${esc(x.name)}</span><small>${esc(x.role||x.office||'')} · ${esc(Life.islandName(x.zone))}</small></button>`).join('')||'<p class="empty">Aucun habitant enregistré.</p>'}</div>`
-}
-function residentSheet(a,c){
- const r=c.records?.[a.key]||[70,80,0,'',0]
- const p=portrait(a),w=Life.wish(a,s)
- const person=(feed.personnages||[]).find(x=>x.id===a.charId)
- const connectors=(person?.connectors||a.connectors||[]).filter(Boolean)
- const canMission=!a.robot&&connectors.length&&((person?.permissions||a.permissions||[]).includes('mission'))
- const missionBtns=canMission?connectors.map(k=>`<button data-mission="${esc(k)}" data-who="${esc(a.key)}" ${busy||s.cash<Life.MISSION_COST?'disabled':''}>Mission ${esc(k)} · ${Life.MISSION_COST} ₳</button>`).join(''):`<small>${a.robot?'Un robot ne part pas en mission.':'Ce rôle n’a pas de mission réelle configurée.'}</small>`
- const on=following&&selected===a.key
- return `
- <button class="small" data-act="backPeople">← Tous les habitants</button>
- <div class="cards two">
-  <div class="card"><small>${esc(a.name)} · ${a.robot?'robot':'agent'}</small><b>${esc(a.role||a.office||'')}</b><small id="hudActivity">${esc(Life.islandName(a.zone))} · ${esc(p.activity)}</small></div>
-  <div class="card"><small>État</small><b>${r[0]} % moral</b><small>${r[1]} % énergie · ${r[2]} rencontre${r[2]>1?'s':''}</small></div>
- </div>
- <p><b>Envie :</b> ${esc(w.label)}${w.hint?' · '+esc(w.hint):''}</p>
- <div class="row wide">
-  <button data-act="follow" class="${on?'primary':''}">${on?'Détacher la caméra':'Suivre'}</button>
-  ${a.charId?`<button data-act="computer" class="primary">Ouvrir son ordinateur</button>`:''}
-  ${a.charId?`<button data-act="talk">Parler</button>`:''}
-  ${Number.isInteger(a.i)&&!a.robot&&a.charId?`<button data-act="post">Poste et journal</button>`:''}
- </div>
- <div class="row wide"><button data-act="gift" ${s.cash<Life.GIFT_COST?'disabled':''}>Offrir une pause · ${Life.GIFT_COST} ₳</button></div>
- <h3>Mission réelle · ${Life.MISSION_COST} ₳</h3>
- <p>L'agent lit une vraie source, livre une mesure et fait grandir la ville.</p>
- <div class="row wide">${missionBtns}</div>`
-}
-function buildingsTab(c){
- const i=district,local=citizens.filter(a=>a.zone===i),v=Life.venue(c,i),lvl=c.levels?.[i]||0
- const up=Life.upgradeCost(s,i),supply=Math.round((Life.services(s,citizens).supply||0)*100)
- const plans=Object.entries(Life.projects).map(([k,[name,price,rent]])=>{
-  const cur=k===v
-  return `<button data-build="${k}" ${cur||s.cash<price?'disabled':''}><span>${esc(name)}${cur?' · actuel':''}</span><small>${price?price+' ₳ · ':''}+${Math.round(rent*(1+lvl*.5))} ₳/j</small></button>`
- }).join('')
- return `
- <div class="row between"><button data-act="prevIsland" aria-label="Île précédente">‹</button><b>Île ${i+1} · ${esc(Life.islandName(i))}</b><button data-act="nextIsland" aria-label="Île suivante">›</button></div>
- <small>${local.length} habitant${local.length>1?'s':''} · équipement : ${esc(Life.projects[v][0])}${lvl?' · niveau '+(lvl+1):''}</small>
- <h3>Aménager cette île</h3>
- <div class="stack">${plans}</div>
- ${up?`<div class="row wide"><button class="primary" data-act="upgrade" ${s.cash<up.cost?'disabled':''}>Améliorer l’équipement · ${up.cost} ₳</button><small>Niveau ${up.next+1} · +50 % de recette et de moral</small></div>`:`<p class="muted">Équipement au niveau maximum.</p>`}
- <h3>Réseaux · ${supply} %</h3>
- <p>${c.extensions||0} extension${(c.extensions||0)>1?'s':''} payée${(c.extensions||0)>1?'s':''} · ${citizens.reduce((n,a)=>n+(a.robot?2:1),0)} / ${fmt(c.capacity||0)} parts utilisées.</p>
- <div class="row wide"><button data-act="network" ${s.cash<300?'disabled':''}>Étendre les réseaux · 300 ₳</button></div>
- <h3>Bâtiments de la ville</h3>
- <p>Entre dans un bâtiment réel pour voir ses pièces et les personnages.</p>
- <div class="stack">${Object.keys(floors).map(name=>`<button data-door="${esc(name)}"><span>${esc(name)}</span><small>Visiter →</small></button>`).join('')}</div>`
-}
-function liveErrorText(){
- const p=getProduction()
- if(productionDown())return 'production momentanément indisponible'
- const n=p?.working?.agents?.length
- return n!=null?`${n} agent(s) en action`:'lecture de la production…'
-}
-function liveRows(limit){
- const p=getProduction()
- const list=liveFeed.length?liveFeed.map(x=>x.delivery):(p?.recent||[])
- return (list||[]).slice(0,limit)
-}
-function dataTab(c){
- // Chiffres réels uniquement, chacun cliquable vers la liste réelle de l'écran unique.
- const p=getProduction(),f=facts
- const themes=(c.growth||{}).themes||[]
- return `
- <h3>Chiffres réels de la ville</h3>
- <div class="cards">
-  <button class="card" data-act="openEcran" data-ecran-tab="production"><small>Livraisons</small><b>${fmt(f?.deliveries??p?.total)}</b></button>
-  <button class="card" data-act="openEcran" data-ecran-tab="production"><small>Zones</small><b>${fmt(f?.counts?.zones??p?.counts?.zones)}</b></button>
-  <button class="card" data-act="openEcran" data-ecran-tab="production"><small>Sources</small><b>${fmt(f?.counts?.sources??p?.counts?.sources)}</b></button>
- </div>
- <h3>Thèmes livrés · ${themes.length}</h3>
- <div class="stack">${themes.map((t,k)=>`<button data-theme="${esc(t.key)}"><span>${esc(t.label)} · ${fmt(t.count)} mesure${t.count>1?'s':''}</span><small>${t.firstAt?'depuis le '+esc(logDay(t.firstAt)):''}</small></button>`).join('')||'<p class="empty">Aucun thème livré pour le moment.</p>'}</div>`
-}
-function settingsTab(){
- return `
- <h3>Vitesse du temps</h3>
- <div class="row wide">
-  <button data-act="pause" class="${s.life.paused?'primary':''}">Pause</button>
-  <button data-act="normal" class="${!s.life.paused&&!s.life.fast?'primary':''}">×1</button>
-  <button data-act="fast" class="${s.life.fast?'primary':''}">×2</button>
- </div>
- <small>Un jour de ville dure 12 minutes réelles. La nuit, les habitants se reposent.</small>
- <h3>Caméra</h3>
- <div class="row wide">
-  <button data-act="overview">Vue d’ensemble</button>
-  <button data-act="islandview">Voir l’île ${district+1}</button>
-  <button data-act="closeup">Rue</button>
- </div>
- <h3>Sauvegarde</h3>
- <p id="saveState">${esc(saveLabel())}</p>
- <h3>Outils</h3>
- <div class="row wide">
-  <button data-act="observatory">Observatoire</button>
-  <button data-act="talkAll">Discuter avec les personnages</button>
-  <button data-act="offices">Postes et outils</button>
- </div>
- <h3>Comment jouer</h3>
- <p class="muted">Les livraisons réelles d’ATLAS font grandir la ville. Le détail réel est dans l’écran.</p>`
-}
-function sheetHtml(a,c,robots,happy){
- const head=`<div class="sheethead"><b>${titleOf(tab)}</b><button class="small" data-act="toggleSheet" aria-label="Réduire le panneau">Réduire ▽</button></div>`
- return head+(tab==='city'?cityTab(c,happy):tab==='people'?(residentOpen&&a?residentSheet(a,c):peopleTab(c,robots)):tab==='buildings'?buildingsTab(c):tab==='data'?dataTab(c):settingsTab())
-}
-function renderHud(scrollTop){
+// ── HUD : une seule barre en haut (nom, compteurs réels compacts, unique bouton Écran) ──
+// Rien n'est ouvert au chargement : la ville est plein écran et l'écran unique s'ouvre à la demande.
+function renderHud(){
  if(!hydrated)return
- const root=$('hud'),c=s.life,a=citizens.find(x=>x.key===selected)
- const h=hour(),rate=s.life.paused?0:(s.life.fast?2:1)
- const robots=citizens.filter(x=>x.robot).length
- const happy=Math.round(Life.services(s,citizens).happy||0)
- const old=root.querySelector('.sheet'),keep=typeof scrollTop==='number'?scrollTop:(old?old.scrollTop:0)
+ const root=$('hud')
  root.innerHTML=`
  <header class="hudtop">
   <div class="brand"><small>Idle City · production réelle</small><b id="hudProd">${fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)} livr.</b></div>
-  <div class="clock"><b id="hudClock">${clockH()}</b><small id="hudPhase">${Life.phase(h)}</small></div>
+  <div class="clock"><b id="hudClock">${clockH()}</b><small id="hudPhase">${Life.phase(hour())}</small></div>
   <button class="ecranBtn" data-act="ecran" aria-label="Ouvrir l’écran de la ville"><i aria-hidden="true">▣</i>Écran</button>
-  <button class="speed ${rate?'':'paused'}" data-act="speed" aria-label="Vitesse du temps">${s.life.paused?'▶':s.life.fast?'×2':'×1'}</button>
- </header> <section class="sheet">${sheetHtml(a,c,robots,happy)}</section>
- <button class="peek" data-act="toggleSheet">${titleOf(tab)} · Ouvrir △</button>
- <nav class="tabs" role="tablist" aria-label="Sections de la ville">${TABS.map(([id,label,icon])=>`<button role="tab" data-tab="${id}" aria-selected="${tab===id}"><i>${icon}</i>${label}</button>`).join('')}</nav>`
- const sheet=root.querySelector('.sheet');if(sheet)sheet.scrollTop=keep
+ </header>`
 }
 function paintTop(){
  if(!ready)return
@@ -885,10 +742,6 @@ function paintTop(){
  const h=hour()
  set('hudClock',clockH());set('hudPhase',Life.phase(h))
  set('hudProd',fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)+' livr.')
- const live=$('hudActivity')
- if(live){const a=citizens.find(x=>x.key===selected);if(a)live.textContent=Life.islandName(a.zone)+' · '+portrait(a).activity}
- const sp=document.querySelector('.hudtop .speed')
- if(sp){const rate=s.life.paused?0:(s.life.fast?2:1);const txt=s.life.paused?'▶':s.life.fast?'×2':'×1';if(sp.textContent!==txt)sp.textContent=txt;sp.classList.toggle('paused',!rate)}
 }
 function markChanged(text){
  dirty=true;stamp=''
@@ -932,68 +785,22 @@ async function sendMission(key,connector){
 }
 $('hud').addEventListener('click',e=>{
  const t=e.target.closest('button');if(!t)return
- if(t.dataset.ecranTab){openEcran(t.dataset.ecranTab);return}
- if(t.dataset.tab){tab=t.dataset.tab;residentOpen=false;document.body.classList.remove('collapsed');renderHud(0);return}
- const c=s.life
- if(t.dataset.island!=null){selectIsland(+t.dataset.island,true);return}
- if(t.dataset.resident){selected=t.dataset.resident;residentOpen=true;const a=citizens.find(x=>x.key===selected);if(a){district=a.zone;if(!following)faceDistrict()}renderHud(0);return}
- if(t.dataset.build){buildVenue(t.dataset.build);return}
- if(t.dataset.mission){sendMission(t.dataset.who,t.dataset.mission);return}
- if(t.dataset.door){enter(t.dataset.door);return}
- if(t.dataset.theme){
-  const g=c.growth||{},k=(g.themes||[]).findIndex(x=>x.key===t.dataset.theme)
-  if(k>=0){district=k%Math.max(1,g.land||c.land||1);tab='buildings';residentOpen=false;faceDistrict();renderHud(0)}
-  return
- }
- const act=t.dataset.act,a=citizens.find(x=>x.key===selected)
- if(act==='toggleSheet'){document.body.classList.toggle('collapsed');stamp='';renderHud(0)}
- else if(act==='speed'){
-  if(c.paused){c.paused=false;c.fast=false}else if(!c.fast)c.fast=true;else{c.fast=false;c.paused=true}
-  dirty=true;renderHud()
- }
- else if(act==='pause'||act==='normal'||act==='fast'){c.paused=act==='pause';c.fast=act==='fast';dirty=true;renderHud()}
- else if(act==='party'){
-  const r=Life.party(s,citizens,Life.services(s,citizens))
-  if(r.ok){logCity(`Fête réussie sur ${Life.islandName(r.zone)} · ${r.participants} habitants · +${r.reward} ₳`);markChanged('Fête réussie : '+r.participants+' habitants réunis · +'+r.reward+' ₳');save()}
-  else message(r.reason)
- }
- else if(act==='prevIsland')selectIsland((district-1+c.land)%c.land,true)
- else if(act==='nextIsland')selectIsland((district+1)%c.land,true)
- else if(act==='upgrade'){
-  const up=Life.upgradeCost(s,district)
-  if(up&&Life.upgrade(s,district)){logCity(`${Life.islandName(district)} · ${Life.projects[Life.venue(c,district)][0]} niveau ${up.next+1} · −${up.cost} ₳`);markChanged('Équipement amélioré · −'+up.cost+' ₳');save()}
-  else message('Budget insuffisant ou niveau maximum.')
- }
- else if(act==='network'){
-  if(s.cash>=300){s.cash-=300;c.extensions=(c.extensions||0)+1;logCity('Réseaux étendus · +24 parts · −300 ₳');markChanged('Réseaux étendus · +24 parts');save()}
-  else message('Budget insuffisant : 300 ₳ nécessaires.')
- }
- else if(act==='follow'){
-  if(!a)return
-  following=!(following&&selected===a.key);selected=a.key
-  if(following){radius=5;pitch=.5}
-  stamp='';renderHud()
- }
- else if(act==='computer'){if(a?.charId)openAgentComputer(String(a.charId))}
- else if(act==='talk'){if(a?.charId)window.dispatchEvent(new CustomEvent('open-ville',{detail:{personnage:a.charId}}))}
- else if(act==='post'){if(a&&Number.isInteger(a.i))window.dispatchEvent(new CustomEvent('open-desk',{detail:a.i}))}
- else if(act==='gift'){
-  if(a&&Life.gift(s,a.key)){markChanged(a.name+' profite d’une pause · −'+Life.GIFT_COST+' ₳');save()}
-  else message('Budget insuffisant.')
- }
- else if(act==='backPeople'){residentOpen=false;renderHud(0)}
- else if(act==='overview'){faceRegion();stamp='';renderHud()}
- else if(act==='islandview'){faceDistrict();stamp='';renderHud()}
- else if(act==='closeup'){faceStreet();stamp='';renderHud()}
- else if(act==='observatory')$('desk').click()
- else if(act==='talkAll')$('parler').click()
- else if(act==='offices')$('control').click()
- else if(act==='ecran'||act==='openEcran')openEcran(t.dataset.ecranTab||null)
- else if(act==='officeMap'){tab='buildings';residentOpen=false;renderHud(0)}
+ if(t.dataset.act==='ecran')openEcran()
+})
+// Réglages de la ville (vitesse, caméra) : actions demandées depuis l'écran unique.
+window.addEventListener('hud-action',e=>{
+ if(!ready)return
+ const act=e.detail?.act,c=s.life
+ if(!c)return
+ if(act==='pause'||act==='normal'||act==='fast'){c.paused=act==='pause';c.fast=act==='fast';dirty=true;stamp='';renderHud()}
+ else if(act==='overview'){faceRegion();stamp=''}
+ else if(act==='islandview'){faceDistrict();stamp=''}
+ else if(act==='closeup'){faceStreet();stamp=''}
+ else if(act==='home'){selectIsland(district,true)}
 })
 window.addEventListener('city-production',e=>{
  const changed=handleProduction(e.detail?.production)
- if(ready&&(changed||tab==='data'||tab==='city'))renderHud()
+ if(ready&&changed)renderHud()
  if(building&&OFFICE_BUILDINGS.has(building))refreshOffice()
 })
 window.addEventListener('visit-office',e=>{
@@ -1009,7 +816,7 @@ window.addEventListener('focus-agent',e=>{
  const id=e.detail?.id
  const a=citizens.find(c=>c.charId===id|| (id&&org?.personnages?.find(p=>p.id===id)?.name===c.name))
  if(!a)return
- selected=a.key;district=a.zone;following=true;radius=5;pitch=.51;residentOpen=true;tab='people';stamp='';renderHud(0)
+ selected=a.key;district=a.zone;following=true;radius=5;pitch=.51;stamp=''
 })
 const traffic=new T.InstancedMesh(cube,mat,4096);traffic.frustumCulled=false;scene.add(traffic)
 function move(t){
@@ -1136,17 +943,8 @@ function draw(now){
  if(cam.view?.enabled)cam.clearViewOffset()
  cam.position.copy(target).add(new V(Math.sin(angle)*Math.cos(pitch),Math.sin(pitch),Math.cos(angle)*Math.cos(pitch)).multiplyScalar(radius))
  cam.lookAt(target);cam.updateMatrixWorld()
- // L'écran flottant est placé dans la caméra au-dessus de la ville : dans la bande visible
- // entre la barre du haut et la feuille, même sur iPhone 390 px, sans être masqué par un immeuble.
- const mobile=innerWidth<700
- if(!building){
-  const fwd=new V(),right=new V().crossVectors(cam.getWorldDirection(fwd),new V(0,1,0)).normalize(),up=new V().crossVectors(right,fwd).normalize()
-  const dist=Math.max(6,Math.min(12,radius*.7)),tan=Math.tan(T.MathUtils.degToRad(cam.fov/2))
-  airScreen.scale.setScalar(2*dist*tan*(mobile?.16:.34)/4.03)
-  airScreen.position.copy(cam.position).addScaledVector(fwd,dist)
-   .addScaledVector(right,dist*tan*(mobile?-.07:.26)*cam.aspect).addScaledVector(up,dist*tan*(mobile?.50:.42))
- }
- airScreen.visible=!building;if(!building){airScreen.lookAt(cam.position);move(clock);animatePeople()};renderer.render(scene,cam);placePins()
+ if(!building){move(clock);animatePeople()}
+ renderer.render(scene,cam)
 }
 const points=new Map(),ray=new T.Raycaster()
 let moved=0,rotating=false
@@ -1175,12 +973,10 @@ C.onpointerup=e=>{
  points.delete(e.pointerId);if(moved>6||e.button===2)return
  ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam)
  let hit=ray.intersectObjects(city.children,false)[0]
- const airHit=!building&&ray.intersectObject(airScreen,false)[0]
- if(airHit&&(!hit||airHit.distance<=hit.distance)){openEcran();return}
  const person=!building&&ray.intersectObject(peopleMesh,false)[0]
  if(person&&(!hit||person.distance<hit.distance)){
   const a=peopleMesh.userData.people[person.instanceId]
-  selected=a.key;district=a.zone;residentOpen=true;tab='people';following=true;radius=5;pitch=.51;stamp='';renderHud(0)
+  selected=a.key;district=a.zone;following=true;radius=5;pitch=.51;stamp=''
   if(a.charId&&!a.robot&&!a.simulated)return openAgentComputer(String(a.charId))
   return
  }
@@ -1194,7 +990,6 @@ C.onpointerup=e=>{
   const zone=-idx-2,[x,z]=Life.origin(zone),dx=hit.point.x-x,dz=hit.point.z-z
   if(zone===district&&radius<(innerWidth<700?43:26)&&citizens.some(a=>a.zone===zone)){
    if(dx>3.9&&Math.abs(dz+2.25)<1)return enter('Centre Data')
-   if(dx>3.9&&Math.abs(dz-2.15)<1.2){tab='buildings';residentOpen=false;renderHud(0);return}
    if(Math.abs(dx-2.45)<.78&&Math.abs(dz+2.35)<.68)return enter('Bureau de quartier')
    if(Math.abs(dx-.17)<.85&&Math.abs(dz+2.5)<.76)return enter('Université',2)
    if(Math.abs(dz+4.55)<.8&&Math.abs(dx)<4.5)return enter('Habitation')
@@ -1202,9 +997,8 @@ C.onpointerup=e=>{
   return selectIsland(zone,true)
  }if(idx>=1000)enter(building,idx-1000);}
 }
-$('orbit').onclick=()=>{rotating=!rotating;$('orbit').classList.toggle('active',rotating);message(rotating?'Glisse horizontalement pour tourner, verticalement pour incliner.':'Déplacement de la carte activé.')}
-$('plus').onclick=()=>zoom(.78);$('minus').onclick=()=>zoom(1.28);$('plan').onclick=()=>{pitch=pitch>1.4?.6:1.51}
-$('home').onclick=()=>selectIsland(district,true)
+// Zoom à la molette sur ordinateur ; pincer, glisser et tourner au geste sur téléphone.
+C.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?.88:1.14)},{passive:false})
 
 function tick(){
  if(!ready)return
@@ -1260,8 +1054,6 @@ async function start(){
  refreshAutonomie()
  refreshDroits()
  refreshEcran()
- window.addEventListener('autonomie-updated',()=>{if(ready&&tab==='city')renderHud()})
- window.addEventListener('droits-updated',()=>{if(ready&&tab==='city')renderHud()})
  if(location.hash==='#production'){history.replaceState(null,'',location.pathname+location.search);openEcran('production')}
  else if(location.hash==='#italie'){history.replaceState(null,'',location.pathname+location.search);enter('Centre Data')}
  else if(parseInteriorHash(location.hash))syncFromLocation()
@@ -1277,44 +1069,3 @@ async function start(){
 function failed(e){console.error(e);message('Lecture de la ville impossible. Sauvegarde conservée.')}
 start().catch(failed)
 
-const pins=[],point=new V()
-function placePins(){
- const wide=innerWidth>700,overview=radius>=(wide?26:43)
- let n=0
- const taken=[]
- const topEl=document.querySelector('.hudtop')?.getBoundingClientRect().bottom||70
- const sheetEl=document.body.classList.contains('collapsed')?null:document.querySelector('.sheet')
- const botLimit=sheetEl&&sheetEl.offsetHeight?sheetEl.getBoundingClientRect().top:innerHeight-(document.querySelector('.tabs')?.getBoundingClientRect().height||70)-12
- function pin(x,y,z,label,action){
-  point.set(x,y,z).project(cam)
-  const u=Math.round((1+point.x)*innerWidth/2),v=Math.round((1-point.y)*innerHeight/2)-6
-  if(point.z>1||point.z< -1||u<52||u>innerWidth-52||v<topEl+22||v>botLimit-22)return
-  if(taken.some(([x,y])=>Math.abs(x-u)<126&&Math.abs(y-v)<38))return
-  taken.push([u,v])
-  if(!pins[n]){
-   const b=document.createElement('button')
-   b.className='pin'
-   document.body.append(b);pins.push(b)
-  }
-  const b=pins[n++]
-  b.hidden=false
-  if(b.textContent!==label)b.textContent=label
-  b.style.transform='translate3d('+u+'px,'+v+'px,0) translate(-50%,-100%)'
-  b.onclick=action
- }
- if(!building&&!following&&s.life){
-  if(overview){
-   for(let i=0;i<s.life.land;i++){
-    const [x,z]=Life.origin(i)
-    pin(x,1,z,Life.islandName(i)+' · '+citizens.filter(a=>a.zone===i).length,()=>selectIsland(i,true))
-   }
-  }else if(radius>9){
-   const [x,z]=Life.origin(district)
-   pin(x+4.71,2.2,z-2.25,'Centre de données',()=>enter('Centre Data'))
-   pin(x+2.45,1.55,z-2.35,'Bureau de quartier',()=>enter('Bureau de quartier'))
-   pin(x+.3,.3,z+3.58,Life.projects[Life.venue(s.life,district)][0],()=>{tab='buildings';residentOpen=false;renderHud(0)})
-   if(citizens.some(a=>a.zone===district))pin(x-2.3,1.9,z-4.55,'Logements',()=>enter('Habitation'))
-  }
- }
- for(let j=n;j<pins.length;j++)pins[j].hidden=true
-}
