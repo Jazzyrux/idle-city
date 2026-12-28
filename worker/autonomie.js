@@ -412,7 +412,74 @@ function villeRhEtatLire(ch) {
     xpApresPromotion: Number.isFinite(Number(raw.xpApresPromotion)) ? Number(raw.xpApresPromotion) : null,
     lastSanctionExecId: Number(raw.lastSanctionExecId) || 0,
     lastSanctionAt: Number(raw.lastSanctionAt) || 0,
+    sanctionsAppliquees: Array.isArray(raw.sanctionsAppliquees) ? raw.sanctionsAppliquees.slice(-50) : [],
   }
+}
+// Une sanction est identifiée par sa faute réelle (outils ou types d'exécution en échec)
+// et par son auteur : la même faute contre le même agent par le même auteur n'est appliquée
+// et journalisée qu'une seule fois.
+function villeRhSanctionNormFaute(value) {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(',')
+  return [...new Set(raw.map(x => String(x ?? '').trim()).filter(Boolean))].sort().join(',')
+}
+function villeRhSanctionOutils(echecs) {
+  return [...new Set((Array.isArray(echecs) ? echecs : []).map(e => String(e?.tool || e?.kind || 'inconnu')).filter(Boolean))]
+}
+function villeRhSanctionFauteMotif(motif) {
+  const m = /\(([^()]*)\)\s*\.?\s*$/.exec(String(motif || ''))
+  return villeRhSanctionNormFaute(m ? m[1] : '')
+}
+function villeRhSanctionFauteDecision(decl, motif) {
+  if (decl && typeof decl === 'object') {
+    if (decl.faute) return villeRhSanctionNormFaute(decl.faute)
+    const dernieres = Array.isArray(decl.dernieres) ? decl.dernieres.filter(x => x && x.ok === false) : []
+    if (dernieres.length) return villeRhSanctionNormFaute(villeRhSanctionOutils(dernieres.map(x => ({ tool: x.outil ?? x.tool, kind: x.kind }))))
+  }
+  return villeRhSanctionFauteMotif(motif)
+}
+async function villeRhSanctionDejaAppliquee(db, ch, hr, { faute, auteur = 'libu_hr' } = {}) {
+  const cle = villeRhSanctionNormFaute(faute)
+  if (!cle) return false
+  const par = String(auteur || 'libu_hr')
+  const memeAuteur = s => String(s?.par || 'libu_hr') === par
+  for (const s of (Array.isArray(hr?.sanctions) ? hr.sanctions : [])) {
+    if (!s || !memeAuteur(s)) continue
+    if (villeRhSanctionNormFaute(s.faute) === cle || (!s.faute && villeRhSanctionFauteMotif(s.motif) === cle)) return true
+  }
+  for (const s of (Array.isArray(hr?.sanctionsAppliquees) ? hr.sanctionsAppliquees : [])) {
+    if (s && memeAuteur(s) && villeRhSanctionNormFaute(s.faute) === cle) return true
+  }
+  try {
+    const rows = (await sql(db, "SELECT declencheur,motif FROM ville_autonomie_decisions WHERE action='sanctionner' AND cible=? AND acteur=? AND statut='appliquee' ORDER BY id DESC LIMIT 200", ch.id, par).all()).results || []
+    for (const r of rows) {
+      if (villeRhSanctionFauteDecision(autonomieParse(r.declencheur, null), r.motif) === cle) return true
+    }
+  } catch {}
+  return false
+}
+async function villeRhSanctionsAppliqueesListe(db, chars = null) {
+  const list = chars || await getPersonnages(db).catch(() => [])
+  const out = []
+  const seen = new Set()
+  const add = ({ agent, nom, faute, par = 'libu_hr', at = null }) => {
+    const f = villeRhSanctionNormFaute(faute)
+    if (!agent || !f) return
+    const key = `${agent}|${f}|${par}`
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ agent, nom: nom || agent, faute: f, par, at })
+  }
+  for (const c of list) {
+    if (!c || c.id === 'libu_hr' || c.kind === 'robot') continue
+    const hr = villeRhEtatLire(c)
+    for (const s of hr.sanctions) add({ agent: c.id, nom: c.name || c.id, faute: s.faute || villeRhSanctionFauteMotif(s.motif), par: s.par, at: s.at || null })
+    for (const s of hr.sanctionsAppliquees) add({ agent: c.id, nom: c.name || c.id, faute: s.faute, par: s.par, at: s.at || null })
+  }
+  try {
+    const rows = (await sql(db, "SELECT cible,cible_label,declencheur,motif,acteur,at FROM ville_autonomie_decisions WHERE action='sanctionner' AND statut='appliquee' ORDER BY id DESC LIMIT 200").all()).results || []
+    for (const r of rows) add({ agent: r.cible, nom: r.cible_label || r.cible, faute: villeRhSanctionFauteDecision(autonomieParse(r.declencheur, null), r.motif), par: r.acteur, at: r.at || null })
+  } catch {}
+  return out
 }
 function villeRhMouvement(hr, m) {
   hr.mouvements = [...(Array.isArray(hr.mouvements) ? hr.mouvements : []), m].slice(-40)
@@ -444,7 +511,7 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
     if (!byAgent.has(e.personnage)) byAgent.set(e.personnage, [])
     byAgent.get(e.personnage).push(e)
   }
-  const out = { notes: [], promotions: [], sanctions: [] }
+  const out = { notes: [], promotions: [], sanctions: [], constats: [] }
   for (const ch of chars) {
     if (ch.id === 'libu_hr' || ch.kind === 'robot') continue
     const hr = villeRhEtatLire(ch)
@@ -483,20 +550,35 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
       effet: { agent: ch.id, note, noteAvant, xp: hr.xp, xpGagne: xpGain, evaluations: hr.evaluations },
     }))
     // Sanction réelle : les échecs rattrapent ou dépassent les succès sur les nouvelles exécutions.
+    // Une même faute (mêmes outils en échec), déjà sanctionnée par le même auteur, n'est
+    // jamais rejouée : Libu HR la constate et aucune nouvelle ligne n'est journalisée.
     if (failures > 0 && failures >= successes && maxExec > hr.lastSanctionExecId) {
-      const motif = `Écart de travail : ${failures} échec(s) pour ${successes} succès sur les dernières exécutions (${execs.map(e => e.tool || e.kind || '?').slice(-4).join(', ')}).`
-      hr.sanctions = [...(hr.sanctions || []), { at: now, motif, par: 'libu_hr', echecs: failures, succes: successes }].slice(-20)
+      const faute = villeRhSanctionNormFaute(villeRhSanctionOutils(execs.filter(e => Number(e.ok) !== 1))) || 'taches_closes'
+      const deja = await villeRhSanctionDejaAppliquee(db, ch, hr, { faute, auteur: 'libu_hr' })
       hr.lastSanctionExecId = maxExec
-      hr.lastSanctionAt = now
-      villeRhMouvement(hr, { at: now, action: 'sanction', motif, par: 'libu_hr' })
-      out.sanctions.push(await villeAutonomieLog(db, {
-        cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: office, action: 'sanctionner',
-        cible: ch.id, cible_label: ch.name || ch.id, motif,
-        declencheur: { executions: successes + failures, succes: successes, echecs: failures, note, dernieres: execs.slice(-4).map(e => ({ outil: e.tool || e.kind || null, ok: Number(e.ok) === 1 })) },
-        avant: { sanctions: hr.sanctions.length - 1, note },
-        apres: { sanctions: hr.sanctions.length, note },
-        effet: { agent: ch.id, sanction: true, sanctions: hr.sanctions.length, echecs: failures, succes: successes },
-      }))
+      if (deja) {
+        const liste = Array.isArray(hr.sanctionsAppliquees) ? hr.sanctionsAppliquees : []
+        if (!liste.some(s => s && s.faute === faute && (s.par || 'libu_hr') === 'libu_hr')) {
+          const existante = [...(hr.sanctions || []), ...liste].find(s => s && (s.par || 'libu_hr') === 'libu_hr' && (villeRhSanctionNormFaute(s.faute) === faute || (!s.faute && villeRhSanctionFauteMotif(s.motif) === faute)))
+          hr.sanctionsAppliquees = [...liste, { faute, par: 'libu_hr', at: existante?.at || hr.lastSanctionAt || now, constate_at: now }].slice(-50)
+        }
+        out.constats.push({ cible: ch.id, cible_label: ch.name || ch.id, faute, par: 'libu_hr', at: now })
+      } else {
+        const motif = `Écart de travail : ${failures} échec(s) pour ${successes} succès sur les dernières exécutions (${execs.map(e => e.tool || e.kind || '?').slice(-4).join(', ')}).`
+        const liste = Array.isArray(hr.sanctionsAppliquees) ? hr.sanctionsAppliquees : []
+        hr.sanctions = [...(hr.sanctions || []), { at: now, motif, par: 'libu_hr', echecs: failures, succes: successes, faute }].slice(-20)
+        hr.sanctionsAppliquees = [...liste, { faute, par: 'libu_hr', at: now }].slice(-50)
+        hr.lastSanctionAt = now
+        villeRhMouvement(hr, { at: now, action: 'sanction', motif, par: 'libu_hr' })
+        out.sanctions.push(await villeAutonomieLog(db, {
+          cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: office, action: 'sanctionner',
+          cible: ch.id, cible_label: ch.name || ch.id, motif,
+          declencheur: { executions: successes + failures, succes: successes, echecs: failures, note, faute, dernieres: execs.slice(-4).map(e => ({ outil: e.tool || e.kind || null, ok: Number(e.ok) === 1 })) },
+          avant: { sanctions: hr.sanctions.length - 1, note },
+          apres: { sanctions: hr.sanctions.length, note },
+          effet: { agent: ch.id, sanction: true, sanctions: hr.sanctions.length, echecs: failures, succes: successes, faute },
+        }))
+      }
     }
     // Promotion réelle : aucun échec, note parfaite, XP au-dessus de la moyenne du bureau,
     // et au moins le double de l'XP de la promotion précédente.
@@ -754,9 +836,15 @@ async function villeRhCampagne(db, env, ctx = {}) {
   const now = Date.now()
   const needs = ctx.needs || await villeAutonomieBesoins(db, ctx)
   // Libu HR décide à partir des besoins réels via le modèle ; sans réponse, aucun acte RH n'est inventé.
+  // Les sanctions déjà appliquées lui sont données comme faits à constater : le texte de sa
+  // décision reste produit par le modèle, jamais remplacé par un texte figé.
   const rhRole = await villeEdictRole(db, 'libu_hr').catch(() => null)
+  const sanctionsDeja = await villeRhSanctionsAppliqueesListe(db).catch(() => [])
+  const faitsSanctions = sanctionsDeja.length
+    ? ` Sanctions déjà appliquées, à constater sans les relancer : ${sanctionsDeja.slice(0, 12).map(s => `${s.nom} (${s.agent}) — faute ${s.faute}, par ${s.par}${s.at ? ' le ' + villeAutonomieIso(s.at) : ''}`).join(' ; ')}.`
+    : ''
   const rhDecision = await villeEdictModel(db, env, null, 'libu_hr',
-    `Campagne RH réelle. Besoins mesurés : ${JSON.stringify({ missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length, profilsInutilises: (needs.profilsInutilises || []).length, agents: needs.agentsCount, capAgents: needs.capAgents })}. Décide en une ou deux phrases factuelles les actes RH utiles, sans inventer de chiffre.`,
+    `Campagne RH réelle. Besoins mesurés : ${JSON.stringify({ missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length, profilsInutilises: (needs.profilsInutilises || []).length, agents: needs.agentsCount, capAgents: needs.capAgents })}.${faitsSanctions} Décide en une ou deux phrases factuelles les actes RH utiles, sans inventer de chiffre.`,
     `Directive de libu_hr : ${rhRole?.directive || ''}`, 'autonome', { sansBudget: true })
   if (!rhDecision.ok || !String(rhDecision.text || '').trim()) {
     const iso = new Date(now).toISOString()
@@ -774,7 +862,7 @@ async function villeRhCampagne(db, env, ctx = {}) {
   await villeAutonomieLog(db, {
     cycle: ctx.cycleId || null, at: now, acteur: 'libu_hr', categorie: 'rh', action: 'decider',
     cible: 'campagne_rh', cible_label: 'Campagne RH', motif: String(rhDecision.text).slice(0, 400), statut: 'appliquee',
-    declencheur: { modele: rhDecision.model || null, missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length },
+    declencheur: { modele: rhDecision.model || null, missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length, sanctionsDejaAppliquees: sanctionsDeja.length },
     avant: { besoins: true }, apres: { decision: 'campagne' }, effet: { campagne: true, modele: rhDecision.model || null },
   }).catch(() => {})
   // Campagne RH complète : notation, sanctions, promotions, affectations, mutations,

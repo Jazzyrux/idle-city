@@ -133,9 +133,20 @@ async function villeContext(db, env, ch) {
       facts.push(`Production de la ville : ${outs.n || 0} livrables réels, ${outs.r || 0} lignes lues${latest ? ' ; dernier : ' + latest.summary : ''}.`)
     }
     if (tools.has('chantier')) {
-      const n = Number((await sql(db, 'SELECT COUNT(*) n FROM city_chantiers').first())?.n || 0)
-      const list = (await sql(db, 'SELECT label,target,progress FROM city_chantiers ORDER BY created DESC LIMIT 3').all()).results
-      facts.push(`Chantier : ${n} chantier(s)${list.length ? ' — ' + list.map(t => `${t.label} ${t.progress}/${t.target}`).join(' ; ') : ''}.`)
+      // Les chantiers réels sont les projets de la hiérarchie (table ville_hierarchie_projets),
+      // calculés depuis le catalogue ATLAS, la feuille de route et le cahier.
+      await villeHierarchyEnsure(db).catch(() => null)
+      const rows = (await sql(db, "SELECT label,statut,progression,mesure FROM ville_hierarchie_projets WHERE kind='projet' ORDER BY CASE statut WHEN 'en_cours' THEN 0 WHEN 'bloque' THEN 1 WHEN 'planifie' THEN 2 ELSE 3 END, id").all()).results || []
+      const list = rows.slice(0, 3).map(t => {
+        let mesure = null
+        try { mesure = t.mesure ? JSON.parse(t.mesure) : null } catch {}
+        const cible = Number(mesure?.cible), atteint = Number(mesure?.atteint)
+        const avancement = Number.isFinite(cible) && Number.isFinite(atteint)
+          ? `${atteint}/${cible}${mesure?.unite ? ' ' + mesure.unite : ''}`
+          : (Number.isFinite(Number(t.progression)) ? `${Math.round(Number(t.progression) * 100)} %` : '—')
+        return `${t.label} ${avancement}`
+      })
+      facts.push(`Chantier : ${rows.length} chantier(s)${list.length ? ' — ' + list.join(' ; ') : ''}.`)
     }
     if (tools.has('roadmap')) {
       const roadmap = JSON.parse(files['/data/starnet/roadmap.json'])

@@ -367,6 +367,18 @@ test('Ville · réponse lissée : Markdown et JSON structuré rendus en prose pr
   assert.match(client, /esc\(smoothText\(m\.body\)\)/)
 })
 
+test('Ville · l’outil chantier lit les projets réels de la hiérarchie sans table city_chantiers', async () => {
+  const { DB, calls, request } = fixture()
+  const r = await request('/chat', { channel: 'person:gongbu', text: 'Montre-moi les chantiers réels.' })
+  assert.equal(r.status, 200)
+  const body = await r.json()
+  assert.equal(body.ok, true)
+  const context = calls.at(-1).context
+  assert.match(context, /Chantier : \d+ chantier\(s\) — /, 'chantier lu depuis la hiérarchie réelle')
+  assert.doesNotMatch(context, /city_chantiers|no such table|Lecture partielle des outils/i)
+  assert.ok(DB.prepare("SELECT COUNT(*) n FROM ville_hierarchie_projets WHERE kind='projet'").first().n > 0, 'table réelle ville_hierarchie_projets alimentée')
+})
+
 test('Ville · faits réels pour le jeu : livraisons, thèmes datés, zones lisibles, dernier cycle', async () => {
   const { DB, env } = fixture()
   const zone = code => JSON.stringify({ country: 'IT', type: 'region', code, label: `Région ${code}` })

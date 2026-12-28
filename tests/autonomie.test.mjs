@@ -287,6 +287,77 @@ test('Autonomie · un blocage sans budget est escaladé à Jules et le renfort e
   } finally { f.cleanup() }
 })
 
+test('Autonomie · deux cycles successifs ne créent qu’une seule sanction pour la même faute', async () => {
+  const f = fixture()
+  try {
+    const calls = []
+    const modele = f.env.VILLE_MODEL
+    f.env.VILLE_MODEL = async input => {
+      calls.push(input)
+      if (input.personnage?.id === 'libu_hr') return { text: 'Libu HR constate l’état réel du personnel.', model: 'mock-auto' }
+      return modele(input)
+    }
+    const now = Date.now()
+    const plaider = output => f.DB.prepare('INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms,bureau) VALUES(?,?,?,?,?,?,?,?,?)')
+      .bind('xingbu', 'cahier', 'edict', JSON.stringify({ tache: 'cahier:lot:5:point:1:tache:1' }), output, 0, now, 5, 'nuit').run()
+    const sortie = "Exécution arrêtée : plafond de l'agent atteint (100/100 ₳, exécution à 1 ₳). (tâche du cahier · Économie réelle.)"
+    const sanctions = () => f.DB.prepare("SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='sanctionner' AND cible='xingbu'").first().n
+    plaider(sortie)
+    const c1 = await f.cycle()
+    assert.equal(sanctions(), 1, 'première sanction journalisée une fois')
+    const hr1 = JSON.parse(f.DB.prepare("SELECT data FROM ville_personnages WHERE id='xingbu'").first().data).hr
+    assert.equal(hr1.sanctions.length, 1, 'une seule sanction enregistrée dans l’état RH')
+    assert.equal(hr1.sanctions[0].faute, 'edict')
+    assert.ok(c1.autonome.sanctions >= 1, 'sanction comptée au premier cycle')
+
+    plaider(sortie)
+    const c2 = await f.cycle()
+    assert.equal(sanctions(), 1, 'la même faute ne crée pas une seconde sanction au cycle suivant')
+    const hr2 = JSON.parse(f.DB.prepare("SELECT data FROM ville_personnages WHERE id='xingbu'").first().data).hr
+    assert.equal(hr2.sanctions.length, 1, 'compteur de sanctions inchangé')
+    assert.equal(hr2.sanctionsAppliquees.filter(s => s.faute === 'edict').length, 1)
+    assert.ok(hr2.lastSanctionExecId > hr1.lastSanctionExecId, 'nouvelle exécution prise en compte sans nouvelle sanction')
+    assert.equal(c2.autonome.sanctions, 0, 'aucune nouvelle sanction comptée au cycle 2')
+
+    // Libu HR constate la sanction déjà appliquée : le modèle reçoit le fait et sa réponse reste celle du modèle.
+    const appelsLibu = calls.filter(c => c.personnage?.id === 'libu_hr')
+    assert.ok(appelsLibu.length >= 2, 'le modèle est appelé à chaque campagne RH')
+    assert.match(appelsLibu.at(-1).question, /Sanctions déjà appliquées/i)
+    assert.match(appelsLibu.at(-1).question, /Xingbu/)
+    const decision = f.DB.prepare("SELECT motif FROM ville_autonomie_decisions WHERE action='decider' AND acteur='libu_hr' ORDER BY id DESC LIMIT 1").first()
+    assert.equal(decision.motif, 'Libu HR constate l’état réel du personnel.', 'la consigne reste produite par le modèle')
+  } finally { f.cleanup() }
+})
+
+test('Autonomie · une sanction déjà journalisée avant le correctif n’est pas rejouée', async () => {
+  const f = fixture()
+  try {
+    const now = Date.now()
+    const motif = "Écart de travail : 1 échec(s) pour 0 succès sur les dernières exécutions (edict)."
+    const row = f.DB.prepare("SELECT data FROM ville_personnages WHERE id='xingbu'").first()
+    const data = JSON.parse(row.data)
+    data.hr = {
+      grade: 2, xp: 10, note: 0, evaluations: 5,
+      sanctions: [{ at: now - 60000, motif, par: 'libu_hr', echecs: 1, succes: 0 }],
+      mouvements: [], affectation: null, office: null,
+      lastEvalExecId: 0, lastEvalAt: now - 60000, lastSanctionExecId: 0, lastSanctionAt: now - 60000,
+    }
+    f.DB.prepare("UPDATE ville_personnages SET data=? WHERE id='xingbu'").bind(JSON.stringify(data)).run()
+    f.DB.prepare("INSERT INTO ville_autonomie_decisions(cycle,at,acteur,acteur_nom,categorie,action,cible,cible_label,motif,declencheur,avant,apres,effet,statut,maj) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(null, now - 60000, 'libu_hr', 'Libu HR', 'rh', 'sanctionner', 'xingbu', 'Xingbu', motif,
+        JSON.stringify({ executions: 1, succes: 0, echecs: 1, dernieres: [{ outil: 'edict', ok: false }] }), '{}', '{}', '{}', 'appliquee', now - 60000).run()
+    f.DB.prepare('INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms,bureau) VALUES(?,?,?,?,?,?,?,?,?)')
+      .bind('xingbu', 'cahier', 'edict', JSON.stringify({ tache: 'cahier:lot:5:point:1:tache:1' }), "Exécution arrêtée : plafond de l'agent atteint (100/100 ₳, exécution à 1 ₳).", 0, now, 5, 'nuit').run()
+    const res = await f.cycle()
+    const count = f.DB.prepare("SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='sanctionner' AND cible='xingbu'").first().n
+    assert.equal(count, 1, 'aucune nouvelle sanction pour une faute déjà sanctionnée')
+    const hr = JSON.parse(f.DB.prepare("SELECT data FROM ville_personnages WHERE id='xingbu'").first().data).hr
+    assert.equal(hr.sanctions.length, 1)
+    assert.ok(hr.sanctionsAppliquees.some(s => s.faute === 'edict' && s.par === 'libu_hr'), 'marque persistante de la sanction déjà appliquée')
+    assert.equal(res.autonome.sanctions, 0)
+  } finally { f.cleanup() }
+})
+
 test('Autonomie · l’écran des décisions est réellement servi et relié à la ville et aux bureaux', async () => {
   const DB = openDB()
   const get = p => worker.fetch(new Request('https://local' + p), { DB })
