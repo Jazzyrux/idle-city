@@ -89,6 +89,46 @@ test('Ville · passerelle OpenClaw utilisée comme modèle réel du personnage',
   assert.match(seen[0][1][0].content, /Registre des notices|Sources sans clé/)
 })
 
+test('Ville · raisonnement du modèle conservé dans le fil et renvoyé pour le bloc repliable', async () => {
+  const DB = openDB()
+  const env = {
+    DB,
+    GATEWAY: async () => Response.json({model: 'openclaw/idle-2', choices: [{message: {
+      role: 'assistant', content: '<think>Je vérifie les faits réels.</think>Réponse claire à la question.',
+      reasoning_content: 'Détail du raisonnement fourni par le modèle.',
+    }}]}),
+  }
+  const post = async text => (await worker.fetch(new Request('https://local/api/ville/chat', {
+    method: 'POST', headers: {'x-city': '1', 'content-type': 'application/json'}, body: JSON.stringify({channel: 'person:jarvis', text}),
+  }), env)).json()
+  const r = await post('Tu peux me répondre ?')
+  assert.equal(r.ok, true)
+  const reply = r.messages.at(-1)
+  assert.equal(reply.body, 'Réponse claire à la question.')
+  assert.doesNotMatch(reply.body, /<think>/)
+  assert.match(reply.meta.reasoning, /Je vérifie les faits réels/)
+  assert.match(reply.meta.reasoning, /Détail du raisonnement fourni par le modèle/)
+  const detail = await (await worker.fetch(new Request('https://local/api/ville/personnages?id=jarvis'), env)).json()
+  assert.match(detail.messages.at(-1).meta.reasoning, /Je vérifie les faits réels/)
+})
+
+test('Ville · erreur du modèle distant lisible et aucune réponse factice', async () => {
+  const DB = openDB()
+  const env = {DB, GATEWAY: async () => Response.json({error: {message: 'quota du fournisseur atteint'}}, {status: 502})}
+  const response = await worker.fetch(new Request('https://local/api/ville/chat', {
+    method: 'POST', headers: {'x-city': '1', 'content-type': 'application/json'}, body: JSON.stringify({channel: 'person:jarvis', text: 'Tu es là ?'}),
+  }), env)
+  assert.equal(response.status, 503)
+  const data = await response.json()
+  assert.equal(data.ok, false)
+  assert.match(data.error, /quota du fournisseur atteint/)
+  assert.match(data.error, /Passerelle OpenClaw/)
+  const msgs = (await (await worker.fetch(new Request('https://local/api/ville/personnages?id=jarvis'), env)).json()).messages
+  assert.equal(msgs.at(-1).sender, 'systeme')
+  assert.match(msgs.at(-1).body, /Réponse impossible/)
+  assert.match(msgs.at(-1).body, /quota du fournisseur atteint/)
+})
+
 test('Ville · canal de groupe avec mention et chef par défaut', async () => {
   const { request, getJson } = fixture()
   const mentioned = await (await request('/chat', { channel: 'bureau:source', text: '@Collecte peux-tu résumer ?' })).json()

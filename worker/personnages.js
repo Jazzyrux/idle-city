@@ -134,6 +134,34 @@ function villeFlatten(value, depth = 0) {
   }
   return ''
 }
+function villeReasoningText(value) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' || typeof value === 'boolean') return ''
+  if (Array.isArray(value)) return value.map(villeReasoningText).filter(Boolean).join('\n')
+  if (typeof value === 'object') return villeReasoningText(value.text ?? value.reasoning ?? value.reasoning_content ?? value.content ?? '')
+  return ''
+}
+function villeModelContent(raw, message = {}) {
+  const parts = ['reasoning_content', 'reasoning', 'reasoning_details'].map(k => villeReasoningText(message[k])).filter(Boolean)
+  let text = String(raw ?? '').trim()
+  text = text.replace(/<(think|thinking|reasoning)>([\s\S]*?)<\/\1>/gi, (_, __, inner) => { parts.push(String(inner).trim()); return '' }).trim()
+  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(text)
+  const candidate = fenced ? fenced[1].trim() : text
+  if (/^[\[{]/.test(candidate)) {
+    try {
+      const parsed = JSON.parse(candidate)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const nested = villeReasoningText(parsed.reasoning ?? parsed.reasoning_content)
+        if (nested) parts.push(nested)
+        if (typeof parsed.text === 'string') text = parsed.text
+        else if (typeof parsed.contenu === 'string') text = parsed.contenu
+      }
+    } catch {}
+  }
+  const reasoning = parts.map(villeReasoningText).filter(Boolean).join('\n').trim().slice(0, 6000)
+  return { text: smoothVilleText(text), reasoning }
+}
 function smoothVilleText(input) {
   let text = String(input ?? '').trim()
   if (!text) return ''
@@ -249,7 +277,9 @@ async function villeModel(env, ch, history, question, context) {
   if (env?.VILLE_MODEL) {
     const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history, question, context })
     if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
-    return { text: smoothVilleText(r.text), model: r.model || ch.model || 'auto' }
+    const parsed = villeModelContent(r.text, { reasoning: r.reasoning ?? r.reasoning_content })
+    if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text: parsed.text, model: r.model || ch.model || 'auto', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }
   if (env?.GATEWAY) {
     const lines = []
@@ -257,19 +287,26 @@ async function villeModel(env, ch, history, question, context) {
     if (history.length) lines.push('Historique récent de la conversation :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.senderName || 'Agent')} : ${m.body}`))
     lines.push('Message du propriétaire : ' + question)
     const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds en français, brièvement, en texte simple, sans JSON et sans balises Markdown, sans inventer de chiffre. Tiens compte de l'historique et cite les résultats réels des outils fournis.\n\n` + lines.join('\n')
-    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id })
-    if (!r?.ok) throw Object.assign(Error('Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
-    const data = await r.json()
-    const raw = String(data?.choices?.[0]?.message?.content || '').trim()
-    const text = smoothVilleText(raw)
-    if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
-    return { text, model: data?.model || ch.model || 'auto' }
+    let r
+    try { r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id }) }
+    catch (error) { throw Object.assign(Error('Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160)), { status: 503 }) }
+    if (!r?.ok) {
+      let detail = ''
+      try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 180) } catch {}
+      if (r?.status === 504) throw Object.assign(Error(detail || 'Le modèle n’a pas répondu à temps (délai dépassé).'), { status: 504 })
+      throw Object.assign(Error(detail ? 'Passerelle OpenClaw : ' + detail : 'Passerelle OpenClaw indisponible (HTTP ' + (r?.status ?? '—') + ').'), { status: 503 })
+    }
+    const data = await r.json().catch(() => null)
+    const message = data?.choices?.[0]?.message || {}
+    const parsed = villeModelContent(message.content, message)
+    if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text: parsed.text, model: data?.model || ch.model || 'auto', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }
   if (env?.DESK_CHAT) {
     const answer = await env.DESK_CHAT({ agent: ch.profile ?? 0, question, work: context, personnage: ch.name, system: sys })
-    const text = typeof answer?.text === 'string' ? smoothVilleText(answer.text) : ''
-    if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
-    return { text, model: 'DESK_CHAT' }
+    const parsed = typeof answer?.text === 'string' ? villeModelContent(answer.text, { reasoning: answer.reasoning ?? answer.reasoning_content }) : { text: '', reasoning: '' }
+    if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    return { text: parsed.text, model: 'DESK_CHAT', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }
   throw Object.assign(Error('Aucun modèle configuré sur ce serveur'), { status: 503 })
 }
@@ -302,10 +339,10 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
   }
   const started = Date.now()
   try {
-    const { text: modelAnswer, model } = await villeModel(env, ch, history, text, context)
+    const { text: modelAnswer, model, reasoning } = await villeModel(env, ch, history, text, context)
     let answer = modelAnswer
     for (const refusal of toolRun.refusals) if (!answer.toLowerCase().includes('refus')) answer += '\n\n' + refusal
-    const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: { contextUsed: Boolean(context), tools: toolRun.tools } })
+    const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: { contextUsed: Boolean(context), tools: toolRun.tools, ...(reasoning ? { reasoning } : {}) } })
     const exModele = await villeBudgetEnregistrerExecution(db, {
       personnage: ch.id, kind: 'modele', tool: model, input: { question: text.slice(0, 300) },
       output: answer.slice(0, 900), ok: true, at: started, ms: Date.now() - started, bureau: ch.office || null, facturer: true,

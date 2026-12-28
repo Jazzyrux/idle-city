@@ -9,8 +9,14 @@ export function openClaw(env){
   // Une session stable par fil (champ OpenAI `user`) garde l'identifiant côté passerelle.
   const body={model:'openclaw/idle-'+i,messages,max_tokens:550}
   if(typeof options?.session==='string'&&/^[a-zA-Z0-9:_-]{1,100}$/.test(options.session))body.user=options.session
-  return fetch(new URL('/v1/chat/completions',url),{method:'POST',redirect:'error',signal:AbortSignal.timeout(150000),
-   headers:{authorization:'Bearer '+token,'content-type':'application/json'},
-   body:JSON.stringify(body)})
+  const timeout=Number(env.IDLE_GATEWAY_TIMEOUT_MS??process.env.IDLE_GATEWAY_TIMEOUT_MS)||150000
+  try{
+   return await fetch(new URL('/v1/chat/completions',url),{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),
+    headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+    body:JSON.stringify(body)})
+  }catch(error){
+   const expired=error?.name==='TimeoutError'||error?.name==='AbortError'
+   return Response.json({error:{message:expired?'Le modèle n’a pas répondu à temps (délai dépassé).':'Passerelle OpenClaw indisponible.',type:expired?'timeout':'gateway_unavailable'}},{status:expired?504:503})
+  }
  }
 }

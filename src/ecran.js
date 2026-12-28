@@ -544,6 +544,7 @@ function ensureEcran() {
     if (natureBtn) { e.stopPropagation(); ecranState.nature = natureBtn.dataset.activiteNature || 'tous'; ecranState.ordre = null; resetDetail(); renderEcran(); return }
     const ordreOuvrir = t.closest('[data-ordre-ouvrir]')
     if (ordreOuvrir) { e.stopPropagation(); dlg.close(); window.dispatchEvent(new CustomEvent('open-ville', { detail: { tab: 'ordonner' } })); return }
+    if (t.closest('[data-parler-agents]')) { e.stopPropagation(); dlg.close(); window.dispatchEvent(new CustomEvent('open-ville')); return }
     const ordreBack = t.closest('[data-ordre-back]')
     if (ordreBack) { e.stopPropagation(); ecranState.ordre = null; renderEcran(); return }
     const ordreOpen = t.closest('[data-ordre-open]')
@@ -645,6 +646,7 @@ function renderEcran() {
       <div class="ecranTitle"><small>Idle City</small><h2>Écran de la ville</h2></div>
       <div class="ecranHeadActions">
         <a class="ecranAtlas" href="${esc(ECRAN_ATLAS_URL)}" target="_blank" rel="noopener noreferrer" data-ecran-atlas>${esc(ECRAN_ATLAS_LABEL)} ↗</a>
+        <button type="button" class="ecranClose" data-parler-agents aria-label="Parler à un agent">Parler</button>
         <button type="button" class="ecranIconBtn" data-ecran-refresh aria-label="Actualiser l’écran">⟳</button>
         <button type="button" class="ecranIconBtn ecranSizeBtn" data-ecran-toggle-size aria-label="${ecranState.agrandi ? 'Réduire le panneau' : 'Agrandir le panneau'}" aria-expanded="${ecranState.agrandi}">${ecranState.agrandi ? '▾' : '▴'}</button>
         <button type="button" class="ecranClose" data-ecran-close aria-label="Fermer l’écran">Fermer ×</button>

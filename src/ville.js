@@ -20,6 +20,7 @@ function flattenText(value, depth = 0) {
 export function smoothText(input) {
   let text = String(input ?? '').trim()
   if (!text) return ''
+  text = text.replace(/^```(?:json)?\s*([\s\S]*?)```$/i, '$1').trim()
   if (/^[\[{]/.test(text)) {
     try {
       const parsed = JSON.parse(text)
@@ -30,6 +31,7 @@ export function smoothText(input) {
       }
     } catch {}
   }
+  text = text.replace(/<(?:think|thinking|reasoning)>[\s\S]*?<\/(?:think|thinking|reasoning)>/gi, '').trim()
   return text
     .replace(/```[a-z]*\n?([\s\S]*?)```/gi, '$1')
     .replace(/^#{1,6}\s+/gm, '')
@@ -45,7 +47,8 @@ export function smoothText(input) {
     .trim()
 }
 const when = t => t ? new Date(t).toLocaleString('fr-FR') : '—'
-const short = t => t ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''
+const short11 = t => t ? new Date(t + 11 * 3600 * 1000).toISOString().slice(11, 16) : ''
+const when11 = t => t ? new Date(t + 11 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC+11' : '—'
 const stateLabels = { ready: 'disponible', working: 'en cours', done: 'a livré', blocked: 'bloqué' }
 
 async function api(path, body) {
@@ -132,14 +135,18 @@ async function refreshThread() {
 }
 
 function messagesHtml(list, group = false, whoName = '') {
-  if (!list.length) return '<p class="muted">Aucun échange pour le moment. Écrivez votre premier message.</p>'
+  if (!list.length) return '<p class="muted chatEmpty">Aucun échange pour le moment. Écrivez votre premier message.</p>'
   return list.map(m => {
-    if (m.sender === 'systeme') return `<div class="msg err"><small>Système · ${esc(when(m.at))}</small>${esc(m.body)}</div>`
-    const who = m.role === 'user' ? 'Vous' : (m.role === 'assistant' ? (group ? esc((state.chars.find(c => c.id === m.sender)?.name) || m.sender) : esc(whoName || state.current?.name || m.sender)) : m.sender)
+    const stamp = `<time datetime="${esc(m.at ? new Date(m.at).toISOString() : '')}" title="${esc(when11(m.at))}">${esc(short11(m.at))} UTC+11</time>`
+    if (m.sender === 'systeme') return `<div class="msg err"><div class="msgHead"><b>Système</b>${stamp}</div><div class="msgBody">${esc(smoothText(m.body))}</div></div>`
+    const agentName = group ? ((state.chars.find(c => c.id === m.sender)?.name) || m.sender) : (whoName || state.current?.name || m.sender)
+    const who = m.role === 'user' ? 'Vous' : esc(agentName)
     const cls = m.role === 'user' ? 'msg mine' : 'msg'
+    const role = (!group && m.role !== 'user' && state.current?.role) ? `<span class="msgRole">${esc(state.current.role)}</span>` : ''
     const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'sous-agent' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : m.kind === 'ordre' ? '<span class="tag">ordre</span>' : m.kind === 'rapport' ? '<span class="tag">rapport</span>' : m.kind === 'cycle' ? '<span class="tag">cycle autonome</span>' : ''
+    const reasoning = m.meta?.reasoning ? `<details class="reasoning"><summary>raisonnement</summary><div class="reasoningBody">${esc(smoothText(m.meta.reasoning))}</div></details>` : ''
     const tools = Array.isArray(m.meta?.tools) && m.meta.tools.length ? `<small class="toolTrace">${m.meta.tools.map(t => 'Outil ' + esc(t.connector) + (t.ok ? ' · ' + esc(String(t.summary || '').slice(0, 140)) : t.refused ? ' · refusé' : ' · échec')).join(' | ')}</small>` : ''
-    return `<div class="${cls}"><small>${who} · ${esc(when(m.at))}${m.model ? ' · ' + esc(m.model) : ''} ${badge}</small>${esc(smoothText(m.body))}${tools}</div>`
+    return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${reasoning}${tools}</div>`
   }).join('')
 }
 
@@ -147,21 +154,16 @@ function threadView() {
   const group = !state.char
   const ch = state.current
   if (!group && !ch) return '<p>Chargement du personnage…</p>'
-  const label = group ? (state.canaux.find(c => c.id === state.channel)?.label || state.channel) : `${ch.glyph || '●'} ${ch.name} · ${ch.role}`
+  const canalLabel = state.canaux.find(c => c.id === state.channel)?.label || state.channel
   const canal = state.canaux.find(c => c.id === state.channel)
   const members = group && canal ? state.chars.filter(c => canal.members.includes(c.id)) : []
   const connectors = (!group && ch) ? (ch.connectors || []) : []
   const delegateTargets = (!group && ch && (ch.permissions || []).includes('delegate')) ? state.chars.filter(c => c.id !== ch.id && (c.connectors || []).length) : []
-  return `
-  <header class="threadTop">
-    <button type="button" data-act="back" class="ghost">← Retour</button>
-    <div><b>${esc(label)}</b><small>${group ? 'Canal de groupe · mentionnez @Nom' : esc(ch.bureau || '') + ' · ' + esc(stateLabels[ch.status] || ch.status) + ' · ' + (ch.lastAction ? esc(ch.lastAction) + ' · ' + esc(when(ch.lastExecutionAt || ch.lastAt)) : 'aucune exécution') + ' · ' + (ch.shift === 'night' ? 'quart de nuit' : 'jour')}</small></div>
-  </header>
-  <div id="thread" class="thread" role="log" aria-live="polite">${messagesHtml(state.messages, group)}</div>
-  ${state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}
-  ${state.notice ? `<p class="okline" role="status">${esc(state.notice)}</p>` : ''}
-  ${group ? `<div class="mentions">${members.map(m => `<button type="button" class="chip" data-mention="${esc(m.name)}">@${esc(m.name)}</button>`).join('')}</div>`
-    : `<details class="tools"><summary>Mémoire longue · ${state.memory.length} repère(s)</summary>
+  const typing = state.busy ? `<div class="msg typing" role="status" aria-live="polite"><span class="typingDot" aria-hidden="true">●</span>${esc(group ? 'Un agent écrit…' : `${ch?.name || 'L’agent'} écrit…`)}</div>` : ''
+  const agentExtras = (!group && ch) ? (() => {
+    const liv = state.livraisons || { count: 0, items: [] }
+    return `<details class="tools chatMore"><summary>Outils et mémoire de ${esc(ch.name)}</summary><div class="chatMoreBody">
+      <details class="tools"><summary>Mémoire longue · ${state.memory.length} repère(s)</summary>
         <ul class="mem">${state.memory.map(m => `<li><small>${esc(when(m.at))} · ${esc(m.kind)}</small> ${esc(m.body)} <button type="button" class="mini" data-forget="${m.id}">Oublier</button></li>`).join('') || '<li>Aucun repère.</li>'}</ul>
         <form data-form="remember"><input name="text" maxlength="400" placeholder="Ajouter un souvenir durable" aria-label="Souvenir"><button type="submit" class="mini">Mémoriser</button></form>
       </details>
@@ -187,8 +189,19 @@ function threadView() {
       <details class="tools"><summary>Dernières exécutions · ${(state.execs || []).length}</summary>
         <ul class="mem">${(state.execs || []).slice(0, 8).map(e => `<li><small>${esc(when(e.at))} · ${esc(e.kind)} · ${esc(e.tool || '')} · ${e.ok ? 'ok' : 'échec'} · ${esc(e.ms ?? '—')} ms</small> ${esc(String(e.output || '').slice(0, 160))}</li>`).join('') || '<li>Aucune exécution.</li>'}</ul>
         <p><small>Droits : ${esc((ch.permissions || []).join(', '))} · Outils : ${esc((ch.tools || []).join(', '))} · Modèle : ${esc(ch.model || 'auto')}</small></p>
-      </details>`}
-  ${!group && ch ? (() => { const liv = state.livraisons || { count: 0, items: [] }; return `<details class="tools" ${liv.count ? 'open' : ''}><summary>Livraisons ATLAS · ${liv.count}</summary>${liv.items.slice(0, 12).map(liveDeliveryButton).join('') || '<p class="muted">Aucune livraison ATLAS pour cet agent.</p>'}<button type="button" class="mini" data-fiche="agent:${esc(ch.id)}">Voir la fiche de l’agent</button></details>` })() : ''}
+      </details>
+      <details class="tools"><summary>Livraisons ATLAS · ${liv.count}</summary>${liv.items.slice(0, 12).map(liveDeliveryButton).join('') || '<p class="muted">Aucune livraison ATLAS pour cet agent.</p>'}<button type="button" class="mini" data-fiche="agent:${esc(ch.id)}">Voir la fiche de l’agent</button></details>
+    </div></details>`
+  })() : ''
+  return `
+  <header class="threadTop">
+    <button type="button" data-act="back" class="ghost back" aria-label="Retour aux agents">←</button>
+    <div class="threadWho"><b>${group ? esc(canalLabel) : esc(ch.name)}</b><small>${group ? 'Canal de groupe · mentionnez @Nom' : esc([ch.role, ch.bureau, stateLabels[ch.status] || ch.status].filter(Boolean).join(' · '))}</small></div>
+  </header>
+  <div id="thread" class="thread" role="log" aria-live="polite">${messagesHtml(state.messages, group)}${typing}${agentExtras}</div>
+  ${state.error ? `<p class="errline" role="alert">${esc(state.error)}</p>` : ''}
+  ${state.notice ? `<p class="okline" role="status">${esc(state.notice)}</p>` : ''}
+  ${group ? `<div class="mentions">${members.map(m => `<button type="button" class="chip" data-mention="${esc(m.name)}">@${esc(m.name)}</button>`).join('')}</div>` : ''}
   <form id="compose" class="compose">
     <textarea name="text" rows="2" maxlength="1500" placeholder="${group ? 'Message au canal (mentionnez @Nom)…' : 'Écrire à ' + esc(ch?.name || '') + '…'}" aria-label="Message" ${state.busy ? 'disabled' : ''}></textarea>
     <button type="submit" class="primary" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Envoi…' : 'Envoyer'}</button>
@@ -319,9 +332,8 @@ function bind() {
     const text = compose.elements.text.value.trim()
     if (!text || state.busy) return
     state.busy = true; state.error = ''; state.notice = ''
+    state.messages = [...state.messages, { id: 'local-' + Date.now(), channel: state.char ? 'person:' + state.char : state.channel, role: 'user', sender: 'proprietaire', body: text, kind: 'chat', model: null, at: Date.now(), meta: null }]
     render()
-    const ta = dialog.querySelector('#compose textarea')
-    if (ta) ta.value = ''
     try {
       if (state.char) {
         const r = await api('/chat', { channel: 'person:' + state.char, text })

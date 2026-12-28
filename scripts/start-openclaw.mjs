@@ -1,6 +1,7 @@
 import {spawn,execFileSync} from 'node:child_process'
 import {resolve,join} from 'node:path'
-import {existsSync,readFileSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
+import {readFileSync} from 'node:fs'
 import {setTimeout as delay} from 'node:timers/promises'
 import {randomBytes} from 'node:crypto'
 
@@ -13,9 +14,10 @@ const env={OPENCLAW_NO_AUTO_UPDATE:'1',DO_NOT_TRACK:'1',PATH:process.env.PATH,HO
  ATLAS_INFERENCE_KEY:process.env.ATLAS_INFERENCE_KEY||'local',
  ATLAS_MODEL:process.env.ATLAS_MODEL,ATLAS_INFERENCE_URL:process.env.ATLAS_INFERENCE_URL}
 if(!process.env.ATLAS_MODEL)throw Error('Définir ATLAS_MODEL')
-if(!existsSync(join(root,'openclaw.json')))execFileSync(process.execPath,['scripts/openclaw-profile.mjs',root],{env})
+execFileSync(process.execPath,[fileURLToPath(new URL('./openclaw-profile.mjs',import.meta.url)),root],{env})
 const config=JSON.parse(readFileSync(join(root,'openclaw.json'),'utf8'))
-if(config.models.providers.atlas.baseUrl!==(env.ATLAS_INFERENCE_URL||'http://127.0.0.1:11434/v1')||config.agents.defaults.model.primary!=='atlas/'+env.ATLAS_MODEL)throw Error('Profil différent du modèle demandé')
+const expected=String(env.ATLAS_MODEL).trim().replace(/^atlas\//,'')||'local'
+if(config.models.providers.atlas.baseUrl!==(env.ATLAS_INFERENCE_URL||'http://127.0.0.1:11434/v1')||config.agents.defaults.model.primary!=='atlas/'+expected)throw Error('Profil différent du modèle demandé')
 execFileSync(bin,['config','validate'],{env,stdio:'inherit'})
 const gateway=spawn(bin,['gateway','run','--port',String(port)],{env,stdio:'inherit'})
 let server,stopping=false

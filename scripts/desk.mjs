@@ -1,6 +1,15 @@
 import {createRequire} from 'node:module'
 const require=createRequire(import.meta.url)
 
+function chatJson(raw){
+ const content=String(raw??'').trim()
+ const unfenced=content.replace(/^```(?:json)?\s*([\s\S]*?)```$/i,'$1').trim()
+ try{const parsed=JSON.parse(unfenced);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return parsed}catch{}
+ const start=unfenced.indexOf('{'),end=unfenced.lastIndexOf('}')
+ if(start>=0&&end>start)try{const parsed=JSON.parse(unfenced.slice(start,end+1));if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return {...parsed,...(typeof parsed.text==='string'?{}:{text:unfenced})}}catch{}
+ return {text:content}
+}
+
 export function chatService(env,gateway){
  if(!gateway&&(!env.IDLE_DESK_CHAT_URL||!env.IDLE_DESK_MODEL))return
  const url=gateway?null:new URL(env.IDLE_DESK_CHAT_URL)
@@ -14,8 +23,8 @@ export function chatService(env,gateway){
    ]
   const response=gateway?await gateway(data.agent,messages):await fetch(url,{method:'POST',redirect:'error',headers,signal:AbortSignal.timeout(25000),
    body:JSON.stringify({model:env.IDLE_DESK_MODEL,max_tokens:500,response_format:{type:'json_object'},messages})})
-  if(!response.ok)throw Error()
-  return JSON.parse((await response.json()).choices[0].message.content)
+  if(!response.ok)throw Error('Réponse du modèle HTTP '+response.status)
+  return chatJson((await response.json()).choices?.[0]?.message?.content)
  }
 }
 
