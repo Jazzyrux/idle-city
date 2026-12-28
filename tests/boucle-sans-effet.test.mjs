@@ -77,7 +77,8 @@ async function seedFullCoverage(f, { finishBacklog = true } = {}) {
   assert.ok(bg?.villeBacklogEnsure && bg?.villeBacklogRafraichirEtats, 'hooks réels du backlog disponibles')
   await bg.villeBacklogEnsure(f.DB)
   if (finishBacklog) {
-    f.DB.prepare("UPDATE ville_backlog SET etat='terminee', fin=? WHERE kind='tache' AND executable=1").bind(now).run()
+    const seedProof = JSON.stringify({ resultat: { phrase: 'Tâche de couverture déjà terminée.', lignes: [{ id: 1 }], chiffres: { n: 1 }, objet: { table: 'test', id: 1 }, avant: {}, apres: {} }, ligne_ecran: 'Tâche de couverture déjà terminée.' })
+    f.DB.prepare("UPDATE ville_backlog SET etat='terminee', fin=?, preuve=? WHERE kind='tache' AND executable=1").bind(now, seedProof).run()
     await bg.villeBacklogRafraichirEtats(f.DB, now)
   }
   return { catalogSize: catalog.length, measureIds }
@@ -184,9 +185,13 @@ test('Boucle · enchaîne plus de dix passes utiles sur le cahier sans jamais at
     }
     const stats = await hooks.villeBacklogStats(f.DB)
     assert.equal(stats.fait, 12)
-    assert.equal(stats.tachesExecutablesOuvertes, 60)
+    assert.equal(stats.tachesExecutablesOuvertes, stats.executableTotal - 12)
+    assert.ok(stats.tachesExecutablesOuvertes > 0, 'le cahier n’est pas fini : il reste des tâches exécutables réelles')
+    assert.ok(stats.tachesNonExecutables > 0, 'les tâches sans effet réel restent ouvertes et comptées à part')
     assert.ok(stats.tachesOuvertes > 0, 'le cahier n’est pas fini : il reste un besoin réel')
     assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='executer_tache'").first().n === 12)
+    const lastProof = JSON.parse(f.DB.prepare('SELECT preuve FROM ville_backlog WHERE kind=? AND etat=? ORDER BY fin DESC LIMIT 1').bind('tache', 'terminee').first().preuve)
+    assert.ok(lastProof.resultat?.phrase && lastProof.ligne_ecran === lastProof.resultat.phrase, 'la passe produit une preuve avec résultat réel')
   } finally { f.cleanup() }
 })
 

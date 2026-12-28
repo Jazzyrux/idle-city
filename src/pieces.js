@@ -346,8 +346,88 @@ function starReseauHtml(d) {
   </section>`
 }
 
+function openclawHtml(d) {
+  const oc = d.openclaw
+  if (!oc) return `<section class="pieceSection" id="ecranOpenClaw"><h3>OpenClaw · canaux et moteur</h3><p class="muted">OpenClaw indisponible pour le moment.</p></section>`
+  const agents = Array.isArray(d.agents) ? d.agents : []
+  const canaux = Array.isArray(oc.canaux) ? oc.canaux : []
+  const coeur = canaux.filter(c => c.coeur)
+  const plugins = canaux.filter(c => !c.coeur)
+  const c = oc.counts || {}
+  const options = agents.map(a => `<option value="${esc(a.id)}">${esc(a.name || a.id)}${a.role ? ' · ' + esc(a.role) : ''}</option>`).join('')
+  const defAgent = agents[0]?.id || ''
+  const defVers = agents.find(a => a.id !== defAgent)?.id || defAgent
+  const testLabel = t => !t ? DASH : (t.envoye || t.ok ? `réussi${t.message_id ? ' · message n°' + t.message_id : ''}` : `échec${t.erreur ? ' · ' + t.erreur : ''}`)
+  const webchatMessages = Array.isArray(oc.webchat?.messages) ? oc.webchat.messages : []
+  const a2a = Array.isArray(oc.a2a?.echanges) ? oc.a2a.echanges : []
+  const sessions = Array.isArray(oc.sessions) ? oc.sessions : []
+  const file = Array.isArray(oc.file) ? oc.file : []
+  const memoire = Array.isArray(oc.memoire) ? oc.memoire : []
+  const presence = Array.isArray(oc.presence) ? oc.presence : []
+  const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}">
+    <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
+    <small>${esc(dash(s.question))}</small>
+    <small>${esc(countDash(s.ms))} ms · ${esc(coutDash(s.cout))} · ${esc(countDash(s.etapes?.length || 0))} étape(s) · ${esc(whenDash(s.at))} · tentative ${esc(countDash(s.tentative))}${s.retry_de ? ' · retry_de ' + esc(s.retry_de) : ''}</small>
+    ${(s.etapes || []).slice(0, 8).map(e => `<small data-openclaw-step="${esc(e.id)}">${e.ok ? '✓' : '✗'} ${esc(dash(e.outil))} · ${esc(countDash(e.ms))} ms · ${esc(coutDash(e.cout))} · exécution n°${esc(dash(e.execution_id))} · ${esc(String(e.sortie || '').slice(0, 120))}</small>`).join('') || '<small>Étapes : ' + DASH + '</small>'}
+  </article>`
+  return `<section class="pieceSection" id="ecranOpenClaw">
+    <h3>OpenClaw · canaux et moteur</h3>
+    <p class="muted">Canaux ${esc(countDash(c.canaux))} · branchés ${esc(countDash(c.canaux_branches))} · sessions ${esc(countDash(c.sessions))} · étapes ${esc(countDash(c.etapes))} · file ${esc(countDash(c.file))} (échecs ${esc(countDash(c.file_echecs))}) · souvenirs ${esc(countDash(c.memoire))} · présence ${esc(countDash(c.presence))}.</p>
+    <h4>Canaux cœur (état réel)</h4>
+    <div class="pieceList">${coeur.map(ch => `<article class="pieceJournal" data-openclaw-canal="${esc(ch.code)}">
+      <b>${esc(dash(ch.label))} · <span class="pieceTag">${esc(dash(ch.etat))}</span></b>
+      <small>${esc(dash(ch.detail))}</small>
+      ${ch.code === 'telegram' ? `<small>Envoi test : ${esc(testLabel(ch.dernier_test))}${ch.dernier_at ? ' · ' + esc(whenDash(ch.dernier_at)) : ''}</small>` : ''}
+      ${ch.dernier_message != null ? `<small>Dernier message n°${esc(ch.dernier_message)}${ch.dernier_at ? ' · ' + esc(whenDash(ch.dernier_at)) : ''}</small>` : ''}
+    </article>`).join('') || '<p class="muted">Aucun canal cœur enregistré.</p>'}</div>
+    <p class="muted">Plugins : ${esc(countDash(plugins.length))} adaptateur(s), ${esc(countDash(plugins.filter(x => x.etat === 'branche').length))} branché(s) — ${esc(plugins.map(x => `${x.label} ${x.etat}`).join(' · ') || DASH)}</p>
+    <div class="row"><button type="button" class="btn small" data-openclaw-telegram>Tester l’envoi Telegram</button></div>
+
+    <h4>WebChat · conversation réelle</h4>
+    <form class="pieceForm" id="openclawWebchatForm">
+      <label>Agent<select class="pieceInput" name="agent">${options || '<option value="">—</option>'}</select></label>
+      <label>Message<input class="pieceInput" name="text" type="text" maxlength="1500" placeholder="Question réelle à l’agent" value="Quel est l’état réel de la ville ?" required></label>
+      <button type="button" class="btn small" data-openclaw-webchat>Envoyer le message WebChat</button>
+    </form>
+    <div class="pieceList" id="openclawWebchatThread">${webchatMessages.slice(-6).map(m => `<article class="pieceJournal" data-webchat-message="${esc(m.id)}"><b>${m.role === 'user' ? 'Vous' : esc(m.agent_nom || m.sender || 'Agent')} · message n°${esc(m.id)}</b><small>${esc(whenDash(m.at))}${m.model ? ' · ' + esc(m.model) : ''}</small><small>${esc(String(m.body || '').slice(0, 500))}</small></article>`).join('') || '<p class="muted">Aucun échange WebChat pour le moment.</p>'}</div>
+
+    <h4>A2A · agent → agent → réponse</h4>
+    <form class="pieceForm" id="openclawA2AForm">
+      <label>Agent appelant<select class="pieceInput" name="de">${agents.map(a => `<option value="${esc(a.id)}"${a.id === defAgent ? ' selected' : ''}>${esc(a.name || a.id)}</option>`).join('') || '<option value="">—</option>'}</select></label>
+      <label>Agent appelé<select class="pieceInput" name="vers">${agents.map(a => `<option value="${esc(a.id)}"${a.id === defVers ? ' selected' : ''}>${esc(a.name || a.id)}</option>`).join('') || '<option value="">—</option>'}</select></label>
+      <label>Question A2A<input class="pieceInput" name="question" type="text" maxlength="1000" placeholder="Demande à l’agent appelé" value="Transmets ton état réel le plus récent." required></label>
+      <button type="button" class="btn small" data-openclaw-a2a>Appeler l’agent par A2A</button>
+    </form>
+    <div class="pieceList" id="openclawA2AList">${a2a.slice(-4).map(x => `<article class="pieceJournal" data-a2a-message="${esc(x.id)}"><b>${esc(dash(x.de_nom || x.de))} → ${esc(dash(x.vers_nom || x.vers))} · message n°${esc(x.id)}${x.reponse ? ' · réponse à n°' + esc(x.reponse) : ''}</b><small>${esc(whenDash(x.at))} · ${esc(dash(x.sujet))}</small><small>${esc(String(x.contenu || '').slice(0, 260))}</small></article>`).join('') || '<p class="muted">Aucun échange A2A pour le moment.</p>'}</div>
+
+    <h4>Moteur d’agent · outils enchaînés</h4>
+    <form class="pieceForm" id="openclawEngineForm">
+      <label>Agent<select class="pieceInput" name="agent">${options || '<option value="">—</option>'}</select></label>
+      <label>Question exécutée<input class="pieceInput" name="question" type="text" maxlength="1000" placeholder="Chaîne d’outils réels à exécuter" value="Enchaînement réel des outils de la ville." required></label>
+      <label>Outils (vide = outils par défaut)<input class="pieceInput" name="outils" type="text" placeholder="observations, documents, connecteurs, istat"></label>
+      <button type="button" class="btn small" data-openclaw-executer>Exécuter la chaîne d’outils</button>
+    </form>
+    <div class="pieceList" id="openclawSessionsList">${sessions.slice(0, 3).map(sessionHtml).join('') || '<p class="muted">Aucune session du moteur pour le moment.</p>'}</div>
+
+    <h4>File d’attente et réessai</h4>
+    <form class="pieceForm" id="openclawFileForm">
+      <label>Agent<select class="pieceInput" name="agent">${options || '<option value="">—</option>'}</select></label>
+      <label>Question en file<input class="pieceInput" name="question" type="text" maxlength="1000" placeholder="Exécution à mettre en file" value="Exécution en file avec outils réels." required></label>
+      <label>Outils<input class="pieceInput" name="outils" type="text" placeholder="observations, documents"></label>
+      <div class="row"><button type="button" class="btn small" data-openclaw-file>Mettre en file et exécuter</button><button type="button" class="btn small ghost" data-openclaw-file-essai>Tester échec puis réessai</button></div>
+    </form>
+    <div class="pieceList" id="openclawFileList">${file.slice(0, 5).map(x => `<article class="pieceJournal" data-openclaw-file="${esc(x.id)}"><b>File n°${esc(x.id)} · ${esc(dash(x.agent))} · <span class="pieceTag">${esc(dash(x.statut))}</span> · tentative ${esc(countDash(x.tentative))}</b><small>${esc(dash(x.question))} · outils ${esc((x.outils || []).join(', ') || DASH)} · ${esc(whenDash(x.at))}</small><small>Première trace : exécution n°${esc(dash(x.premiere_execution_id))}${x.premiere_erreur ? ' · ' + esc(x.premiere_erreur) : ''} · dernière exécution n°${esc(dash(x.execution_id))}${x.erreur ? ' · erreur : ' + esc(x.erreur) : ''}</small>${x.statut === 'echec' ? `<div class="row"><button type="button" class="btn small" data-openclaw-reprendre="${esc(x.id)}">Reprendre avec les outils par défaut</button></div>` : ''}</article>`).join('') || '<p class="muted">Aucun élément dans la file.</p>'}</div>
+
+    <h4>Mémoire active · provenance</h4>
+    <div class="pieceList" id="openclawMemoireList">${memoire.slice(0, 6).map(m => `<article class="pieceJournal" data-openclaw-memoire="${esc(m.id)}"><b>Souvenir n°${esc(m.id)} · ${esc(dash(m.agent))} · session ${esc(dash(m.session))}</b><small>${esc(whenDash(m.at))} · provenance ${esc(dash(m.provenance))}</small><small>${esc(String(m.contenu || '').slice(0, 300))}</small></article>`).join('') || '<p class="muted">Aucun souvenir actif enregistré.</p>'}</div>
+
+    <h4>Présence des agents</h4>
+    <div class="pieceList">${presence.slice(0, 6).map(p => `<article class="pieceJournal" data-openclaw-presence="${esc(p.agent)}"><b>${esc(dash(p.agent_nom || p.agent))} · ${esc(dash(p.statut))}</b><small>session ${esc(dash(p.session))} · ${esc(whenDash(p.at))}</small></article>`).join('') || '<p class="muted">Aucune présence enregistrée.</p>'}</div>
+  </section>`
+}
+
 function starnetSectionsHtml(d) {
-  return budgetHtml(d.budget) + recrutementsHtml(d) + outilsProvenanceHtml(d) + connexionsHtml(d) + approbationsHtml(d) + briefsHtml(d) + coffreHtml(d) + profilsHtml(d) + starReseauHtml(d)
+  return budgetHtml(d.budget) + recrutementsHtml(d) + outilsProvenanceHtml(d) + connexionsHtml(d) + approbationsHtml(d) + briefsHtml(d) + coffreHtml(d) + profilsHtml(d) + openclawHtml(d) + starReseauHtml(d)
 }
 
 // Vue compacte de l'onglet Production : pièces, postes et OUTBOX réels, sans menu séparé.
@@ -518,5 +598,49 @@ if (typeof document !== 'undefined') {
       if (form) form.reset()
       return
     }
+    const ocTelegram = e.target.closest('[data-openclaw-telegram]')
+    if (ocTelegram) { e.preventDefault(); await postDroits('/openclaw/telegram/test', {}); return }
+    const ocWebchat = e.target.closest('[data-openclaw-webchat]')
+    if (ocWebchat) {
+      e.preventDefault()
+      const form = ocWebchat.closest('form')
+      const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
+      await postDroits('/openclaw/webchat', { agent: value('agent'), text: value('text') })
+      return
+    }
+    const ocA2A = e.target.closest('[data-openclaw-a2a]')
+    if (ocA2A) {
+      e.preventDefault()
+      const form = ocA2A.closest('form')
+      const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
+      await postDroits('/openclaw/a2a', { de: value('de'), vers: value('vers'), question: value('question') })
+      return
+    }
+    const ocExec = e.target.closest('[data-openclaw-executer]')
+    if (ocExec) {
+      e.preventDefault()
+      const form = ocExec.closest('form')
+      const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
+      await postDroits('/openclaw/executer', { agent: value('agent'), question: value('question'), outils: value('outils'), canal: 'webchat-ui' })
+      return
+    }
+    const ocFile = e.target.closest('[data-openclaw-file]')
+    if (ocFile) {
+      e.preventDefault()
+      const form = ocFile.closest('form')
+      const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
+      await postDroits('/openclaw/file', { agent: value('agent'), question: value('question'), outils: value('outils') })
+      return
+    }
+    const ocFileEssai = e.target.closest('[data-openclaw-file-essai]')
+    if (ocFileEssai) {
+      e.preventDefault()
+      const form = ocFileEssai.closest('form')
+      const agent = String(form?.querySelector('[name="agent"]')?.value || '').trim()
+      await postDroits('/openclaw/file/essai', { agent })
+      return
+    }
+    const ocReprendre = e.target.closest('[data-openclaw-reprendre]')
+    if (ocReprendre) { e.preventDefault(); await postDroits('/openclaw/file/reprendre', { id: Number(ocReprendre.dataset.openclawReprendre) }); return }
   })
 }

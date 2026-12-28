@@ -483,7 +483,7 @@ async function villeApi(req, env, url) {
       const livrables = (await sql(db, 'SELECT id,at,personnage,bureau,connector,query,summary,rows,run_id,file FROM ville_outputs ORDER BY id DESC LIMIT 50').all()).results
       return VILLE_JSON({ executions, livrables })
     }
-    if (pathname === '/droits' || pathname === '/pieces') return VILLE_JSON(await villeDroitsView(db))
+    if (pathname === '/droits' || pathname === '/pieces') return VILLE_JSON(await villeDroitsView(db, env))
     if (pathname === '/outbox') {
       const limit = Number(url.searchParams.get('limit') || 60)
       return VILLE_JSON(await villeOutboxView(db, { bureau: url.searchParams.get('bureau') || '', limit: Number.isFinite(limit) && limit > 0 ? Math.min(200, limit) : 60 }))

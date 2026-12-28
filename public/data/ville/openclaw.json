@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "source": "cahier Idle City · lot 3 OpenClaw",
+  "canaux": [
+    { "code": "webchat", "label": "WebChat", "coeur": true },
+    { "code": "a2a", "label": "A2A", "coeur": true },
+    { "code": "telegram", "label": "Telegram", "coeur": true },
+    { "code": "reef", "label": "Reef", "coeur": true },
+    { "code": "discord", "label": "Discord", "coeur": false },
+    { "code": "feishu", "label": "Feishu", "coeur": false },
+    { "code": "google-chat", "label": "Google Chat", "coeur": false },
+    { "code": "imessage", "label": "iMessage", "coeur": false },
+    { "code": "irc", "label": "IRC", "coeur": false },
+    { "code": "line", "label": "LINE", "coeur": false },
+    { "code": "matrix", "label": "Matrix", "coeur": false },
+    { "code": "mattermost", "label": "Mattermost", "coeur": false },
+    { "code": "teams", "label": "Teams", "coeur": false },
+    { "code": "nextcloud-talk", "label": "Nextcloud Talk", "coeur": false },
+    { "code": "nostr", "label": "Nostr", "coeur": false },
+    { "code": "qq-bot", "label": "QQ Bot", "coeur": false },
+    { "code": "raft", "label": "Raft", "coeur": false },
+    { "code": "signal", "label": "Signal", "coeur": false },
+    { "code": "slack", "label": "Slack", "coeur": false },
+    { "code": "sms", "label": "SMS", "coeur": false },
+    { "code": "synology-chat", "label": "Synology Chat", "coeur": false },
+    { "code": "tlon", "label": "Tlon", "coeur": false },
+    { "code": "twitch", "label": "Twitch", "coeur": false },
+    { "code": "appel-vocal", "label": "appel vocal", "coeur": false },
+    { "code": "whatsapp", "label": "WhatsApp", "coeur": false },
+    { "code": "zalo", "label": "Zalo", "coeur": false }
+  ],
+  "moteur": {
+    "modele_alternatif": "deepseek-v4.1-flash",
+    "outils": [
+      { "code": "observations", "label": "Observations datées" },
+      { "code": "documents", "label": "Registre des notices" },
+      { "code": "connecteurs", "label": "Connecteurs natifs" },
+      { "code": "istat", "label": "Registre sanitaire ISTAT" }
+    ]
+  }
+}

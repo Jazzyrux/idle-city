@@ -195,7 +195,9 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
       out.rhAffectationsPossibles = out.profilsInutilises > 0 && out.missionsSansAgent > 0 ? Math.min(out.profilsInutilises, out.missionsSansAgent) : 0
     } catch {}
   }
-  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles + out.tachesBacklogExecutables + out.tachesBacklogNonExecutables
+  // Les tâches du cahier sans vérificateur réel restent ouvertes avec leur raison :
+  // elles sont comptées pour l'affichage, jamais comme un travail actionnable.
+  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles + out.tachesBacklogExecutables
   return out
 }
 

@@ -304,9 +304,9 @@ async function villeCallModelForRetry(db, env, ch, input, model) {
 }
 
 
-async function villeStarnetGet(db, pathname) {
+async function villeStarnetGet(db, pathname, env = null) {
   if (typeof villeStarnetTranche2Get === 'function') {
-    const t2 = await villeStarnetTranche2Get(db, pathname)
+    const t2 = await villeStarnetTranche2Get(db, pathname, env)
     if (t2) return t2
   }
   if (pathname === '/budget') return await villeBudgetVue(db)

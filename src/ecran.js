@@ -348,6 +348,8 @@ function objectifsView(d) {
     return `<article class="ecranItem">
       <div class="ecranItemTop"><button type="button" class="ecranChip" data-fiche="task:${esc(t.tache ?? '')}">Lot ${esc(dash(t.lot))} · ${esc(dash(t.label))}</button><span class="ecranTag">${esc(hierarchyState(t.etat))}</span></div>
       <small>${esc(dash(t.agent))}${t.bureau ? ' · bureau ' + esc(t.bureau) : ''} · ${esc(dash(t.resultat))}</small>
+      ${t.mesure?.ligne_ecran ? `<small data-resultat-tache="${esc(t.tache ?? '')}">Résultat mesuré : ${esc(t.mesure.ligne_ecran)}</small>` : ''}
+      ${t.mesure?.resultat?.objet ? `<small>Objet produit : ${esc(dash(t.mesure.resultat.objet.table))} n°${esc(dash(t.mesure.resultat.objet.id))} · ${esc(countDash((t.mesure.resultat.lignes || []).length))} ligne(s) · ${esc(Object.entries(t.mesure.resultat.chiffres || {}).slice(0, 4).map(([k, v]) => `${k} ${v}`).join(', ') || DASH)}</small>` : ''}
       ${raison ? `<small>Raison : ${esc(raison)}</small>` : ''}
       ${out?.id ? `<div class="ecranItemActions"><button type="button" class="ecranChip" data-outbox-open="${esc(out.id)}">Ouvrir la preuve OUTBOX${out.nom ? ' · ' + esc(out.nom) : ''}</button></div>` : ''}
       ${subs.length ? `<ul class="ecranSubs">${subs.map(st => `<li><b>${esc(dash(st.label))}</b> · ${esc(hierarchyState(st.etat))}</li>`).join('')}</ul>` : `<small>Sous-tâches : ${DASH}</small>`}

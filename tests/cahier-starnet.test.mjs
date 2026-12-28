@@ -9,6 +9,16 @@ import { whenDash, clockDash, hierarchyState } from '../src/atelier-model.js'
 import { piecesOverviewHtml } from '../src/pieces.js'
 import { ecranView } from '../src/ecran.js'
 
+function backlogCounts() {
+  const seed = JSON.parse(readFileSync('public/data/ville/backlog.json', 'utf8'))
+  let executable = 0, nonExec = 0
+  for (const lot of seed.lots) for (const point of lot.points) {
+    const items = String(point.label || '').split(/\s*;\s*/).map(x => x.trim()).filter(Boolean)
+    items.forEach((_, i) => { if (point.verifs?.[String(i)]) executable++; else nonExec++ })
+  }
+  return { executable, nonExec, total: executable + nonExec }
+}
+
 function makeModel() {
   return async input => ({ text: `${input.personnage?.name || 'Agent'} répond depuis son poste réel.`, model: 'mock-starnet' })
 }
@@ -63,7 +73,10 @@ test('Cahier · les lots 2 à 5 et leurs points existent ouverts dans la hiérar
     assert.ok(tasks.length >= 60, 'les points sont découpés en tâches réelles : ' + tasks.length)
     assert.ok(tasks.every(t => Number(t.lot) >= 2 && Number(t.lot) <= 5), 'chaque tâche porte son lot réel')
     assert.ok(subs.length === tasks.length * 2, 'chaque tâche a ses sous-tâches')
-    assert.equal(data.cahier.tachesExecutablesOuvertes, 72, 'les 72 tâches du cahier ont un vérificateur réel')
+    const bc = backlogCounts()
+    assert.ok(bc.executable >= 45 && bc.nonExec >= 20, 'tâches exécutables et non exécutables séparées')
+    assert.equal(data.cahier.tachesExecutablesOuvertes, bc.executable, 'seules les tâches avec effet réel sont exécutables')
+    assert.equal(data.cahier.tachesNonExecutables, bc.nonExec, 'les tâches sans effet réel restent ouvertes avec raison')
     assert.equal(data.cahier.fait, 0)
     // Les lignes existent bien en base, dans la table lue par la hiérarchie.
     const dbRows = f.DB.prepare("SELECT kind, COUNT(*) n FROM ville_backlog GROUP BY kind").all().results
@@ -71,10 +84,11 @@ test('Cahier · les lots 2 à 5 et leurs points existent ouverts dans la hiérar
     assert.ok(byKind.projet === 1 && byKind['sous-projet'] === 4 && byKind.mission === points.length)
     assert.equal(byKind.tache, tasks.length)
     assert.equal(byKind['sous-tache'], subs.length)
-    assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_backlog WHERE kind='tache' AND etat='ouverte' AND executable=1").first().n === 72)
-    // La hiérarchie est la source du besoin de la boucle : les tâches exécutables sont comptées.
+    assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_backlog WHERE kind='tache' AND etat='ouverte' AND executable=1").first().n === bc.executable)
+    assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_backlog WHERE kind='tache' AND etat='ouverte' AND executable=0 AND raison IS NOT NULL").first().n === bc.nonExec)
+    // La hiérarchie est la source du besoin de la boucle : seules les tâches exécutables sont comptées.
     const auto = await f.get('/api/ville/edict/autonomie')
-    assert.equal(auto.json.cahier.tachesExecutablesOuvertes, 72)
+    assert.equal(auto.json.cahier.tachesExecutablesOuvertes, bc.executable)
     // Une tâche du cahier a sa fiche réelle sans ligne Édict.
     const detail = await f.get('/api/ville/edict/production?kind=task&id=920101')
     assert.equal(detail.status, 200)
@@ -92,8 +106,9 @@ test('Cahier · une tâche ouverte exécutée produit une preuve OUTBOX réelle,
   try {
     const hooks = globalThis.__villeBacklogTestHooks
     assert.ok(hooks?.villeBacklogActionnables && hooks?.villeBacklogExecuterTache)
+    const bc = backlogCounts()
     const list = await hooks.villeBacklogActionnables(f.DB)
-    assert.equal(list.length, 72)
+    assert.equal(list.length, bc.executable)
     for (const t of list.slice(0, 3)) {
       const r = await hooks.villeBacklogExecuterTache(f.DB, f.env, t, { at: Date.now() })
       assert.equal(r.ok, true, 'tâche exécutée : ' + t.id + ' ' + (r.motif || ''))
@@ -112,12 +127,18 @@ test('Cahier · une tâche ouverte exécutée produit une preuve OUTBOX réelle,
       const parsed = JSON.parse(row.preuve)
       assert.equal(parsed.outbox.id, r.outbox.id)
       assert.equal(parsed.execution, r.execution.id)
+      assert.ok(parsed.resultat && parsed.resultat.phrase && parsed.ligne_ecran === parsed.resultat.phrase, 'la preuve en base porte le résultat réel')
+      assert.ok(parsed.resultat.lignes.length > 0 && parsed.resultat.chiffres && Object.keys(parsed.resultat.chiffres).length > 0, 'lignes et chiffres réellement mesurés')
+      assert.ok(parsed.resultat.objet?.id != null && parsed.resultat.avant != null && parsed.resultat.apres != null, 'objet réel et avant/après en base')
+      assert.ok(proof.resultat && proof.resultat.phrase === proof.ligne_ecran, 'fichier OUTBOX avec résultat réel')
       const subs = f.DB.prepare("SELECT etat FROM ville_backlog WHERE parent=? AND kind='sous-tache'").bind(t.id).all().results
       assert.ok(subs.length === 2 && subs.every(s => s.etat === 'terminee'), 'sous-tâches closes avec la tâche')
     }
     const h = await f.get('/api/ville/edict/hierarchie')
     assert.equal(h.json.cahier.fait, 3)
-    assert.equal(h.json.cahier.tachesExecutablesOuvertes, 69)
+    assert.equal(h.json.cahier.tachesExecutablesOuvertes, bc.executable - 3)
+    const doneWork = h.json.tasks.find(t => t.kind === 'tache' && t.id === 'tache:' + list[0].tache)
+    assert.ok(doneWork?.mesure?.ligne_ecran && doneWork.mesure.resultat?.objet?.id != null, 'résultat réel exposé dans la hiérarchie')
     assert.equal(h.json.projects.find(p => p.id === 'cahier:lot:2').etat, 'en_cours')
     assert.equal(h.json.projects.find(p => p.id === 'cahier:lot:3').etat, 'ouverte')
     // Le journal et le budget reflètent les trois exécutions facturées.

@@ -72,18 +72,20 @@
           "label": "Brief de tâche (question concrète avec options) ; OUTBOX des vrais fichiers ; recettes ; compétences ; routines ; tâches ; lignes de convoyage (aperçu et essai réel).",
           "verifs": {
             "0": "starnet_brief",
-            "1": "starnet_outbox_ouvrable",
-            "2": "starnet_recettes",
-            "3": "starnet_competences",
-            "4": "starnet_routines",
-            "5": "starnet_taches",
-            "6": "starnet_convoyage"
+            "1": "starnet_outbox_ouvrable"
+          },
+          "raisons": {
+            "2": "Recettes réutilisables non encore branchées : aucun effet réel en base, tâche non exécutable.",
+            "3": "Compétences non encore branchées : aucun effet réel en base, tâche non exécutable.",
+            "4": "Routines non encore branchées : aucun effet réel en base, tâche non exécutable.",
+            "5": "Tâches planifiées StarNet non encore branchées : aucun effet réel en base, tâche non exécutable.",
+            "6": "Lignes de convoyage non encore branchées : aucun effet réel en base, tâche non exécutable."
           }
         },
         {
           "label": "Canaux : Telegram, Discord, Slack, Signal, Matrix, webhooks LINE, ACP, API OpenAI-compatible.",
-          "verifs": {
-            "0": "starnet_canaux"
+          "raisons": {
+            "0": "Canaux hors OpenClaw (Discord, Slack, Signal, Matrix, LINE, ACP, API OpenAI-compatible) pas encore branchés : tâche non exécutable."
           }
         },
         {
@@ -94,8 +96,8 @@
         },
         {
           "label": "MCP, connecteurs à clé et OAuth. Voix : dicter et entendre. Panneau de commande vivant. Flux d'événements.",
-          "verifs": {
-            "0": "starnet_mcp_voix_panneau_flux"
+          "raisons": {
+            "0": "Voix, panneau de commande vivant et flux d'événements pas encore branchés : tâche non exécutable."
           }
         }
       ]
@@ -114,17 +116,19 @@
         },
         {
           "label": "Mention dans les groupes, listes d'autorisation et appairage, groupes d'accès, diffusion, routage, anti-boucle, réactions, localisation.",
-          "verifs": {
-            "0": "openclaw_groupes"
+          "raisons": {
+            "0": "Mentions de groupe, appairage, diffusion et routage non branchés : tâche non exécutable."
           }
         },
         {
           "label": "Moteur d'agent avec outils en continu ; sessions isolées ; flux et découpage ; espace de travail, consignes, âme, fuseau.",
           "verifs": {
             "0": "openclaw_moteur",
-            "1": "openclaw_sessions",
-            "2": "openclaw_flux",
-            "3": "openclaw_workspace"
+            "1": "openclaw_sessions"
+          },
+          "raisons": {
+            "2": "Flux et découpage non branchés : tâche non exécutable.",
+            "3": "Espace de travail, consignes, âme et fuseau non branchés : tâche non exécutable."
           }
         },
         {
@@ -137,42 +141,44 @@
           "label": "Mémoire active, recherche, provenance ; intentions durables ; brouillons ; présence ; sous-agents et délégation.",
           "verifs": {
             "0": "openclaw_memoire",
-            "1": "openclaw_intentions",
-            "2": "openclaw_brouillons",
-            "3": "openclaw_presence",
-            "4": "openclaw_sous_agents"
+            "3": "openclaw_presence"
+          },
+          "raisons": {
+            "1": "Intentions durables non branchées : tâche non exécutable.",
+            "2": "Brouillons non branchés : tâche non exécutable.",
+            "4": "Sous-agents et délégation OpenClaw non branchés dans cette tranche : tâche non exécutable."
           }
         },
         {
           "label": "Fournisseurs et OAuth abonnement ; auto-hébergés (vLLM, SGLang, Ollama, llama.cpp, LM Studio, compatible OpenAI/Anthropic).",
-          "verifs": {
-            "0": "openclaw_fournisseurs",
-            "1": "openclaw_autoheberges"
+          "raisons": {
+            "0": "Fournisseurs et OAuth abonnement non branchés : tâche non exécutable.",
+            "1": "Modèles auto-hébergés (vLLM, SGLang, Ollama, llama.cpp, LM Studio) non branchés : tâche non exécutable."
           }
         },
         {
           "label": "Médias entrée/sortie, images et vidéos, musique, transcription vocale, synthèse vocale, PDF.",
-          "verifs": {
-            "0": "openclaw_medias"
+          "raisons": {
+            "0": "Médias entrée/sortie, images, vidéos, musique, transcription et synthèse vocale non branchés : tâche non exécutable."
           }
         },
         {
           "label": "Outils : navigateur, commandes, sandbox, approbations, mode élevé, code, correctifs, diffs, capture ; question à l'utilisateur, carte de progression, widgets, slash, secrets.",
-          "verifs": {
-            "0": "openclaw_outils",
-            "1": "openclaw_interactions"
+          "raisons": {
+            "0": "Outils navigateur, commandes, diffs et capture non branchés dans cette tranche : tâche non exécutable.",
+            "1": "Interactions (questions, cartes, widgets, slash, secrets) non branchées : tâche non exécutable."
           }
         },
         {
           "label": "Recherche web (Brave, DuckDuckGo, Exa, Firecrawl, Gemini, Grok, Kimi, MiniMax, Ollama, Perplexity, SearXNG, Tavily).",
-          "verifs": {
-            "0": "openclaw_recherche_web"
+          "raisons": {
+            "0": "Recherche web multi-fournisseurs non branchée : tâche non exécutable."
           }
         },
         {
           "label": "Cron, heartbeat, hooks, workflows Lobster, compétences, plugins. Interfaces : WebChat, Control UI, barre de menu macOS, applications Windows, nœuds iOS et Android.",
-          "verifs": {
-            "0": "openclaw_routines_interfaces"
+          "raisons": {
+            "0": "Cron, heartbeat, hooks, workflows Lobster, compétences, plugins et interfaces natives non branchés : tâche non exécutable."
           }
         }
       ]
@@ -210,8 +216,8 @@
         },
         {
           "label": "Chaque fonctionnalité a un écran où on la voit marcher.",
-          "verifs": {
-            "0": "ville_ecran_fonctionnalites"
+          "raisons": {
+            "0": "Contrôle visuel de tous les écrans non exécutable depuis la base : vérification navigateur à faire, tâche non exécutable."
           }
         }
       ]
@@ -237,9 +243,11 @@
         {
           "label": "Tests à chaque pièce, 190 actuels verts ; une vérification en ligne par publication ; capture à chaque changement visible.",
           "verifs": {
-            "0": "jeu_tests",
-            "1": "jeu_verif_en_ligne",
-            "2": "jeu_capture"
+            "0": "jeu_tests"
+          },
+          "raisons": {
+            "1": "Vérification en ligne par publication non exécutable depuis la base : contrôle par healthz après déploiement, tâche non exécutable.",
+            "2": "Capture navigateur à chaque changement visible non exécutable depuis la base : contrôle par capture réelle, tâche non exécutable."
           }
         },
         {

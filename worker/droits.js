@@ -286,7 +286,7 @@ function villeDroitsJournalView(row, chars) {
   }
 }
 
-async function villeDroitsView(db) {
+async function villeDroitsView(db, env = null) {
   await villeDroitsEnsure(db)
   const org = villeOrg()
   const chars = await getPersonnages(db)
@@ -365,6 +365,7 @@ async function villeDroitsView(db) {
   const applications = typeof villeApplicationsVue === 'function' ? await villeApplicationsVue(db, { skipEnsure: true }).catch(() => null) : null
   const couloirs = await call(villeCouloirsVue)
   const quartNuit = await call(villeQuartNuitVue)
+  const openclaw = typeof villeOpenClawVue === 'function' ? await villeOpenClawVue(db, env).catch(() => null) : null
   const outils = types.filter(t => t.outil).map(t => ({
     type: t.type, label: t.label, outil: t.outil, fournisseur: t.fournisseur || null, version: t.version || null,
     touches: t.touches || null, provenance_complete: Boolean(t.fournisseur && t.version && t.touches),
@@ -373,7 +374,7 @@ async function villeDroitsView(db) {
     ok: true, at: Date.now(), org,
     pieces, agents, sansPoste, types, journal, refus, outils,
     budget, recrutements: recrutementVue.recrutements, recrutementCounts: recrutementVue.counts, recrutementsTotal: recrutementVue.total,
-    approbations, briefs, connexions, capacites, profils, travail, delegations, imports, coffre, applications, couloirs, quartNuit,
+    approbations, briefs, connexions, capacites, profils, travail, delegations, imports, coffre, applications, couloirs, quartNuit, openclaw,
     counts: {
       pieces: pieces.length, objetsActifs: activeObjectCount.n, postes: postes.length, agents: chars.length,
       sansPoste: sansPoste.length, refus: refus.length,

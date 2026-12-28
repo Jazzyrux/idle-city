@@ -107,8 +107,8 @@ async function edictApi(req, env, url) {
     return VILLE_JSON(vue)
   }
   if (req.method === 'GET' && pathname === '/autonomie') return VILLE_JSON(await villeAutonomieVue(db))
-  if (req.method === 'GET' && pathname === '/droits') return VILLE_JSON(await villeDroitsView(db))
-  if (req.method === 'GET' && ['/budget', '/recrutements', '/executions'].includes(pathname)) { const starnet = await villeStarnetGet(db, pathname); if (starnet) return VILLE_JSON(starnet) }
+  if (req.method === 'GET' && pathname === '/droits') return VILLE_JSON(await villeDroitsView(db, env))
+  if (req.method === 'GET' && (['/budget', '/recrutements', '/executions'].includes(pathname) || pathname.startsWith('/openclaw'))) { const starnet = await villeStarnetGet(db, pathname, env); if (starnet) return VILLE_JSON(starnet) }
   if (req.method === 'GET' && pathname === '/outbox') {
     const limit = Number(url.searchParams.get('limit') || 60)
     return VILLE_JSON(await villeOutboxView(db, { bureau: url.searchParams.get('bureau') || '', limit: Number.isFinite(limit) && limit > 0 ? Math.min(200, limit) : 60 }))

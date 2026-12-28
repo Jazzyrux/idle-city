@@ -33,19 +33,24 @@ function fixture() {
   return { DB, env, dir, get, post, cleanup }
 }
 
-test('Cahier · les 72 tâches ont un vérificateur réel et s’exécutent jusqu’à 72/72 sans réalisation manuelle', async () => {
+test('Cahier · les tâches exécutables produisent un résultat réel dans l’OUTBOX, les tâches sans effet restent ouvertes avec leur raison', async () => {
   const f = fixture()
   try {
     await f.get('/api/ville/droits')
     const hooks = globalThis.__villeBacklogTestHooks
     assert.ok(hooks?.villeBacklogActionnables && hooks?.villeBacklogExecuterTache)
     const seed = JSON.parse(readFileSync('public/data/ville/backlog.json', 'utf8'))
+    let expected = 0, nonExec = 0
     for (const lot of seed.lots) for (const point of lot.points) {
       const items = String(point.label || '').split(/\s*;\s*/).filter(Boolean)
-      for (let i = 0; i < items.length; i++) assert.ok(point.verifs?.[String(i)], 'vérificateur présent : ' + items[i])
+      for (let i = 0; i < items.length; i++) {
+        if (point.verifs?.[String(i)]) expected++
+        else { nonExec++; assert.ok(point.raisons?.[String(i)], 'raison explicite présente : ' + items[i]) }
+      }
     }
+    assert.ok(expected >= 45 && nonExec >= 20, 'tâches exécutables et non exécutables séparées : ' + expected + '/' + nonExec)
     const list = await hooks.villeBacklogActionnables(f.DB)
-    assert.equal(list.length, 72)
+    assert.equal(list.length, expected)
     assert.ok(list.every(t => t.verif && t.executable === 1))
     let done = 0
     for (;;) {
@@ -61,32 +66,58 @@ test('Cahier · les 72 tâches ont un vérificateur réel et s’exécutent jusq
       assert.equal(proof.ok, true)
       assert.equal(proof.verif, t.verif)
       assert.ok(proof.preuve && Object.keys(proof.preuve).length > 0, 'preuve du vérificateur non vide')
+      assert.ok(proof.resultat && proof.ligne_ecran, 'la preuve porte un résultat réel et une ligne écran')
+      assert.equal(proof.ligne_ecran, proof.resultat.phrase)
+      assert.ok(proof.resultat.phrase.length > 20, 'phrase de résultat lisible')
+      assert.ok(Array.isArray(proof.resultat.lignes) && proof.resultat.lignes.length > 0, 'lignes réellement créées ou mesurées')
+      assert.ok(proof.resultat.chiffres && Object.values(proof.resultat.chiffres).some(v => typeof v === 'number' && Number.isFinite(v)), 'chiffres réellement mesurés')
+      assert.ok(proof.resultat.objet && proof.resultat.objet.id != null, 'identifiant réel de l’objet produit')
+      assert.ok(proof.resultat.avant != null && proof.resultat.apres != null, 'valeurs avant/après en base')
       assert.ok(proof.brief?.id && proof.brief?.reponse === 'executer_preuve', 'brief enregistré et utilisé dans l’exécution')
       done++
-      assert.ok(done <= 72, 'pas plus de 72 tâches')
+      assert.ok(done <= expected, 'pas plus de tâches exécutables')
     }
-    assert.equal(done, 72)
+    assert.equal(done, expected)
     const stats = await hooks.villeBacklogStats(f.DB)
-    assert.equal(stats.fait, 72)
+    assert.equal(stats.fait, expected)
     assert.equal(stats.tachesExecutablesOuvertes, 0)
-    assert.equal(stats.tachesNonExecutables, 0)
-    const unjustified = f.DB.prepare("SELECT COUNT(*) n FROM ville_backlog WHERE kind='tache' AND etat='ouverte'").first().n
-    assert.equal(unjustified, 0)
-    // Les tables créées par la tranche 2 sont réellement remplies par les vérificateurs.
+    assert.equal(stats.tachesNonExecutables, nonExec)
+    assert.equal(stats.tachesAvecRaison, nonExec)
+    const restantes = f.DB.prepare("SELECT executable,verif,raison FROM ville_backlog WHERE kind='tache' AND etat='ouverte'").all().results
+    assert.equal(restantes.length, nonExec)
+    assert.ok(restantes.every(r => Number(r.executable) === 0 && !r.verif && r.raison && r.raison.length > 10), 'tâches sans effet réel non exécutables avec raison')
+    // Les tables créées par la tranche 2 et la tranche 3 sont réellement remplies par les vérificateurs.
     const count = q => f.DB.prepare(q).first().n
+
     assert.ok(count('SELECT COUNT(*) n FROM ville_starnet_capacites') >= 30, 'capacités réelles en base')
     assert.ok(count('SELECT COUNT(*) n FROM ville_couloirs') > 0, 'couloirs réels en base')
     assert.ok(count("SELECT COUNT(*) n FROM ville_approbations_sensibles WHERE statut='refusee'") > 0)
     assert.ok(count("SELECT COUNT(*) n FROM ville_approbations_sensibles WHERE statut='executee'") > 0)
     assert.ok(count('SELECT COUNT(*) n FROM ville_connexions_outils WHERE derniere_utilisation IS NOT NULL') > 0, 'dernière utilisation réelle en base')
-    assert.ok(count('SELECT COUNT(*) n FROM ville_briefs WHERE utilise=1') >= 72, 'réponses de brief enregistrées et utilisées')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_briefs WHERE utilise=1') >= expected, 'réponses de brief enregistrées et utilisées')
     assert.ok(count('SELECT COUNT(*) n FROM ville_delegations') > 0)
     assert.ok(count('SELECT COUNT(*) n FROM ville_imports_agents') > 0)
     assert.ok(count('SELECT COUNT(*) n FROM ville_cles_coffre') >= 5)
     assert.ok(count("SELECT COUNT(*) n FROM ville_droits_journal WHERE action LIKE 'approbation%'") >= 3, 'journal des approbations réel')
-    const html = ecranView('objectifs', { hierarchie: (await f.get('/api/ville/edict/hierarchie')).json, goal: null, taches: { taches: [] }, roadmap: null, production: null })
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_canaux') >= 26, 'canaux OpenClaw réels en base')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_sessions') >= 6, 'sessions réelles en base')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_etapes') >= 12, 'étapes réelles en base')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_file') >= 1, 'file réelle en base')
+    assert.ok(count("SELECT COUNT(*) n FROM ville_openclaw_file WHERE statut='termine' AND premiere_execution_id IS NOT NULL") >= 1, 'réessai avec première trace gardée')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_memoire') >= 1, 'mémoire active en base')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_presence') >= 1, 'présence réelle en base')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_compactions') >= 1, 'compaction réelle en base')
+    assert.ok(count('SELECT COUNT(*) n FROM ville_openclaw_elagues') >= 1, 'élagage réel en base')
+    const hier = (await f.get('/api/ville/edict/hierarchie')).json
+    const doneTask = hier.tasks.find(t => t.kind === 'tache' && t.etat === 'terminee' && t.mesure?.resultat?.phrase)
+    assert.ok(doneTask, 'résultat réel exposé dans la hiérarchie')
+    assert.ok(doneTask.mesure.resultat.objet?.id != null)
+    assert.ok(doneTask.mesure.resultat.avant != null && doneTask.mesure.resultat.apres != null)
+    const html = ecranView('objectifs', { hierarchie: hier, goal: null, taches: { taches: [] }, roadmap: null, production: null })
     assert.doesNotMatch(html, /réalisation manuelle/i)
     assert.match(html, /Ouvrir la preuve OUTBOX/)
+    assert.match(html, /Résultat mesuré :/)
+    assert.match(html, new RegExp('data-resultat-tache="' + doneTask.tache + '"'))
   } finally { f.cleanup() }
 })
 
@@ -250,7 +281,7 @@ test('Tranche 2 · provenance, retrait réel, approbation, connexions, brief et 
     const droits = (await f.get('/api/ville/droits')).json
     const outbox = (await f.get('/api/ville/outbox?limit=80')).json
     const prod = piecesOverviewHtml(droits, outbox)
-    for (const marker of ['Outils et provenance', 'Connexions des outils', 'Baie d’approbation', 'Briefs de tâche', 'Coffre à clés', 'Capacités StarNet', 'data-approb-decider', 'data-approb-demander', 'data-brief-repondre', 'data-connexion-outil', 'data-coffre-enregistrer']) {
+    for (const marker of ['Outils et provenance', 'Connexions des outils', 'Baie d’approbation', 'Briefs de tâche', 'Coffre à clés', 'Capacités StarNet', 'OpenClaw · canaux et moteur', 'WebChat · conversation réelle', 'A2A · agent → agent → réponse', 'File d’attente et réessai', 'Mémoire active · provenance', 'data-approb-decider', 'data-approb-demander', 'data-brief-repondre', 'data-connexion-outil', 'data-coffre-enregistrer', 'data-openclaw-webchat', 'data-openclaw-a2a', 'data-openclaw-executer', 'data-openclaw-telegram']) {
       assert.ok(prod.includes(marker), 'écran Production contient : ' + marker)
     }
     assert.match(prod, /Dernière utilisation réelle : —/)
@@ -269,6 +300,8 @@ test('Tranche 2 · provenance, retrait réel, approbation, connexions, brief et 
     assert.equal(parsed.ok, true)
     assert.match(String(parsed.tache), /^cahier:lot:/)
     assert.ok(parsed.preuve && Object.keys(parsed.preuve).length > 0)
+    assert.ok(parsed.resultat && parsed.resultat.phrase && parsed.ligne_ecran === parsed.resultat.phrase, 'preuve OUTBOX avec résultat réel')
+    assert.ok(parsed.resultat.lignes.length > 0 && parsed.resultat.objet?.id != null)
     assert.equal(droits.briefs.briefs.find(b => b.id === briefRow.id).reponse, 'executer_preuve')
   } finally { f.cleanup() }
 })
