@@ -34,7 +34,7 @@ for(let i=0;i<120&&!stopping;i++){
  await delay(500)
  if(!await fetch(url+'/readyz',{redirect:'error',signal:AbortSignal.timeout(1000)}).then(r=>r.ok).catch(()=>false))continue
  if(stopping)break
- const app={PATH:process.env.PATH,HOME:process.env.HOME,PORT:process.env.PORT,IDLE_OPENCLAW_URL:url,OPENCLAW_GATEWAY_TOKEN:env.OPENCLAW_GATEWAY_TOKEN}
+ const app={PATH:process.env.PATH,HOME:process.env.HOME,PORT:process.env.PORT,IDLE_OPENCLAW_URL:url,OPENCLAW_GATEWAY_TOKEN:env.OPENCLAW_GATEWAY_TOKEN,ATLAS_MODEL:env.ATLAS_MODEL}
  for(const key of ['IDLE_WEB_HOSTS','IDLE_CHROMIUM','IDLE_CDP_URL','IDLE_AUTO_WEB'])if(process.env[key])app[key]=process.env[key]
  server=spawn(process.execPath,['scripts/serve.mjs'],{env:app,stdio:'inherit'})
  server.once('exit',code=>stop(code??1))

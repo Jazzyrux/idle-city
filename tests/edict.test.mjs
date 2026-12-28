@@ -251,7 +251,14 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
   process.env.IDLE_ATLAS_DIR = dir
   try {
     const { DB, getJson } = fixture()
-    const post = path => worker.fetch(new Request('https://local/api/ville' + path, { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: '{}' }), { DB, VILLE_MODEL: async () => ({ text: 'ok', model: 'mock' }) })
+    const cycleModel = async input => {
+      const id = input.personnage?.id
+      if (id === 'menxia') return { text: JSON.stringify({ approuve: true, motif: 'Plan réel et daté, mesures et sources vérifiables.' }), model: 'mock' }
+      if (id === 'zhongshu') return { text: JSON.stringify({ taches: [{ role: 'hubu', titre: 'Mesurer la zone', consigne: 'Lire les sources réelles de la zone.' }] }), model: 'mock' }
+      if (id === 'shangshu') return { text: 'Rapport du cycle compilé par shangshu à partir des livraisons réelles.', model: 'mock' }
+      return { text: 'ok', model: 'mock' }
+    }
+    const post = path => worker.fetch(new Request('https://local/api/ville' + path, { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: '{}' }), { DB, VILLE_MODEL: cycleModel })
     // Ancienne livraison fautive (unité avec nom de région) : le cycle la retire.
     const { writeFileSync } = await import('node:fs')
     const legacy = 'idle-source-equipements-lombardie-it-01-20261216.json'
@@ -311,7 +318,9 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
     assert.ok(taizi.lastAt && taizi.lastAction)
     assert.ok(hubu.lastAt && hubu.lastAction)
     const feed = await getJson('/messages?channel=place:conseil')
-    assert.ok(feed.messages.some(m => m.kind === 'cycle' && /cycle autonome/i.test(m.body)))
+    assert.ok(feed.messages.every(m => m.kind !== 'cycle'), 'les cycles ne noient plus le fil de discussion')
+    const taiziData = JSON.parse(DB.prepare("SELECT data FROM ville_personnages WHERE id='taizi'").first().data)
+    assert.ok((taiziData.history || []).some(h => h.kind === 'cycle' && /cycle autonome/i.test(h.detail || '')), 'le cycle reste dans l’activité de Taizi')
     // Après les 20 régions italiennes, le cycle découvre seul une zone hors Italie : la France d'abord.
     for (let i = 0; i < 18; i++) await (await post('/edict/cycle')).json()
     const cFr = await (await post('/edict/cycle')).json()
@@ -362,7 +371,10 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
       assert.equal(d.geometryPoints, z.contourSource.points, 'province complète : ' + z.nom)
     }
     const feed2 = await getJson('/messages?channel=place:conseil')
-    assert.ok(feed2.messages.some(m => m.kind === 'cycle' && /Rien de neuf/i.test(m.body)))
+    assert.ok(feed2.messages.every(m => m.kind !== 'cycle'), 'aucun cycle dans le fil après couverture complète')
+    const taiziData2 = JSON.parse(DB.prepare("SELECT data FROM ville_personnages WHERE id='taizi'").first().data)
+    assert.ok((taiziData2.history || []).some(h => h.kind === 'cycle'), 'les cycles restent dans l’activité de Taizi')
+    assert.ok(DB.prepare('SELECT COUNT(*) n FROM ville_autonomie_cycles').first().n > 0, 'les cycles restent journalisés en base')
   } finally {
     if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
     else process.env.IDLE_ATLAS_DIR = previous

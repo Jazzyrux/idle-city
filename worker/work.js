@@ -64,7 +64,7 @@ async function workStage(env,w){
      instruction:'Choisis la mesure à privilégier pour le classement selon la demande. Renvoie uniquement un objet JSON avec axis entier entre 0 et 2.',
      mesures:proof.vocabulary.map((name,axis)=>({axis,name})),demande:w.goal
     })}]
-    const resp=await env.GATEWAY(agent.i,messages)
+    const resp=await env.GATEWAY(agent.i,messages,{session:'work-'+agent.i})
     if(!resp.ok)throw Error('model')
     const choice=JSON.parse((await resp.json()).choices[0].message.content)
     if(!Number.isInteger(choice.axis)||choice.axis<0||choice.axis>2)throw Error('axis')

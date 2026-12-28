@@ -175,7 +175,7 @@ async function villeDroitsEnsure(db) {
   }
 }
 
-async function villeDroitsPiecePourAgent(db, agentId) {
+async function villeDroitsPiecePourAgent(db, agentId, { sansBudget = false } = {}) {
   const ch = await getPersonnage(db, agentId)
   if (!ch) return { ok: false, motif: `Agent inconnu : ${agentId}.`, agent: null, poste: null, piece: null, outils: [] }
   const poste = await sql(db, 'SELECT * FROM ville_postes WHERE agent=?', agentId).first()
@@ -184,23 +184,23 @@ async function villeDroitsPiecePourAgent(db, agentId) {
   if (!piece) return { ok: false, motif: `Pièce introuvable pour le poste de ${ch.name || agentId}.`, agent: ch, poste, piece: null, outils: [] }
   const cap = await villeDroitsPieceCapacites(db, piece.id)
   const budget = await villeBudgetControle(db, { agent: agentId, bureau: ch.office || null })
-  if (budget.bloque) return {
+  if (!sansBudget && budget.bloque) return {
     ok: false, budget_bloque: true, motif: budget.motif || 'Plafond de budget atteint.',
     agent: ch, poste, piece, outils: cap.outils, objets: cap.objets, capacites: cap.capacites, budget,
   }
   return { ok: true, agent: ch, poste, piece, outils: cap.outils, objets: cap.objets, capacites: cap.capacites, budget }
 }
 
-async function villeDroitsVerifierPoste(db, agentId, { contexte = 'exécution', journaliser = true, par = null } = {}) {
+async function villeDroitsVerifierPoste(db, agentId, { contexte = 'exécution', journaliser = true, par = null, sansBudget = false } = {}) {
   await villeDroitsEnsure(db)
-  const state = await villeDroitsPiecePourAgent(db, agentId)
+  const state = await villeDroitsPiecePourAgent(db, agentId, { sansBudget })
   if (state.ok) return state
   if (journaliser) await villeDroitsJournaliser(db, { action: 'refus', piece: state.piece?.id || null, agent: agentId, outil: null, motif: `${state.motif} (${contexte})`, par, contexte })
   return state
 }
 
-async function villeDroitsVerifier(db, agentId, outil, { contexte = 'exécution', journaliser = true, par = null } = {}) {
-  const state = await villeDroitsVerifierPoste(db, agentId, { contexte, journaliser: false, par })
+async function villeDroitsVerifier(db, agentId, outil, { contexte = 'exécution', journaliser = true, par = null, sansBudget = false } = {}) {
+  const state = await villeDroitsVerifierPoste(db, agentId, { contexte, journaliser: false, par, sansBudget })
   if (!state.ok) {
     const motif = `${state.motif} (${contexte})`
     if (journaliser) await villeDroitsJournaliser(db, { action: 'refus', piece: state.piece?.id || null, agent: agentId, outil: outil || null, motif, par, contexte })

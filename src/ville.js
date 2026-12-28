@@ -122,19 +122,22 @@ async function refreshThread() {
   try {
     if (state.char) {
       const d = await api('/personnages?id=' + encodeURIComponent(state.char))
+      // Un envoi en cours garde son message optimiste et « écrit… » jusqu'à la réponse.
+      if (state.busy) return
       state.current = d.personnage; state.bureau = d.bureau
       state.messages = d.messages; state.memory = d.memoire; state.execs = d.executions; state.livrables = d.livrables
       state.livraisons = d.livraisons || { count: 0, items: [] }
     } else if (state.channel) {
       const d = await api('/messages?channel=' + encodeURIComponent(state.channel))
+      if (state.busy) return
       state.messages = d.messages
     }
-    state.error = ''
-  } catch (e) { state.error = e.message }
+  } catch (e) { if (state.busy) return; state.error = e.message }
   render()
 }
 
 function messagesHtml(list, group = false, whoName = '') {
+  list = list.filter(m => m.kind !== 'cycle')
   if (!list.length) return '<p class="muted chatEmpty">Aucun échange pour le moment. Écrivez votre premier message.</p>'
   return list.map(m => {
     const stamp = `<time datetime="${esc(m.at ? new Date(m.at).toISOString() : '')}" title="${esc(when11(m.at))}">${esc(short11(m.at))} UTC+11</time>`
@@ -335,13 +338,11 @@ function bind() {
     state.messages = [...state.messages, { id: 'local-' + Date.now(), channel: state.char ? 'person:' + state.char : state.channel, role: 'user', sender: 'proprietaire', body: text, kind: 'chat', model: null, at: Date.now(), meta: null }]
     render()
     try {
-      if (state.char) {
-        const r = await api('/chat', { channel: 'person:' + state.char, text })
-        state.messages = r.messages || state.messages
-      } else {
-        const r = await api('/chat', { channel: state.channel, text })
-        state.messages = r.messages || state.messages
-      }
+      const r = await api('/chat', state.char ? { channel: 'person:' + state.char, text } : { channel: state.channel, text })
+      state.messages = r.messages || state.messages
+      const last = state.messages.at(-1)
+      if (!last || last.role !== 'assistant') throw Error('Aucune réponse reçue dans le fil. Vérifiez le journal ou réessayez.')
+      state.notice = last.kind === 'erreur' ? '' : ''
     } catch (err) {
       state.error = err.message
       try { const d = state.char ? await api('/personnages?id=' + encodeURIComponent(state.char)) : await api('/messages?channel=' + encodeURIComponent(state.channel)); state.messages = d.messages || state.messages } catch {}

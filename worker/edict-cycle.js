@@ -9,11 +9,11 @@ async function villeEdictCycleExec(db, personnage, tool, input, output, ok, star
     personnage, kind, tool, JSON.stringify(input || {}).slice(0, 1000), String(output || '').slice(0, 900), ok ? 1 : 0, started, Date.now() - started).run()
 }
 
+// Les cycles vont dans l'activité et le journal, jamais dans le fil de discussion.
 async function villeEdictCycleFeed(db, body, meta = {}) {
   const text = String(body || '').slice(0, 4000)
-  await villeAddMessage(db, { channel: 'person:taizi', personnage: 'taizi', sender: 'taizi', role: 'assistant', body: text, kind: 'cycle', meta }).catch(() => {})
-  await villeAddMessage(db, { channel: 'place:conseil', sender: 'taizi', role: 'assistant', body: text, kind: 'cycle', meta }).catch(() => {})
-  await appendBayJournal(db, text.slice(0, 180)).catch(() => {})
+  await appendBayJournal(db, text.slice(0, 240)).catch(() => {})
+  await villeMarkActivity(db, 'taizi', { status: 'done', action: 'Cycle autonome', detail: text, kind: 'cycle', extra: { cycle: true, ...(meta?.tache != null ? { tache: meta.tache } : {}) } }).catch(() => {})
 }
 
 async function villeEdictDeliveredSet(db) {
@@ -146,11 +146,34 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       }
     }
 
+    const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id").all()).results
     autoCycleId = await villeAutonomieCycleStart(db, { declencheur: 'cycle autonome', acteur: 'taizi' })
+    const taiziRole = await villeEdictRole(db, 'taizi')
+    const taiziDecision = await villeEdictModel(db, env, null, 'taizi',
+      `Cycle autonome de la ville. File réelle : ${openRows.length} tâche(s) ouverte(s), ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s), ${plan.pending.length} zone(s) sans mesure, ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s). Décide et justifie en une ou deux phrases l'orientation de ce cycle, sans inventer de chiffre.`,
+      `Directive de taizi : ${taiziRole?.directive || ''}`, 'autonome', { sansBudget: true })
+    if (!taiziDecision.ok || !String(taiziDecision.text || '').trim()) {
+      const iso = new Date().toISOString()
+      const motif = `Échec daté ${iso} : taizi n'a pas produit de décision de cycle — ${taiziDecision.error || 'réponse vide'}. Aucune décision n'est inventée.`
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'echec_modele',
+        cible: 'cycle', cible_label: 'Cycle autonome', motif: motif.slice(0, 400), statut: 'refusee',
+        declencheur: { modele: taiziDecision.model || null, zonesEnAttente: plan.pending.length, sourcesNonIntegrees: needs.sourcesNonIntegrees.length },
+        avant: { cycle: autoCycleId }, apres: { decision: null }, effet: { cycle: autoCycleId, decision: false },
+      }).catch(() => {})
+      await villeAutonomieCycleEnd(db, autoCycleId, { statut: 'erreur', resume: motif }).catch(() => {})
+      return { ok: false, error: motif }
+    }
+    await villeAutonomieLog(db, {
+      cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'decider',
+      cible: 'cycle', cible_label: 'Cycle autonome', motif: String(taiziDecision.text).slice(0, 400), statut: 'appliquee',
+      declencheur: { modele: taiziDecision.model || null, zonesEnAttente: plan.pending.length, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: openRows.length },
+      avant: { cycle: autoCycleId }, apres: { decision: 'orientation' }, effet: { cycle: autoCycleId, decision: true, modele: taiziDecision.model || null },
+    }).catch(() => {})
+    await villeEdictTrace(db, null, 'taizi', 'decision', String(taiziDecision.text).slice(0, 900), 1).catch(() => {})
     try { projetsAvant = new Map((await sql(db, 'SELECT id,statut FROM ville_hierarchie_projets').all().results || []).map(r => [r.id, r.statut])) } catch {}
 
     // 1. Taizi regarde la file réelle : tâches Édict ouvertes sans suite, tâches d'agents ouvertes.
-    const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id").all()).results
     const reprise = await villeAutonomieReprendre(db, env, { cycleId: autoCycleId, running, now: started })
     const resumed = reprise.resumed
     const taiziStarted = Date.now()
@@ -360,6 +383,26 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     }).catch(() => {})
     const deliveredIds = await villeOrchDeliveredIds(db)
     const planItems = villeOrchPlanPourZone(next, eqMap, deliveredIds)
+    // Zhongshu décide du plan à partir des mesures réellement manquantes ; sans réponse du modèle,
+    // aucun plan de remplacement n'est inventé.
+    const zDecision = await villeEdictModel(db, env, taskId, 'zhongshu',
+      `Cycle autonome · ${label}. Mesures réellement manquantes : ${JSON.stringify((next.missing || []).map(m => ({ theme: m.theme, unite: m.unit, role: m.role })))}. Sous-tâches candidates réelles : ${JSON.stringify(planItems.map(p => ({ role: p.role, titre: p.titre, mesures: p.mesures, source: p.source })))}. Décide et justifie ce plan en une ou deux phrases factuelles.`,
+      `Zone ${zoneRef} · source ${plan.source?.file || '—'} · relevé ${plan.source?.releve || '—'}.`, 'autonome', { sansBudget: true })
+    if (!zDecision.ok || !String(zDecision.text || '').trim()) {
+      const iso = new Date().toISOString()
+      const motif = `Échec daté ${iso} : zhongshu n'a pas produit de décision de plan — ${zDecision.error || 'réponse vide'}. Aucun plan de remplacement n'est inventé.`
+      await villeEdictTrace(db, taskId, 'zhongshu', 'echec', motif.slice(0, 900), 0).catch(() => {})
+      await sql(db, 'UPDATE ville_edict_taches SET resultats=?,rapport=?,etat=?,maj=? WHERE id=?', JSON.stringify(planItems), motif.slice(0, 4000), 'rejetee', Date.now(), taskId).run()
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'echec_modele',
+        cible: nextKey, cible_label: label, ref_tache: taskId, ref_zone: nextKey, motif: motif.slice(0, 400), statut: 'refusee',
+        declencheur: { tache: taskId, zone: nextKey, modele: zDecision.model || null }, avant: { etat: 'planifiee' }, apres: { etat: 'rejetee' }, effet: { tache: taskId, plan: 0 },
+      }).catch(() => {})
+      await villeAutonomieCycleEnd(db, autoCycleId, { tache: taskId, statut: 'termine', resume: motif, donnees: { nothing: true, tache: taskId, rejetee: true, echec_modele: true } })
+      const compteurs = await villeAutonomiePasseUtile(db, { now: Date.now() })
+      return { ok: true, nothing: true, tache: taskId, message: motif, livraisons: [], travaux: [], creations: [], resumed, compteurs, passe: 'utile', autonome: { decisions: 0, escalatees: reprise.escalades.length } }
+    }
+    await villeEdictTrace(db, taskId, 'zhongshu', 'decision', String(zDecision.text).slice(0, 900), 1).catch(() => {})
     const planLine = `${planItems.length} sous-tâche(s) : ${planItems.map(p => `${p.role} · ${p.titre} → ${p.livrable}`).join(' ; ')}`
     await sql(db, 'UPDATE ville_edict_taches SET plan=? WHERE id=?', JSON.stringify(planItems), taskId).run()
     await villeEdictTrace(db, taskId, 'zhongshu', 'planification', `Ce qui manque pour ${label} : ${[...new Set(next.missing.map(m => m.theme))].join(', ')} · ${next.missing.map(m => m.unit).join(', ')} · source ${villeAtlasFiles(next).join(' ; ')} relevé ${next.source?.releve || plan.dates.join(', ')}.`, 1)
@@ -379,26 +422,49 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       }).catch(() => {})
     }
 
-    // 6. Menxia contrôle le plan avant toute distribution.
+    // 6. Menxia contrôle le plan avant toute distribution : sa réponse modèle décide.
     await villeEdictSetState(db, taskId, 'en_revue')
     const mStarted = Date.now()
     const planValide = planItems.length > 0 && planItems.every(p => p.agent && eqMap.get(p.agent)?.statut === 'actif' && p.bureau && p.mesures?.length && p.sourceKeys?.length)
-    const revueMotif = planValide
-      ? `Plan réel et daté : ${planItems.length} tâche(s) d'agent, agents actifs uniquement, zone ${zoneRef}, sources ${planItems.flatMap(p => p.sourceKeys).filter((v, i, a) => a.indexOf(v) === i).join(' ; ')}, relevé ${plan.source.releve}.`
-      : `Plan rejeté : ${planItems.length} sous-tâche(s) sans agent actif, bureau, source ou mesure vérifiable.`
-    await sql(db, 'UPDATE ville_edict_taches SET revue=?,revue_motif=? WHERE id=?', planValide ? 'approuve' : 'rejete', revueMotif, taskId).run()
-    await villeEdictTrace(db, taskId, 'menxia', planValide ? 'approbation' : 'rejet', revueMotif, planValide ? 1 : 0)
-    await villeEdictCycleExec(db, 'menxia', 'revue', { tache: taskId, plan: planItems.map(p => p.role) }, revueMotif, planValide, mStarted)
+    let revue = { approuve: false, motif: '' }
+    if (!planValide) {
+      revue = { approuve: false, motif: `Plan rejeté : ${planItems.length} sous-tâche(s) sans agent actif, bureau, source ou mesure vérifiable.` }
+      await villeEdictTrace(db, taskId, 'menxia', 'rejet', revue.motif, 0)
+    } else {
+      const mRole = await villeEdictRole(db, 'menxia')
+      const revOut = await villeEdictModel(db, env, taskId, 'menxia',
+        `Plan réel proposé par zhongshu pour la zone ${zoneRef} :\n${JSON.stringify(planItems.map(p => ({ role: p.role, titre: p.titre, mesures: p.mesures, source: p.source })))}\n\nContrôle ce plan. Refuse s'il est vide, sans mesure ou source vérifiable, ou s'il vise un agent inactif. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`,
+        `Directive de menxia : ${mRole?.directive || ''}`, 'autonome', { sansBudget: true })
+      const data = revOut.ok ? villeEdictJson(revOut.text) : null
+      const lisible = data && typeof data === 'object' && !Array.isArray(data) && (typeof data.approuve === 'boolean' || data.approuve === 'true' || data.approuve === 'false')
+      const iso = new Date().toISOString()
+      if (!revOut.ok || !lisible) {
+        const motif = !revOut.ok
+          ? `Échec daté ${iso} : revue impossible — ${revOut.error || 'modèle indisponible'}. Aucune approbation n'est inventée.`
+          : `Échec daté ${iso} : réponse de menxia illisible. Aucune approbation n'est inventée.`
+        revue = { approuve: false, motif: motif.slice(0, 400), echec: true }
+        await villeEdictTrace(db, taskId, 'menxia', 'echec', revue.motif, 0)
+      } else {
+        const approuve = data.approuve === true || data.approuve === 'true'
+        const motif = String(data.motif || data.raison || (approuve ? 'Plan approuvé par menxia.' : 'Plan refusé par menxia.')).slice(0, 400)
+        revue = { approuve, motif }
+        await villeEdictTrace(db, taskId, 'menxia', approuve ? 'approbation' : 'rejet', motif, approuve ? 1 : 0)
+      }
+    }
+    const planApprouve = planValide && revue.approuve === true
+    const revueMotif = revue.motif
+    await sql(db, 'UPDATE ville_edict_taches SET revue=?,revue_motif=? WHERE id=?', planApprouve ? 'approuve' : 'rejete', revueMotif, taskId).run()
+    await villeEdictCycleExec(db, 'menxia', 'revue', { tache: taskId, plan: planItems.map(p => p.role) }, revueMotif, planApprouve, mStarted)
     await villeMarkActivity(db, 'menxia', { status: 'done', action: `Revue · tâche n°${taskId}`, detail: revueMotif, kind: 'cycle', extra: { tache: taskId } }).catch(() => {})
     await villeAutonomieLog(db, {
       cycle: autoCycleId, at: Date.now(), acteur: 'menxia', categorie: 'delegation', action: 'approuver',
       cible: 'tache:' + taskId, cible_label: `Tâche n°${taskId}`, ref_tache: taskId, ref_zone: nextKey,
-      motif: revueMotif, statut: planValide ? 'appliquee' : 'refusee',
-      declencheur: { tache: taskId, zone: nextKey, planValide, sousTaches: planItems.length, roles: planItems.map(p => p.role), source: plan.source?.file || null, releve: plan.source?.releve || null },
-      avant: { etat: 'en_revue', revue: null }, apres: { etat: planValide ? 'distribuee' : 'rejetee', revue: planValide ? 'approuve' : 'rejete' },
-      effet: { tache: taskId, revue: planValide ? 'approuve' : 'rejete', planValide, etat: planValide ? 'distribuee' : 'rejetee' },
+      motif: revueMotif, statut: planApprouve ? 'appliquee' : 'refusee',
+      declencheur: { tache: taskId, zone: nextKey, planValide, planApprouve, sousTaches: planItems.length, roles: planItems.map(p => p.role), source: plan.source?.file || null, releve: plan.source?.releve || null },
+      avant: { etat: 'en_revue', revue: null }, apres: { etat: planApprouve ? 'distribuee' : 'rejetee', revue: planApprouve ? 'approuve' : 'rejete' },
+      effet: { tache: taskId, revue: planApprouve ? 'approuve' : 'rejete', planValide, etat: planApprouve ? 'distribuee' : 'rejetee' },
     }).catch(() => {})
-    if (!planValide) {
+    if (!planApprouve) {
       await sql(db, 'UPDATE ville_edict_taches SET resultats=?,rapport=?,etat=?,maj=? WHERE id=?', JSON.stringify(planItems), revueMotif, 'rejetee', Date.now(), taskId).run()
       await villeAutonomieCycleEnd(db, autoCycleId, { tache: taskId, statut: 'termine', resume: revueMotif, donnees: { nothing: true, tache: taskId, rejetee: true } })
       const compteurs = await villeAutonomiePasseUtile(db, { now: Date.now() })
@@ -445,15 +511,37 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       await villeMarkActivity(db, role, { status: 'done', action: `Livraison · tâche n°${taskId}`, detail: livs.map(l => `${l.value} ${l.unit} (${l.zone?.label || l.zone?.key})`).join(' ; '), kind: 'cycle', extra: { tache: taskId, tache_agent: res.tacheId, zone: nextKey } }).catch(() => {})
     }
 
-    // 8. Rapport réel : chaque tâche terminée porte une livraison neuve liée.
+    // 8. Rapport réel : Shangshu rédige le rapport à partir des livraisons neuves liées.
     const reussies = resultats.filter(r => r.ok).length
     const livraisonTexte = villeEdictCycleOrdreLabel(livraisons)
-    const rapport = `Bilan autonome : ${reussies}/${resultats.length} tâche(s) d'agent réussie(s). ${livraisonTexte}`
+    const sRole = await villeEdictRole(db, 'shangshu')
+    const reportOut = await villeEdictModel(db, env, taskId, 'shangshu',
+      `Rédige le rapport final du cycle autonome pour la tâche n°${taskId} (${label}). Résultats réels : ${reussies}/${resultats.length} tâche(s) d'agent réussie(s). ${livraisonTexte} Agents : ${resultats.map(r => `${r.role}:${r.ok ? 'ok' : 'échec'}`).join(', ')}. N'invente aucun chiffre ni aucune livraison.`,
+      `Directive de shangshu : ${sRole?.directive || ''}`, 'autonome', { sansBudget: true })
+    const rapportFactuel = `Bilan autonome : ${reussies}/${resultats.length} tâche(s) d'agent réussie(s). ${livraisonTexte}`
+    let rapport
+    let rapportOk = false
+    if (reportOut.ok && String(reportOut.text || '').trim()) {
+      rapport = String(reportOut.text).trim().slice(0, 4000)
+      rapportOk = true
+      await villeEdictTrace(db, taskId, 'shangshu', 'rapport', rapport, livraisons.length ? 1 : 0).catch(() => {})
+    } else {
+      const iso = new Date().toISOString()
+      const motif = `Échec daté ${iso} : shangshu n'a pas produit de rapport — ${reportOut.error || 'réponse vide'}. Aucun texte de remplacement n'est inventé.`
+      rapport = `${rapportFactuel}\n${motif}`.slice(0, 4000)
+      await villeEdictTrace(db, taskId, 'shangshu', 'echec', motif.slice(0, 900), 0).catch(() => {})
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: 'shangshu', categorie: 'delegation', action: 'echec_modele',
+        cible: 'tache:' + taskId, cible_label: `Tâche n°${taskId}`, ref_tache: taskId, ref_zone: nextKey,
+        motif: motif.slice(0, 400), statut: 'refusee',
+        declencheur: { tache: taskId, zone: nextKey, modele: reportOut.model || null }, avant: { rapport: null }, apres: { rapport: 'echec' }, effet: { tache: taskId, rapport: false },
+      }).catch(() => {})
+    }
+    const etatCycle = livraisons.length && rapportOk ? 'terminee' : 'bloquee'
     await sql(db, 'UPDATE ville_edict_taches SET resultats=?,rapport=?,etat=?,distribution=?,maj=? WHERE id=?',
-      JSON.stringify(resultats), rapport.slice(0, 4000), livraisons.length ? 'terminee' : 'bloquee', JSON.stringify(roles), Date.now(), taskId).run()
-    await villeEdictTrace(db, taskId, 'shangshu', 'rapport', rapport, livraisons.length ? 1 : 0).catch(() => {})
+      JSON.stringify(resultats), rapport.slice(0, 4000), etatCycle, JSON.stringify(roles), Date.now(), taskId).run()
     await villeEdictTrace(db, taskId, 'shangshu', 'restitution', 'Rapport autonome transmis à taizi.', livraisons.length ? 1 : 0).catch(() => {})
-    await villeEdictCycleExec(db, 'shangshu', 'rapport', { tache: taskId, livraisons: livraisons.length, taches: resultats.length }, rapport, livraisons.length > 0, Date.now()).catch(() => {})
+    await villeEdictCycleExec(db, 'shangshu', 'rapport', { tache: taskId, livraisons: livraisons.length, taches: resultats.length, modele: reportOut.model || null }, rapport, rapportOk && livraisons.length > 0, Date.now()).catch(() => {})
     await villeMarkActivity(db, 'shangshu', { status: 'done', action: `Rapport · tâche n°${taskId}`, detail: rapport, kind: 'cycle', extra: { tache: taskId } }).catch(() => {})
     // Bingbu vérifie le résultat : chaque livraison porte tâche, agent, bureau, zone, source et mesure.
     const verifOk = livraisons.length > 0 && livraisons.every(l => l.id && l.agent?.id && l.source?.name && l.task && l.task.id === taskId)

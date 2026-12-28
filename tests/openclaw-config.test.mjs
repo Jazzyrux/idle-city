@@ -30,6 +30,10 @@ test('Profil OpenClaw · accepte https et modèle nu, garde le mode local, met �
     assert.equal(cfg.models.providers.atlas.models[0].id, 'deepseek-v4.1-flash:free')
     assert.equal(cfg.agents.defaults.model.primary, 'atlas/deepseek-v4.1-flash:free')
     assert.equal(cfg.agents.entries['idle-95'].workspace, join(root, 'workspaces', '95'))
+    const entries = Object.values(cfg.agents.entries)
+    assert.equal(entries.length, 96)
+    assert.equal(new Set(entries.map(e => e.workspace)).size, 96, 'un espace isolé par profil OpenClaw')
+    assert.ok(entries.every(e => !e.model), 'tous les agents héritent du même modèle Token Harbor')
     assert.equal(cfg.models.providers.atlas.apiKey, '${ATLAS_INFERENCE_KEY}')
     // Le préfixe atlas/ reste facultatif et n'est jamais doublé.
     execFileSync(process.execPath, [script, root], {env: cleanEnv({...remote, ATLAS_MODEL: 'atlas/deepseek-v4.1-flash:free'})})
@@ -57,21 +61,23 @@ test('Profil OpenClaw · accepte https et modèle nu, garde le mode local, met �
   }
 })
 
-test('Passerelle OpenClaw · jeton et format openclaw/idle-N, erreurs réseau lisibles', async () => {
+test('Passerelle OpenClaw · jeton et format openclaw/idle-N, modèle réel tracé, erreurs réseau lisibles', async () => {
   const original = globalThis.fetch
   const calls = []
   globalThis.fetch = async (url, init) => {
     calls.push({url: String(url), init, body: JSON.parse(init.body)})
-    return Response.json({choices: [{message: {content: 'ok'}}]})
+    return Response.json({model: 'openclaw/idle-7', choices: [{message: {content: 'ok'}}]})
   }
   try {
-    const gateway = openClaw({IDLE_OPENCLAW_URL: 'http://127.0.0.1:18789', OPENCLAW_GATEWAY_TOKEN: 'jeton-test'})
+    const gateway = openClaw({IDLE_OPENCLAW_URL: 'http://127.0.0.1:18789', OPENCLAW_GATEWAY_TOKEN: 'jeton-test', ATLAS_MODEL: 'deepseek-v4.1-flash:free'})
     const r = await gateway(7, [{role: 'user', content: 'salut'}], {session: 'ville-jarvis'})
     assert.equal(r.status, 200)
     assert.equal(calls[0].url, 'http://127.0.0.1:18789/v1/chat/completions')
     assert.equal(calls[0].init.headers.authorization, 'Bearer jeton-test')
     assert.equal(calls[0].body.model, 'openclaw/idle-7')
     assert.equal(calls[0].body.user, 'ville-jarvis')
+    assert.ok(calls[0].body.max_tokens >= 1000, 'assez de tokens pour une réponse finale après raisonnement')
+    assert.equal((await r.json()).model, 'atlas/deepseek-v4.1-flash:free', 'le modèle réel remplace l’alias de profil dans la trace')
     assert.throws(() => openClaw({IDLE_OPENCLAW_URL: 'http://127.0.0.1:18789/v1', OPENCLAW_GATEWAY_TOKEN: 'x'}))
     assert.throws(() => openClaw({IDLE_OPENCLAW_URL: 'http://127.0.0.1:18789', OPENCLAW_GATEWAY_TOKEN: ''}))
   } finally { globalThis.fetch = original }
@@ -129,4 +135,7 @@ test('Écran · le chat charge ses styles, affiche nom, heure UTC+11, écrit… 
   const ecran = await (await get('/src/ecran.js')).text()
   assert.match(ecran, /data-parler-agents/)
   assert.match(ecran, /new CustomEvent\('open-ville'\)/)
+  const arch = await (await get('/src/archipelago.js')).text()
+  assert.match(arch, /data-act="parler"/, 'accès direct à la conversation depuis le HUD')
+  assert.match(arch, /open-ville',\{detail:\{personnage:'taizi'\}\}/, 'le bouton ouvre directement le fil de Taizi')
 })

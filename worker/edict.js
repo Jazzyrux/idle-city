@@ -50,7 +50,7 @@ async function villeEdictTrace(db, tache, role, action, detail, ok = 1) {
     tache ?? null, role, action, String(detail ?? '').slice(0, 1800), ok ? 1 : 0, Date.now()).run()
 }
 
-const villeEdictActionLabels = { reception: 'réception', decoupage: 'découpage', lecture: 'lecture de l’ordre', attribution: 'attribution du lot', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', cloture: 'clôture sans attente', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
+const villeEdictActionLabels = { autonome: 'décision autonome', reception: 'réception', decoupage: 'découpage', lecture: 'lecture de l’ordre', attribution: 'attribution du lot', planification: 'planification', plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur', distribution: 'distribution', execution: 'exécution', rapport: 'rapport final', restitution: 'restitution', refus: 'refus', erreur: 'erreur', livraison: 'livraison', cloture: 'clôture sans attente', creer_agent: 'création agent', creer_sous_agent: 'création sous-agent', creer_robot: 'création robot' }
 
 function villeEdictEtape(t, trace = []) {
   const last = trace.length ? trace[trace.length - 1] : null
@@ -652,7 +652,7 @@ async function villeEdictJsonModel(env, ch, question, context) {
   return villeModel(env, ch, [], question, context)
 }
 
-async function villeEdictModel(db, env, tache, roleId, question, context, kind = 'edict') {
+async function villeEdictModel(db, env, tache, roleId, question, context, kind = 'edict', opts = {}) {
   const role = EDICT_ALIAS(roleId)
   const ch = await getPersonnage(db, role)
   if (!ch) return { ok: false, error: 'Rôle inconnu : ' + roleId, text: '' }
@@ -660,7 +660,7 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
   const actionLabel = `${villeEdictActionLabels[kind] || kind}${tache ? ' · tâche n°' + tache : ''}`
   await villeMarkActivity(db, ch.id, { status: 'working', action: actionLabel, detail: String(question).slice(0, 200), kind: 'edict', extra: { tache: tache ?? null } }).catch(() => {})
   try {
-    const droit = await villeDroitsVerifier(db, ch.id, 'edict', { contexte: `Édict ${kind}${tache ? ' · tâche n°' + tache : ''}`, par: ch.id })
+    const droit = await villeDroitsVerifier(db, ch.id, 'edict', { contexte: `Édict ${kind}${tache ? ' · tâche n°' + tache : ''}`, par: ch.id, sansBudget: Boolean(opts.sansBudget) })
     if (!droit.ok) {
       await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
         ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), droit.motif, 0, started, Date.now() - started).run()
@@ -671,14 +671,17 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
     const res = ['zhongshu', 'menxia'].includes(role)
       ? await villeEdictJsonModel(env, ch, question, context)
       : await villeModel(env, ch, [], question, context)
+    const modelUsed = res.model || ch.model || 'auto'
     await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), String(res.text).slice(0, 900), 1, started, Date.now() - started).run()
-    await villeMarkActivity(db, ch.id, { status: 'done', action: actionLabel, detail: res.text, kind: 'edict', extra: { tache: tache ?? null, ok: true } }).catch(() => {})
-    return { ok: true, text: res.text, model: res.model, ch }
+      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300), modele: modelUsed }), String(res.text).slice(0, 900), 1, started, Date.now() - started).run()
+    await villeMarkActivity(db, ch.id, { status: 'done', action: actionLabel, detail: res.text, kind: 'edict', extra: { tache: tache ?? null, ok: true, modele: modelUsed } }).catch(() => {})
+    return { ok: true, text: res.text, model: modelUsed, ch }
   } catch (error) {
-    const message = String(error?.message || error).slice(0, 240)
+    const iso = new Date(started).toISOString()
+    const message = `Échec daté ${iso} : ${String(error?.message || error).slice(0, 200)}`
     await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), message, 0, started, Date.now() - started).run()
+      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300), modele: ch.model || 'auto' }), message, 0, started, Date.now() - started).run()
+    if (tache) await villeEdictTrace(db, tache, ch.id, 'echec', message, 0).catch(() => {})
     await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: message, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false } }).catch(() => {})
     return { ok: false, text: message, error: message, ch }
   }
@@ -915,7 +918,17 @@ async function villeEdictRun(db, env, tacheId, texte) {
       const planOut = await villeEdictModel(db, env, tacheId, 'zhongshu', planPrompt, `Directive de zhongshu : ${zRole?.directive || ''}`, 'planification')
       let parsed = { parsed: false, taches: [] }
       if (planOut.ok) parsed = villeEdictParsePlan(planOut.text, roles)
-      plan = parsed.parsed ? parsed.taches.slice() : (planOut.ok ? villeEdictFallbackPlan(texte) : [])
+      if (!planOut.ok) {
+        const iso = new Date().toISOString()
+        await villeEdictTrace(db, tacheId, 'zhongshu', 'echec', `Échec daté ${iso} : plan non produit par zhongshu — ${planOut.error || 'modèle indisponible'}. Aucun plan de remplacement n'est inventé.`, 0).catch(() => {})
+        plan = []
+      } else if (!parsed.parsed) {
+        const iso = new Date().toISOString()
+        await villeEdictTrace(db, tacheId, 'zhongshu', 'echec', `Échec daté ${iso} : réponse de zhongshu illisible, aucun plan n'en est déduit.`, 0).catch(() => {})
+        plan = []
+      } else {
+        plan = parsed.taches.slice()
+      }
       for (const c of villeEdictCreationItems(texte)) if (!plan.some(p => p.action === c.action)) plan.push(c)
       const atlasOrder = villeEdictDeliveryItems(texte).length > 0
       let zoneChoice = null
@@ -940,10 +953,20 @@ async function villeEdictRun(db, env, tacheId, texte) {
         const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète, s'il vise un agent retiré ou un compteur interne (exécutions, agents, robots, tâches, zones au catalogue), ou s'il est incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu) sont elles aussi fournies par le système et doivent produire une livraison neuve par ministère actif. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
         const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
         const data = revOut.ok ? villeEdictJson(revOut.text) : null
-        const approuve = data && typeof data === 'object' && !Array.isArray(data) ? (data.approuve === true || data.approuve === 'true' || data.ok === true) : true
-        const motif = String(data?.motif || data?.raison || (revOut.ok ? 'Plan non vide, conforme.' : 'Revue indisponible, plan non vide.')).slice(0, 400)
-        revue = { approuve, motif }
-        await villeEdictTrace(db, tacheId, 'menxia', approuve ? 'approbation' : 'rejet', motif, approuve ? 1 : 0)
+        const lisible = data && typeof data === 'object' && !Array.isArray(data) && (typeof data.approuve === 'boolean' || data.approuve === 'true' || data.approuve === 'false' || data.ok === true)
+        const iso = new Date().toISOString()
+        if (!revOut.ok || !lisible) {
+          const motif = !revOut.ok
+            ? `Échec daté ${iso} : revue impossible — ${revOut.error || 'modèle indisponible'}. Aucune approbation n'est inventée.`
+            : `Échec daté ${iso} : réponse de menxia illisible. Aucune approbation n'est inventée.`
+          revue = { approuve: false, motif: motif.slice(0, 400), echec: true }
+          await villeEdictTrace(db, tacheId, 'menxia', 'echec', revue.motif, 0)
+        } else {
+          const approuve = data.approuve === true || data.approuve === 'true' || data.ok === true
+          const motif = String(data.motif || data.raison || (approuve ? 'Plan non vide, conforme.' : 'Plan refusé par menxia.')).slice(0, 400)
+          revue = { approuve, motif }
+          await villeEdictTrace(db, tacheId, 'menxia', approuve ? 'approbation' : 'rejet', motif, approuve ? 1 : 0)
+        }
       }
       await sql(db, 'UPDATE ville_edict_taches SET revue=?,revue_motif=? WHERE id=?', revue.approuve ? 'approuve' : 'rejete', revue.motif, tacheId).run()
       if (!revue.approuve) {
@@ -1030,23 +1053,28 @@ async function villeEdictRun(db, env, tacheId, texte) {
       const compOut = await villeEdictModel(db, env, tacheId, 'shangshu', compPrompt, `Directive de shangshu : ${sRole?.directive || ''}`, 'rapport')
       const entete = `Bilan shangshu : ${reussies}/${total} sous-tâche(s) réussie(s).`
       const compText = compOut.ok ? String(compOut.text || '').trim() : ''
-      let audit = { ok: false, invalid: [{ token: '', reason: 'vide' }] }
-      if (compText) {
-        try { audit = villeEdictReportAudit(compText, await villeEdictReportFacts(db, tacheId, resultats, plan)) } catch { audit = { ok: false, invalid: [{ token: '', reason: 'contrôle indisponible' }] } }
-      }
       const noteLine = zoneNote ? `${zoneNote}\n` : ''
-      if (compText && audit.ok) {
-        rapport = `${entete}\n${noteLine}${compText}`
+      let rapportEchec = false
+      if (!compText) {
+        const iso = new Date().toISOString()
+        const motif = !compOut.ok ? (compOut.error || 'modèle indisponible') : 'réponse vide du modèle'
+        rapportEchec = true
+        await villeEdictTrace(db, tacheId, 'shangshu', 'echec', `Échec daté ${iso} : rapport impossible — ${motif}. Aucun texte de remplacement n'est inventé.`, 0)
+        rapport = `${entete}\n${noteLine}Rapport non produit par shangshu (échec daté ${iso}) : ${motif}.`
       } else {
-        if (compText) {
+        let audit = { ok: false, invalid: [{ token: '', reason: 'contrôle indisponible' }] }
+        try { audit = villeEdictReportAudit(compText, await villeEdictReportFacts(db, tacheId, resultats, plan)) } catch { audit = { ok: false, invalid: [{ token: '', reason: 'contrôle indisponible' }] } }
+        if (audit.ok) {
+          rapport = `${entete}\n${noteLine}${compText}`
+        } else {
           const motifs = audit.invalid.map(x => `${x.token || '?'}${x.reason === 'zone' ? ` (zone ${x.trouve || '?'})` : x.reason === 'absent' ? ' (absent de la trace)' : ' (' + x.reason + ')'}`).join(', ').slice(0, 240)
           await villeEdictTrace(db, tacheId, 'shangshu', 'rapport', `Rapport du modèle rejeté : ${motifs}.`, 0)
+          rapport = `${entete}\n${noteLine}${villeEdictSafeReport(resultats)}`
         }
-        rapport = `${entete}\n${noteLine}${villeEdictSafeReport(resultats)}`
       }
       await villeEdictTrace(db, tacheId, 'shangshu', 'rapport', `${entete} ${resultats.map(r => `${r.role}:${r.ok ? 'ok' : 'échec'}`).join(', ')}`, reussies > 0 ? 1 : 0)
       if (canTalk.has('taizi')) await villeEdictTrace(db, tacheId, 'shangshu', 'restitution', 'Rapport final transmis à taizi.', reussies > 0 ? 1 : 0)
-      etat = reussies > 0 ? 'terminee' : 'bloquee'
+      etat = reussies > 0 && !rapportEchec ? 'terminee' : 'bloquee'
       break
     }
   } catch (error) {

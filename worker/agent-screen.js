@@ -91,7 +91,7 @@ async function agentSession(db, env, id) {
   const names = new Map(chars.map(c => [c.id, c.name || c.id]))
 
   // Fil de discussion du poste, exécutions réelles, livraisons, échanges entre agents.
-  const thread = (await sql(db, 'SELECT * FROM ville_messages WHERE channel=? ORDER BY id DESC LIMIT 80', 'person:' + cleanId).all()).results.reverse()
+  const thread = (await sql(db, "SELECT * FROM ville_messages WHERE channel=? AND COALESCE(kind,'chat')<>'cycle' ORDER BY id DESC LIMIT 80", 'person:' + cleanId).all()).results.reverse()
   const execs = (await sql(db, 'SELECT * FROM ville_executions WHERE personnage=? ORDER BY id DESC LIMIT 60', cleanId).all()).results
   const deliveryRows = (await sql(db, 'SELECT id,theme,zone,valeur,unite,mesure_le,source,agent,bureau,tache,at FROM ville_livraisons WHERE agent=? ORDER BY at DESC, id DESC LIMIT 30', cleanId).all()).results
   const deliveryCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_livraisons WHERE agent=?', cleanId).first())?.n || 0)

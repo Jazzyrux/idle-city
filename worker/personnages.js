@@ -21,16 +21,63 @@ async function villeMarkActivity(db, personnage, { status = 'done', action = nul
   return data
 }
 
+function villeMessageText(value, limit = 8000) {
+  return String(value ?? '')
+    .replace(/\u0000/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+    .slice(0, limit)
+}
+function villeMessageMetaJson(meta) {
+  if (!meta) return null
+  try { return JSON.stringify(meta, (_, v) => typeof v === 'bigint' ? String(v) : v).replace(/\u0000/g, '') } catch { return null }
+}
+
 async function villeHistory(db, channel, limit = 40) {
-  const rows = (await sql(db, 'SELECT * FROM ville_messages WHERE channel=? ORDER BY id DESC LIMIT ?', channel, limit).all()).results.reverse()
-  return rows.map(r => ({ id: r.id, channel: r.channel, personnage: r.personnage, sender: r.sender, role: r.role, body: r.body, kind: r.kind, model: r.model, at: r.at, meta: r.meta ? JSON.parse(r.meta) : null }))
+  // Le fil de discussion ne montre que les vrais échanges : les anciens cycles restent au journal.
+  const rows = (await sql(db, "SELECT * FROM ville_messages WHERE channel=? AND COALESCE(kind,'chat')<>'cycle' ORDER BY id DESC LIMIT ?", channel, limit).all()).results.reverse()
+  return rows.map(r => {
+    let meta = null
+    try { meta = r.meta ? JSON.parse(r.meta) : null } catch {}
+    return { id: r.id, channel: r.channel, personnage: r.personnage, sender: r.sender, role: r.role, body: r.body, kind: r.kind, model: r.model, at: r.at, meta }
+  })
 }
 
 async function villeAddMessage(db, { channel, personnage = null, sender, role, body, kind = 'chat', model = null, meta = null }) {
   const at = Date.now()
-  const r = await sql(db, 'INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,model,at,meta) VALUES(?,?,?,?,?,?,?,?,?)',
-    channel, personnage, sender, role, String(body).slice(0, 8000), kind, model, at, meta ? JSON.stringify(meta) : null).run()
-  return { id: r.meta.last_row_id, channel, personnage, sender, role, body: String(body).slice(0, 12000), kind, model, at, meta }
+  const stored = {
+    channel, personnage, sender, role, body: villeMessageText(body, 8000), kind,
+    model: model == null ? null : villeMessageText(model, 120), at,
+  }
+  const metaJson = villeMessageMetaJson(meta)
+  const insert = json => sql(db, 'INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,model,at,meta) VALUES(?,?,?,?,?,?,?,?,?)',
+    stored.channel, stored.personnage, stored.sender, stored.role, stored.body, stored.kind, stored.model, stored.at, json).run()
+  let r
+  try {
+    r = await insert(metaJson)
+  } catch (error) {
+    if (metaJson == null) throw error
+    // Les métadonnées ne doivent jamais empêcher l'écriture de la réponse dans le fil.
+    r = await insert(null)
+  }
+  const id = r?.meta?.last_row_id
+  if (id == null) throw Error('Message non enregistré dans le fil')
+  let row = null
+  try { row = await sql(db, 'SELECT id FROM ville_messages WHERE id=?', id).first() } catch {}
+  if (!row) throw Error('Message non enregistré dans le fil')
+  return { id, ...stored, meta: metaJson ? JSON.parse(metaJson) : null }
+}
+
+async function villeRecordReplyError(db, ch, channel, message, kind = 'erreur') {
+  const text = `Réponse impossible : ${villeMessageText(message || 'erreur inconnue', 500)}. Aucune réponse factice n'est affichée.`
+  const data = { channel, personnage: ch?.id || null, sender: 'systeme', role: 'assistant', body: text, kind, meta: { error: villeMessageText(message, 500), at: Date.now() } }
+  try { return await villeAddMessage(db, data) } catch {
+    try {
+      const at = Date.now()
+      const r = await sql(db, 'INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,model,at,meta) VALUES(?,?,?,?,?,?,?,?,?)',
+        channel, ch?.id || null, 'systeme', 'assistant', text, kind, null, at, null).run()
+      return { id: r?.meta?.last_row_id ?? null, ...data, at, meta: null }
+    } catch { return null }
+  }
 }
 
 async function villeMemory(db, personnage, limit = 12) {
@@ -298,12 +345,19 @@ async function villeModel(env, ch, history, question, context) {
     }
     const data = await r.json().catch(() => null)
     const message = data?.choices?.[0]?.message || {}
-    const parsed = villeModelContent(message.content, message)
-    if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    let raw = message.content
+    if (Array.isArray(raw)) raw = raw.map(p => typeof p === 'string' ? p : (p?.text ?? p?.content ?? '')).filter(Boolean).join('\n')
+    if ((raw == null || raw === '') && typeof data?.choices?.[0]?.text === 'string') raw = data.choices[0].text
+    if ((raw == null || raw === '') && typeof data?.output_text === 'string') raw = data.output_text
+    const parsed = villeModelContent(raw, message)
+    if (!parsed.text) {
+      const reason = parsed.reasoning ? 'Le modèle a rendu un raisonnement sans réponse finale' : 'Réponse vide du modèle'
+      throw Object.assign(Error(reason), { status: 502 })
+    }
     return { text: parsed.text, model: data?.model || ch.model || 'auto', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }
   if (env?.DESK_CHAT) {
-    const answer = await env.DESK_CHAT({ agent: ch.profile ?? 0, question, work: context, personnage: ch.name, system: sys })
+    const answer = await env.DESK_CHAT({ agent: ch.profile ?? 0, question, work: context, personnage: ch.name, system: sys, session: 'ville-' + ch.id })
     const parsed = typeof answer?.text === 'string' ? villeModelContent(answer.text, { reasoning: answer.reasoning ?? answer.reasoning_content }) : { text: '', reasoning: '' }
     if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
     return { text: parsed.text, model: 'DESK_CHAT', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
@@ -320,7 +374,8 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
       budget_bloque: Boolean(posteChat.budget_bloque), cout: posteChat.budget_bloque ? 0 : null,
       detail: posteChat.budget_bloque ? 'plafond atteint' : 'droit refusé',
     }).catch(() => null)
-    return { ok: false, status: posteChat.budget_bloque ? 402 : 403, error: posteChat.motif, budget_bloque: Boolean(posteChat.budget_bloque) }
+    const reply = await villeRecordReplyError(db, ch, channel, posteChat.motif)
+    return { ok: false, status: posteChat.budget_bloque ? 402 : 403, error: posteChat.motif, budget_bloque: Boolean(posteChat.budget_bloque), message: reply }
   }
   const allHistory = await villeHistory(db, channel, 12)
   // Le message en cours est déjà stocké : on ne le renvoie pas une seconde fois comme historique.
@@ -335,33 +390,47 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
       output: budgetChat.motif, ok: false, at: Date.now(), ms: 0, bureau: ch.office || null, facturer: false,
       budget_bloque: true, cout: 0, detail: 'plafond atteint avant le modèle',
     }).catch(() => null)
-    return { ok: false, status: 402, error: budgetChat.motif, budget_bloque: true, execution: ex }
+    const reply = await villeRecordReplyError(db, ch, channel, budgetChat.motif || 'Plafond de budget atteint.')
+    return { ok: false, status: 402, error: budgetChat.motif, budget_bloque: true, execution: ex, message: reply }
   }
   const started = Date.now()
   try {
     const { text: modelAnswer, model, reasoning } = await villeModel(env, ch, history, text, context)
-    let answer = modelAnswer
+    let answer = villeMessageText(modelAnswer, 8000)
     for (const refusal of toolRun.refusals) if (!answer.toLowerCase().includes('refus')) answer += '\n\n' + refusal
-    const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: { contextUsed: Boolean(context), tools: toolRun.tools, ...(reasoning ? { reasoning } : {}) } })
+    const meta = { contextUsed: Boolean(context), tools: toolRun.tools, ...(reasoning ? { reasoning } : {}) }
+    let msg
+    try {
+      msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta })
+    } catch (firstError) {
+      // Un stockage minimal sans métadonnées reste préférable à une réponse perdue pour l'écran.
+      msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta: null })
+    }
+    let stored = null
+    try { stored = await sql(db, 'SELECT id,channel,role,kind,model FROM ville_messages WHERE id=?', msg.id).first() } catch {}
+    if (!stored || stored.channel !== channel || stored.role !== 'assistant') throw Error('Réponse du modèle non enregistrée dans le fil')
     const exModele = await villeBudgetEnregistrerExecution(db, {
-      personnage: ch.id, kind: 'modele', tool: model, input: { question: text.slice(0, 300) },
+      personnage: ch.id, kind: 'modele', tool: model, input: { question: text.slice(0, 300), modele: model },
       output: answer.slice(0, 900), ok: true, at: started, ms: Date.now() - started, bureau: ch.office || null, facturer: true,
       detail: 'réponse modèle',
     }).catch(() => null)
-    await villeRemember(db, ch.id, `Échange : ${text.slice(0, 160)} → ${answer.slice(0, 240)}`, 'courte', 'chat:' + channel)
+    // La mémoire et l'activité ne doivent pas transformer une réponse déjà écrite en échec.
+    await villeRemember(db, ch.id, `Échange : ${text.slice(0, 160)} → ${answer.slice(0, 240)}`, 'courte', 'chat:' + channel).catch(() => null)
     const at = Date.now()
-    await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?',
-      JSON.stringify({ ...ch, status: 'done', lastAt: at, lastExecutionAt: at, lastAction: 'Chat · ' + String(text).slice(0, 80), lastOk: 1, lastResult: answer.slice(0, 200), history: [{ at, kind: 'chat', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
+    try {
+      await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?',
+        JSON.stringify({ ...ch, status: 'done', lastAt: at, lastExecutionAt: at, lastAction: 'Chat · ' + String(text).slice(0, 80), lastOk: 1, lastResult: answer.slice(0, 200), history: [{ at, kind: 'chat', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
+    } catch {}
     return { ok: true, message: msg, cout: exModele?.cout ?? null }
   } catch (error) {
-    const message = String(error?.message || error).slice(0, 240)
+    const message = villeMessageText(error?.message || error, 240)
     await villeBudgetEnregistrerExecution(db, {
       personnage: ch.id, kind: 'modele', tool: ch.model || 'auto', input: { question: text.slice(0, 300) },
       output: message, ok: false, at: started, ms: Date.now() - started, bureau: ch.office || null, facturer: true,
       detail: 'réponse modèle en échec',
     }).catch(() => null)
-    await villeAddMessage(db, { channel, personnage: ch.id, sender: 'systeme', role: 'assistant', body: `Réponse impossible : ${message}. Aucune réponse factice n'est affichée.`, kind: 'erreur', meta: { error: message } })
-    return { ok: false, status: error?.status || 502, error: message }
+    const reply = await villeRecordReplyError(db, ch, channel, message)
+    return { ok: false, status: error?.status || 502, error: message, message: reply }
   }
 }
 
@@ -374,16 +443,15 @@ function villeMentions(text, members) {
 async function villeChat(db, env, body) {
   const text = String(body?.text || '').trim()
   if (!text || text.length > 1500) return { status: 400, body: { error: 'Message vide ou trop long (1500 caractères maximum)' } }
-  const org = villeOrg()
   const chars = await getPersonnages(db)
   const channel = String(body?.channel || (body?.personnage ? 'person:' + body.personnage : '')).trim()
   if (!channel) return { status: 400, body: { error: 'Canal manquant' } }
-  const userMsg = await villeAddMessage(db, { channel, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
 
   if (channel.startsWith('person:')) {
     const id = channel.slice(7)
     const ch = chars.find(c => c.id === id)
     if (!ch) return { status: 404, body: { error: 'Personnage inconnu' } }
+    const userMsg = await villeAddMessage(db, { channel, personnage: ch.id, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
     if (/^\/souviens\s+/i.test(text)) {
       const note = text.replace(/^\/souviens\s+/i, '').trim()
       await villeRemember(db, ch.id, note, 'longue', 'proprietaire')
@@ -417,13 +485,14 @@ async function villeChat(db, env, body) {
   }
   responders = responders.slice(0, 3)
   if (!responders.length) return { status: 400, body: { error: 'Aucun membre dans ce canal' } }
+  await villeAddMessage(db, { channel, personnage: null, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
   const replies = []
   for (const ch of responders) {
     const r = await villeRespond(db, env, ch, channel, text, { kind: 'groupe' })
     if (r.ok) replies.push(r.message)
   }
   const messages = await villeHistory(db, channel, 12)
-  if (!replies.length) return { status: 502, body: { error: 'Aucune réponse du modèle', messages } }
+  if (!replies.length) return { status: 502, body: { error: 'Aucune réponse du modèle', messages, replies: responders.map(c => c.id) } }
   return { status: 200, body: { ok: true, replies, messages } }
 }
 
@@ -484,7 +553,7 @@ async function villeApi(req, env, url) {
       const equipe = await villeEquipeVue(db)
       return VILLE_JSON({
         personnages: chars.map(c => ({
-          id: c.id, name: c.name, role: c.role, office: c.office, chef: Boolean(c.chef), status: c.status, model: c.model,
+          id: c.id, name: c.name, role: c.role, office: c.office, chef: Boolean(c.chef), status: c.status, model: c.model, profile: c.profile ?? 0,
           kind: c.kind || null, parent: c.parent || null, createdBy: c.createdBy || null,
           temperament: c.temperament, speech: c.speech, instruction: c.instruction, tools: c.tools, connectors: c.connectors,
           permissions: c.permissions, shift: c.shift, building: c.building, room: c.room, glyph: c.glyph,

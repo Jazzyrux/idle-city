@@ -13,7 +13,13 @@ function fixture() {
   const previous = process.env.IDLE_ATLAS_DIR
   process.env.IDLE_ATLAS_DIR = dir
   const DB = openDB()
-  const env = { DB }
+  const env = { DB, VILLE_MODEL: async input => {
+    const id = input.personnage?.id
+    if (id === 'menxia') return { text: JSON.stringify({ approuve: true, motif: 'Plan réel, mesures et sources vérifiables.' }), model: 'mock-eco' }
+    if (id === 'zhongshu') return { text: JSON.stringify({ taches: [{ role: 'hubu', titre: 'Mesurer la zone', consigne: 'Lire les sources réelles de la zone.' }] }), model: 'mock-eco' }
+    if (id === 'shangshu') return { text: 'Rapport du cycle compilé à partir des livraisons réelles.', model: 'mock-eco' }
+    return { text: 'Décision réelle de l’agent à partir des besoins mesurés.', model: 'mock-eco' }
+  } }
   const getJson = async path => {
     const r = await worker.fetch(new Request('https://local/api/ville' + path), env)
     assert.equal(r.status, 200, path + ' → ' + r.status)

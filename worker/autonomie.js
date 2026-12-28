@@ -753,6 +753,30 @@ async function villeAutonomieCloreBloquees(db, { cycleId = null, now = Date.now(
 async function villeRhCampagne(db, env, ctx = {}) {
   const now = Date.now()
   const needs = ctx.needs || await villeAutonomieBesoins(db, ctx)
+  // Libu HR décide à partir des besoins réels via le modèle ; sans réponse, aucun acte RH n'est inventé.
+  const rhRole = await villeEdictRole(db, 'libu_hr').catch(() => null)
+  const rhDecision = await villeEdictModel(db, env, null, 'libu_hr',
+    `Campagne RH réelle. Besoins mesurés : ${JSON.stringify({ missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length, profilsInutilises: (needs.profilsInutilises || []).length, agents: needs.agentsCount, capAgents: needs.capAgents })}. Décide en une ou deux phrases factuelles les actes RH utiles, sans inventer de chiffre.`,
+    `Directive de libu_hr : ${rhRole?.directive || ''}`, 'autonome', { sansBudget: true })
+  if (!rhDecision.ok || !String(rhDecision.text || '').trim()) {
+    const iso = new Date(now).toISOString()
+    const motif = `Échec daté ${iso} : libu_hr n'a pas produit de décision RH — ${rhDecision.error || 'réponse vide'}. Aucune décision RH n'est inventée.`
+    await villeAutonomieLog(db, {
+      cycle: ctx.cycleId || null, at: now, acteur: 'libu_hr', categorie: 'rh', action: 'echec_modele',
+      cible: 'campagne_rh', cible_label: 'Campagne RH', motif: motif.slice(0, 400), statut: 'refusee',
+      declencheur: { modele: rhDecision.model || null }, avant: { decisions: 0 }, apres: { decisions: 0 }, effet: { decisions: 0, echec_modele: true },
+    }).catch(() => {})
+    return {
+      ok: false, at: now, cycleId: ctx.cycleId || null, needs, error: motif, echec: { at: now, at_iso: iso, message: motif },
+      notes: 0, promotions: 0, sanctions: 0, affectations: 0, mutations: 0, creations: [], refus: 0, clotures: 0, cloturesAgents: 0, decisions: [],
+    }
+  }
+  await villeAutonomieLog(db, {
+    cycle: ctx.cycleId || null, at: now, acteur: 'libu_hr', categorie: 'rh', action: 'decider',
+    cible: 'campagne_rh', cible_label: 'Campagne RH', motif: String(rhDecision.text).slice(0, 400), statut: 'appliquee',
+    declencheur: { modele: rhDecision.model || null, missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length },
+    avant: { besoins: true }, apres: { decision: 'campagne' }, effet: { campagne: true, modele: rhDecision.model || null },
+  }).catch(() => {})
   // Campagne RH complète : notation, sanctions, promotions, affectations, mutations,
   // renforts (agent, sous-agent ou robot) et clôture des blocages sans attente.
   const evaluation = await villeRhEvaluer(db, { cycleId: ctx.cycleId || null, now })

@@ -5,7 +5,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:b
 /* ── HUD : une seule barre en haut ; le reste de l'écran est la ville ── */
 #hud{position:static;max-width:100vw;pointer-events:none;font-variant-numeric:tabular-nums}
 #hud>*{pointer-events:auto}
-.hudtop{position:fixed;z-index:10;top:max(8px,env(safe-area-inset-top));left:8px;right:8px;max-width:calc(100vw - 16px);display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:8px 10px;background:#0d2634f2;border:1px solid #ffffff2e;border-left:4px solid #7cf0cb;border-radius:14px;box-shadow:0 6px 22px #05203840}
+.hudtop{position:fixed;z-index:10;top:max(8px,env(safe-area-inset-top));left:8px;right:8px;max-width:calc(100vw - 16px);display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:6px;align-items:center;padding:8px 10px;background:#0d2634f2;border:1px solid #ffffff2e;border-left:4px solid #7cf0cb;border-radius:14px;box-shadow:0 6px 22px #05203840}
 .hudtop small{display:block;color:#9fc0c6;font-size:10px;letter-spacing:.4px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hudtop b{font-size:15px;line-height:1.25;white-space:nowrap}
 .hudtop .brand{min-width:0}
@@ -14,6 +14,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:b
 .hudtop .clock small{color:#ffd995}
 .hudtop .ecranBtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:44px;min-height:44px;padding:6px 12px;font-weight:700;font-size:13px;border-radius:11px;background:#93f0cc;border:1px solid #93f0cc;color:#0a2a35;cursor:pointer}
 .hudtop .ecranBtn i{font-style:normal;font-size:15px}
+.hudtop .ecranBtn.parlerBtn{background:transparent;color:#93f0cc}
 .hudtop .ecranBtn:focus-visible{outline:2px solid #ffe08f;outline-offset:2px}
 /* Anciens contrôles de l'interface précédente : jamais affichés (retirés aussi du DOM par archipelago.js). */
 body>aside{display:none!important}

@@ -733,6 +733,7 @@ function renderHud(){
  <header class="hudtop">
   <div class="brand"><small>Idle City · production réelle</small><b id="hudProd">${fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)} livr.</b></div>
   <div class="clock"><b id="hudClock">${clockH()}</b><small id="hudPhase">${Life.phase(hour())}</small></div>
+  <button class="ecranBtn parlerBtn" data-act="parler" aria-label="Parler directement à Taizi"><i aria-hidden="true">✉</i>Parler</button>
   <button class="ecranBtn" data-act="ecran" aria-label="Ouvrir l’écran de la ville"><i aria-hidden="true">▣</i>Écran</button>
  </header>`
 }
@@ -786,6 +787,7 @@ async function sendMission(key,connector){
 $('hud').addEventListener('click',e=>{
  const t=e.target.closest('button');if(!t)return
  if(t.dataset.act==='ecran')openEcran()
+ else if(t.dataset.act==='parler')window.dispatchEvent(new CustomEvent('open-ville',{detail:{personnage:'taizi'}}))
 })
 // Réglages de la ville (vitesse, caméra) : actions demandées depuis l'écran unique.
 window.addEventListener('hud-action',e=>{

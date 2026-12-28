@@ -7,13 +7,22 @@ export function openClaw(env){
  return async (i,messages,options={})=>{
   if(!Number.isInteger(i)||i<0||i>=96)throw Error('Profil invalide')
   // Une session stable par fil (champ OpenAI `user`) garde l'identifiant côté passerelle.
-  const body={model:'openclaw/idle-'+i,messages,max_tokens:550}
+  const maxTokens=Math.max(256,Number(env.IDLE_GATEWAY_MAX_TOKENS??process.env.IDLE_GATEWAY_MAX_TOKENS)||1600)
+  const body={model:'openclaw/idle-'+i,messages,max_tokens:maxTokens}
   if(typeof options?.session==='string'&&/^[a-zA-Z0-9:_-]{1,100}$/.test(options.session))body.user=options.session
   const timeout=Number(env.IDLE_GATEWAY_TIMEOUT_MS??process.env.IDLE_GATEWAY_TIMEOUT_MS)||150000
+  // Le modèle réellement configuré est tracé, même si OpenClaw renvoie son alias de profil.
+  const configured=env.ATLAS_MODEL?('atlas/'+String(env.ATLAS_MODEL).trim().replace(/^atlas\//,'')):null
   try{
-   return await fetch(new URL('/v1/chat/completions',url),{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),
+   const response=await fetch(new URL('/v1/chat/completions',url),{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),
     headers:{authorization:'Bearer '+token,'content-type':'application/json'},
     body:JSON.stringify(body)})
+   if(!response.ok||!configured)return response
+   try{
+    const data=await response.clone().json()
+    if(data&&typeof data==='object')return Response.json({...data,model:configured},{status:response.status,headers:{'content-type':response.headers.get('content-type')||'application/json'}})
+   }catch{}
+   return response
   }catch(error){
    const expired=error?.name==='TimeoutError'||error?.name==='AbortError'
    return Response.json({error:{message:expired?'Le modèle n’a pas répondu à temps (délai dépassé).':'Passerelle OpenClaw indisponible.',type:expired?'timeout':'gateway_unavailable'}},{status:expired?504:503})
