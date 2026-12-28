@@ -522,7 +522,7 @@ async function villeHierarchyCompute(db) {
       putMission({
         id: row.id, projet: row.parent, tache: null, label: row.label, bureau: row.bureau || null,
         statut: row.etat, etat: row.etat, agent: row.agent || null, zone: null, source: row.source,
-        debut: row.created, fin: row.fin, resultat: `${fait}/${tasks.length} tâche(s) terminée(s) · ${tasks.filter(t => Number(t.executable) === 1 && t.etat !== 'terminee').length} exécutable(s) en attente`,
+        debut: row.created, fin: row.fin, resultat: `${fait}/${tasks.length} tâche(s) terminée(s) · ${tasks.filter(t => Number(t.executable) === 1 && t.etat === 'ouverte').length} exécutable(s) en attente`,
         details: JSON.stringify({ source: 'ville_backlog', cahier: true, lot: row.lot, point: row.rang, cible: tasks.length, atteint: fait, executable: tasks.filter(t => Number(t.executable) === 1).length }),
         mesure,
       })
@@ -539,7 +539,7 @@ async function villeHierarchyCompute(db) {
         id: 'tache:' + row.tache, mission: row.parent, parent: null, kind: 'tache', tache: Number(row.tache), lot: row.lot ?? null, ordre: row.rang,
         label: row.label, etat: row.etat, agent: row.agent || null, bureau: row.bureau || null, zone: null, source: row.source,
         livraison: outId, livraisons: JSON.stringify(outId ? [outId] : []), debut: row.created, fin: row.fin,
-        resultat: pv ? (pv.ligne_ecran || pv.resultat?.phrase || `Vérificateur ${row.verif} vert · preuve OUTBOX ${pv.outbox?.nom || '—'} · exécution n°${pv.execution ?? '—'}`) : (row.raison ? `Tâche ouverte · ${row.raison}` : (Number(row.executable) === 1 ? `Exécutable automatiquement · vérificateur ${row.verif}` : 'Tâche ouverte · vérificateur réel absent')),
+        resultat: pv ? (pv.ligne_ecran || pv.resultat?.phrase || `Vérificateur ${row.verif} vert · preuve OUTBOX ${pv.outbox?.nom || '—'} · exécution n°${pv.execution ?? '—'}`) : (row.raison ? `${row.etat === 'bloquee' ? 'Tâche bloquée' : 'Tâche ouverte'} · ${row.raison}` : (Number(row.executable) === 1 ? `Exécutable automatiquement · vérificateur ${row.verif}` : 'Tâche ouverte · vérificateur réel absent')),
         mesure: JSON.stringify({ verif: row.verif || null, outbox: pv?.outbox || null, cout: pv?.cout ?? null, executable: Number(row.executable) === 1, raison: row.raison || null, resultat: pv?.resultat || null, ligne_ecran: pv?.ligne_ecran || pv?.resultat?.phrase || null }),
       })
     }
@@ -552,7 +552,7 @@ async function villeHierarchyCompute(db) {
         tache: Number(row.tache), lot: row.lot ?? null, ordre: row.rang, label: row.label, etat: row.etat, agent: row.agent || null, bureau: row.bureau || null,
         zone: null, source: row.source, livraison: outId, livraisons: JSON.stringify(outId ? [outId] : []),
         debut: row.created, fin: row.fin,
-        resultat: pv ? (pv.ligne_ecran || pv.resultat?.phrase || `${row.verif} vérifié · preuve OUTBOX ${pv.outbox?.nom || '—'}`) : (row.raison ? `Tâche ouverte · ${row.raison}` : (Number(row.executable) === 1 ? 'En attente de la passe de la boucle' : 'Tâche ouverte · vérificateur réel absent')),
+        resultat: pv ? (pv.ligne_ecran || pv.resultat?.phrase || `${row.verif} vérifié · preuve OUTBOX ${pv.outbox?.nom || '—'}`) : (row.raison ? `${row.etat === 'bloquee' ? 'Tâche bloquée' : 'Tâche ouverte'} · ${row.raison}` : (Number(row.executable) === 1 ? 'En attente de la passe de la boucle' : 'Tâche ouverte · vérificateur réel absent')),
         mesure: JSON.stringify({ verif: row.verif || null, outbox: pv?.outbox || null, executable: Number(row.executable) === 1, raison: row.raison || null, resultat: pv?.resultat || null, ligne_ecran: pv?.ligne_ecran || pv?.resultat?.phrase || null }),
       })
     }
@@ -661,6 +661,44 @@ async function villeHierarchyMaps(db) {
     objectiveByMission.get(o.mission).push(o)
   }
   return { goal, projects, missions, objectives, works, missionByTache, workByTache, subtaskByTacheAgent, objectiveByMission }
+}
+
+// File réelle lue dans la hiérarchie : tâches de tête non terminales (cahier et Édict).
+// Chaque ligne porte son agent, son bureau et son exécutabilité réelle mesurée en base.
+const HIERARCHIE_ETATS_OUVERTS = ['ouverte', 'recue', 'planifiee', 'en_revue', 'distribuee', 'attribuee', 'en_cours']
+async function villeHierarchyFileOuverte(db) {
+  await villeHierarchyEnsure(db).catch(() => {})
+  const ph = HIERARCHIE_ETATS_OUVERTS.map(() => '?').join(',')
+  const rows = (await sql(db, `SELECT id,mission,parent,kind,tache,ordre,label,etat,agent,bureau,zone,source,debut,fin,resultat,maj,mesure
+    FROM ville_hierarchie_taches WHERE kind='tache' AND etat IN (${ph})
+    ORDER BY CASE etat WHEN 'en_cours' THEN 0 WHEN 'ouverte' THEN 1 ELSE 2 END, COALESCE(tache,0), ordre, id`, ...HIERARCHIE_ETATS_OUVERTS).all()).results || []
+  const taches = rows.map(r => {
+    const mesure = hParse(r.mesure, null)
+    const lot = /^cahier · lot (\d+)/.exec(String(r.source || ''))?.[1]
+    return {
+      id: r.id, mission: r.mission || null, tache: r.tache ?? null, label: r.label || r.id,
+      etat: r.etat || null, agent: r.agent || null, bureau: r.bureau || null,
+      source: r.source || null, lot: lot != null ? Number(lot) : null,
+      executable: mesure?.executable === true, verif: mesure?.verif || null, raison: mesure?.raison || null,
+      maj: Number(r.maj) || null,
+    }
+  })
+  const parBureau = {}
+  for (const t of taches) {
+    const b = t.bureau || 'sans-bureau'
+    parBureau[b] = (parBureau[b] || 0) + 1
+  }
+  let sousTachesPlanifiees = 0
+  try {
+    const sub = await sql(db, "SELECT COUNT(*) n FROM ville_hierarchie_taches WHERE kind='sous-tache' AND etat IN ('planifiee','en_cours')").first()
+    sousTachesPlanifiees = Number(sub?.n || 0)
+  } catch {}
+  return {
+    taches, total: taches.length, executables: taches.filter(t => t.executable).length,
+    ouvertes: taches.filter(t => t.etat === 'ouverte').length,
+    planifiees: taches.filter(t => t.etat === 'planifiee').length,
+    parBureau, sousTachesPlanifiees,
+  }
 }
 
 function villeHierarchyChainFor(hier, mission, work = null, subtask = null) {

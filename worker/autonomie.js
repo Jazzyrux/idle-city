@@ -152,6 +152,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
     sourcesNonIntegrees: needs?.sourcesNonIntegrees?.length || 0,
     tachesAReprendre: 0, tachesBloquees: 0, rhAffectationsPossibles: 0,
     tachesBacklogOuvertes: 0, tachesBacklogExecutables: 0, tachesBacklogNonExecutables: 0,
+    tachesHierarchieOuvertes: needs?.tachesHierarchieOuvertes || 0,
     profilsInutilises: 0, missionsSansAgent: 0, total: 0,
   }
   try {
@@ -164,7 +165,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
   const rules = await villeEdictRules(db).catch(() => ({}))
   const maxRetries = Math.max(1, Number(rules.maxReplanifications ?? 2) || 2)
   try {
-    const stale = (await sql(db, "SELECT id,maj FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results || []
+    const stale = (await sql(db, "SELECT id,maj FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results || []
     for (const t of stale) {
       if (runSet.has(villeEdictCle(db, t.id))) continue
       if (await villeAutonomieGetEtat(db, `reprise:${t.id}:${t.maj}`)) continue
@@ -309,11 +310,17 @@ async function villeAutonomieBesoins(db, ctx = {}) {
     if (b._missions.length < 20) b._missions.push(m)
   }
 
-  // Tâches Édict bloquées et files ouvertes, rattachées au bureau réel du plan.
+  // Tâches Édict bloquées et file réelle de la hiérarchie, rattachées au bureau concerné.
   const parse = (v, f) => autonomieParse(v, f)
   const blockedRows = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC LIMIT 80").all()).results
-  const openRows = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY maj ASC, id ASC LIMIT 80").all()).results
+  const hierFile = typeof villeHierarchyFileOuverte === 'function'
+    ? await villeHierarchyFileOuverte(db).catch(() => null)
+    : null
+  const openRows = hierFile?.taches?.length ? hierFile.taches : (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,agent,bureau,source FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') ORDER BY maj ASC, id ASC LIMIT 80").all()).results
   const officeForTask = (row) => {
+    if (row.bureau && bureaux.has(row.bureau)) return row.bureau
+    const viaAgent = row.agent ? officeOf(row.agent) : null
+    if (viaAgent) return viaAgent
     const planItems = parse(row.plan, [])
     const resultats = parse(row.resultats, [])
     const failed = Array.isArray(resultats) ? resultats.filter(r => r && r.ok === false) : []
@@ -340,7 +347,11 @@ async function villeAutonomieBesoins(db, ctx = {}) {
   const fileEnAttente = openRows.map(row => {
     const bureau = officeForTask(row)
     if (bureau && bureaux.has(bureau)) bureaux.get(bureau).fileEnAttente++
-    return { id: row.id, titre: row.titre || '', etat: row.etat, bureau, maj: Number(row.maj) || null }
+    return {
+      id: row.id, titre: row.titre || row.label || '', etat: row.etat,
+      agent: row.agent || null, bureau, source: row.source || null,
+      executable: row.executable === true, maj: Number(row.maj) || null,
+    }
   })
   const approvals = Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_approbations WHERE status='pending'"))?.n || 0)
   const scheduled = Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_taches WHERE status IN ('pending','active')"))?.n || 0)
@@ -388,6 +399,10 @@ async function villeAutonomieBesoins(db, ctx = {}) {
     at: now, org, rules, capAgents, capRobots, coutAgent, coutSousAgent, coutRobot,
     agentsCount: chars.length, robotsCount, agents: chars, profilsInutilises,
     missionsSansAgent, tachesBloquees, fileEnAttente, approvalsEnAttente: approvals, tachesPlanifiees: scheduled,
+    tachesHierarchieTotal: hierFile?.total || openRows.length,
+    tachesHierarchieOuvertes: hierFile ? (Number(hierFile.ouvertes) || 0) : openRows.filter(r => r.etat === 'ouverte').length,
+    tachesHierarchiePlanifiees: hierFile ? ((Number(hierFile.planifiees) || 0) + (Number(hierFile.sousTachesPlanifiees) || 0)) : openRows.filter(r => r.etat === 'planifiee').length,
+    tachesHierarchieParBureau: hierFile?.parBureau || {}, sousTachesHierarchiePlanifiees: hierFile?.sousTachesPlanifiees || 0,
     pendingZones: pending.length, pendingMeasures, pendingCountries: plan.countries?.length ?? null,
     pendingThemes: plan.themes?.length ?? null, source: plan.source || null,
     bureaux: list, bureauxById: Object.fromEntries(list.map(b => [b.id, { ...b, _missions: undefined, _taches: undefined, _profils: undefined }])),
@@ -500,8 +515,8 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
   // pas du travail d'agent : seules les exécutions réelles, les livraisons et les tâches
   // closes avec effet donnent lieu à une notation. Jamais de note sur un tour vide.
   const cycleTools = new Set(['file-edict', 'planification', 'revue', 'distribution', 'rapport', 'verification', 'journal'])
-  const execRows = (await sql(db, 'SELECT id,personnage,ok,kind,tool,at FROM ville_executions ORDER BY id DESC LIMIT 1000').all()).results
-    .filter(e => e.personnage && !['autonome', 'cycle'].includes(e.kind) && !cycleTools.has(e.tool))
+  const execRows = (await sql(db, 'SELECT id,personnage,ok,kind,tool,at,budget_bloque FROM ville_executions ORDER BY id DESC LIMIT 1000').all()).results
+    .filter(e => e.personnage && !['autonome', 'cycle'].includes(e.kind) && !cycleTools.has(e.tool) && !Number(e.budget_bloque))
   const livRows = (await sql(db, 'SELECT agent,at FROM ville_livraisons ORDER BY at DESC LIMIT 800').all()).results
   let closedTaskRows = []
   try {
@@ -893,7 +908,7 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
   const rules = await villeEdictRules(db)
   const maxRetries = Math.max(1, Number(rules.maxReplanifications ?? 2) || 2)
   const runSet = running || (globalThis.__villeEdictEnCours ||= new Set())
-  const stale = (await sql(db, "SELECT id,ordre,etat,maj,cree FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results
+  const stale = (await sql(db, "SELECT id,ordre,etat,maj,cree,plan FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results
   for (const t of stale) {
     if (runSet.has(villeEdictCle(db, t.id))) continue
     const key = `reprise:${t.id}:${t.maj}`
@@ -911,7 +926,10 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
     })
     out.relances.push(dec)
     await villeEdictTrace(db, t.id, 'taizi', 'relance', dec.motif, 0).catch(() => {})
-    setTimeout(() => { villeEdictRunSafe(db, env, t.id, t.ordre).catch(() => {}) }, 0)
+    const lots = autonomieParse(t.plan, [])
+    const cahierAttribue = t.etat === 'attribuee' && Array.isArray(lots) && lots.some(l => l?.cahier && l.etat === 'attribue')
+    if (cahierAttribue && typeof villeEdictLotsPlanifier === 'function') villeEdictLotsPlanifier(db, env, t.id)
+    else setTimeout(() => { villeEdictRunSafe(db, env, t.id, t.ordre).catch(() => {}) }, 0)
   }
   const roles = await villeEdictRoles(db).catch(() => [])
   const eqReprise = await villeEquipeMap(db)
@@ -1088,6 +1106,12 @@ async function villeAutonomieVue(db) {
       coutAgent: n.coutAgent, coutSousAgent: n.coutSousAgent, coutRobot: n.coutRobot,
       mesuresEnAttente: n.pendingMeasures, zonesEnAttente: n.pendingZones, pays: n.pendingCountries, themes: n.pendingThemes,
       missionsSansAgent: n.missionsSansAgent.length, tachesBloquees: n.tachesBloquees.length, fileEnAttente: n.fileEnAttente.length,
+      tachesHierarchieTotal: n.tachesHierarchieTotal,
+      tachesHierarchieOuvertes: n.tachesHierarchieOuvertes,
+      tachesHierarchiePlanifiees: n.tachesHierarchiePlanifiees,
+      tachesHierarchieExecutables: n.fileEnAttente.filter(t => t.executable).length,
+      tachesHierarchieParBureau: n.tachesHierarchieParBureau || {},
+      sousTachesHierarchiePlanifiees: n.sousTachesHierarchiePlanifiees || 0,
       approbationsEnAttente: n.approvalsEnAttente, profilsInutilises: n.profilsInutilises.length,
       bureaux: n.bureaux.map(b => ({ id: b.id, label: b.label, budget: b.budget, depense: b.depense, budgetRestant: b.budgetRestant, agents: b.agents, profilsInutilises: b.profilsInutilises, besoins: b.besoins, score: b.score, mesuresParRole: b.mesuresParRole })),
     }

@@ -340,7 +340,7 @@ function objectifsView(d) {
   <h3 id="ecranObjectives">Objectifs mesurés</h3>
   <div class="ecranList">${objectivesShown.slice(0, 24).map(o => linkRow('objective', o.id, o.label, `${numDash(o.atteint)} / ${numDash(o.cible)} ${dash(o.unite)} · resp. ${dash(o.agent)}${o.zone?.key ? ' · ' + zoneName(o.zone) : ''} · ${dash(o.source)}`)).join('') || empty('Aucun objectif mesuré.')}</div>
   <h3 id="ecranTaches">Tâches et sous-tâches du cahier · lots 2 à 5</h3>
-  <p class="ecranMeta">Tâches ouvertes ${esc(countDash(cahier?.tachesOuvertes ?? null))} · terminées ${esc(countDash(cahier?.fait ?? null))} / ${esc(countDash(cahier?.taches ?? null))} · exécutables en attente ${esc(countDash(cahier?.tachesExecutablesOuvertes ?? null))}.</p>
+  <p class="ecranMeta">Tâches ouvertes ${esc(countDash(cahier?.tachesOuvertes ?? null))} · terminées ${esc(countDash(cahier?.fait ?? null))} / ${esc(countDash(cahier?.taches ?? null))} · exécutables en attente ${esc(countDash(cahier?.tachesExecutablesOuvertes ?? null))} · bloquées ${esc(countDash(cahier?.tachesBloquees ?? null))}.</p>
   <div class="ecranList">${backlogOrdered.slice(0, 72).map(t => {
     const subs = allTasks.filter(w => w.kind === 'sous-tache' && w.parent === t.id)
     const out = t.mesure?.outbox || null

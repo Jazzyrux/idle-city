@@ -140,7 +140,9 @@ async function villeBacklogRows(db) {
 
 function villeBacklogStatsDepuis(rows) {
   const tasks = rows.filter(r => r.kind === 'tache')
+  const open = tasks.filter(t => t.etat !== 'terminee' && t.etat !== 'bloquee')
   const done = tasks.filter(r => r.etat === 'terminee').length
+  const blocked = tasks.filter(r => r.etat === 'bloquee').length
   const exec = tasks.filter(r => Number(r.executable) === 1)
   const etats = { projet: {}, 'sous-projet': {}, mission: {}, objectif: {}, tache: {}, 'sous-tache': {} }
   for (const r of rows) if (etats[r.kind]) etats[r.kind][r.etat] = (etats[r.kind][r.etat] || 0) + 1
@@ -150,15 +152,15 @@ function villeBacklogStatsDepuis(rows) {
     lots[r.lot] = { label: r.label, etat: r.etat, fait: lt.filter(t => t.etat === 'terminee').length, total: lt.length }
   }
   return {
-    total: rows.length, taches: tasks.length, tachesOuvertes: tasks.filter(t => t.etat !== 'terminee').length,
-    tachesTerminees: done, executableTotal: exec.length,
-    tachesExecutablesOuvertes: exec.filter(t => t.etat !== 'terminee').length,
-    tachesNonExecutables: tasks.filter(t => t.etat !== 'terminee' && (Number(t.executable) !== 1 || !t.verif)).length,
-    tachesAvecRaison: tasks.filter(t => t.etat !== 'terminee' && Number(t.executable) !== 1 && t.raison).length,
+    total: rows.length, taches: tasks.length, tachesOuvertes: open.length,
+    tachesTerminees: done, tachesBloquees: blocked, executableTotal: exec.length,
+    tachesExecutablesOuvertes: exec.filter(t => t.etat !== 'terminee' && t.etat !== 'bloquee').length,
+    tachesNonExecutables: open.filter(t => Number(t.executable) !== 1 || !t.verif).length,
+    tachesAvecRaison: open.filter(t => Number(t.executable) !== 1 && t.raison).length,
     fait: done, progression: tasks.length ? done / tasks.length : 0,
     missionsOuvertes: rows.filter(r => r.kind === 'mission' && r.etat !== 'terminee').length,
     objectifsOuverts: rows.filter(r => r.kind === 'objectif' && r.etat !== 'terminee').length,
-    sousTachesOuvertes: rows.filter(r => r.kind === 'sous-tache' && r.etat !== 'terminee').length,
+    sousTachesOuvertes: rows.filter(r => r.kind === 'sous-tache' && r.etat !== 'terminee' && r.etat !== 'bloquee').length,
     etats, lots,
   }
 }
@@ -198,7 +200,7 @@ async function villeBacklogRafraichirEtats(db, now = Date.now()) {
 async function villeBacklogActionnables(db) {
   const rows = await villeBacklogRows(db)
   const byId = new Map(rows.map(r => [r.id, r]))
-  return rows.filter(r => r.kind === 'tache' && r.etat !== 'terminee' && Number(r.executable) === 1 && r.verif)
+  return rows.filter(r => r.kind === 'tache' && r.etat !== 'terminee' && r.etat !== 'bloquee' && Number(r.executable) === 1 && r.verif)
     .map(r => {
       const mission = byId.get(r.parent) || null
       const lot = mission ? byId.get(mission.parent) : null
@@ -366,6 +368,7 @@ async function villeBacklogExecuterTache(db, env, task, { cycle = null, at = nul
   const row = await sql(db, 'SELECT * FROM ville_backlog WHERE id=?', String(task?.id || '')).first()
   if (!row) return { ok: false, motif: 'Tâche du cahier introuvable : ' + (task?.id || '—') }
   if (row.etat === 'terminee') return { ok: false, motif: 'Tâche déjà terminée : ' + row.id }
+  if (row.etat === 'bloquee') return { ok: false, deja_bloquee: true, motif: 'Tâche bloquée, non retentée : ' + (row.raison || row.id), raison: row.raison || null }
   if (!Number(row.executable) || !row.verif) return { ok: false, motif: 'Tâche non exécutable : ' + row.id }
   const mission = await sql(db, 'SELECT * FROM ville_backlog WHERE id=?', row.parent).first()
   const lot = mission ? await sql(db, 'SELECT * FROM ville_backlog WHERE id=?', mission.parent).first() : null
@@ -381,7 +384,18 @@ async function villeBacklogExecuterTache(db, env, task, { cycle = null, at = nul
       facturer: false, budget_bloque: Boolean(droit.budget_bloque), cout: droit.budget_bloque ? 0 : null,
       detail: droit.budget_bloque ? 'plafond atteint' : 'droit refusé',
     })
-    return { ok: false, bloque: Boolean(droit.budget_bloque), budget_bloque: Boolean(droit.budget_bloque), motif: droit.motif || 'Droit refusé', execution: ex }
+    if (droit.budget_bloque) {
+      const iso = new Date(now).toISOString()
+      const raison = `Bloquée le ${iso} : ${droit.motif || 'plafond de budget atteint.'}`.slice(0, 500)
+      await sql(db, "UPDATE ville_backlog SET etat='bloquee',raison=?,fin=?,updated=? WHERE id=? AND etat!='terminee'", raison, now, now, row.id).run()
+      await sql(db, "UPDATE ville_backlog SET etat='bloquee',raison=?,fin=?,updated=? WHERE parent=? AND kind='sous-tache' AND etat!='terminee'", raison, now, now, row.id).run()
+      await villeBacklogRafraichirEtats(db, now).catch(() => null)
+      return {
+        ok: false, bloque: true, budget_bloque: true, bloque_etat: true, bloque_le: iso, raison,
+        motif: droit.motif || 'Droit refusé', execution: ex,
+      }
+    }
+    return { ok: false, bloque: true, budget_bloque: false, motif: droit.motif || 'Droit refusé', execution: ex }
   }
   let brief = null
   if (typeof villeBriefOuvrir === 'function') {

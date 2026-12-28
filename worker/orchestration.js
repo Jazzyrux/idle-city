@@ -441,6 +441,9 @@ async function villeOrchBesoins(db, plan = null) {
   }
   const sourcesNonIntegrees = [...sourceMap.values()].filter(s => !deliveredSources.has(s.key)).map(s => ({ ...s, zones: s.zones.size })).sort((a, b) => String(a.key).localeCompare(String(b.key)))
   const tachesOuvertes = (await sql(db, "SELECT * FROM ville_taches_agents WHERE etat IN ('planifiee','distribuee','en_cours') ORDER BY id").all()).results
+  const fileHierarchie = typeof villeHierarchyFileOuverte === 'function'
+    ? await villeHierarchyFileOuverte(db).catch(() => null)
+    : null
   const zoneKeysLivrees = new Set()
   for (const r of rows) { try { zoneKeysLivrees.add(villeAtlasZoneKey(JSON.parse(r.zone || '{}'))) } catch {} }
   const zonesSansAucuneMesure = catalog.filter(e => !zoneKeysLivrees.has(e.key)).length
@@ -449,6 +452,13 @@ async function villeOrchBesoins(db, plan = null) {
     pending, zonesSansMesure: pending.length, zonesSansAucuneMesure,
     mesuresAttendues: pending.reduce((n, z) => n + (z.missing?.length || 0), 0),
     sourcesNonIntegrees, tachesOuvertes,
+    tachesHierarchie: fileHierarchie?.taches || [],
+    tachesHierarchieTotal: fileHierarchie?.total || 0,
+    tachesHierarchieOuvertes: fileHierarchie?.ouvertes || 0,
+    tachesHierarchiePlanifiees: (Number(fileHierarchie?.planifiees) || 0) + (Number(fileHierarchie?.sousTachesPlanifiees) || 0),
+    tachesHierarchieExecutables: fileHierarchie?.executables || 0,
+    tachesHierarchieParBureau: fileHierarchie?.parBureau || {},
+    sousTachesHierarchiePlanifiees: fileHierarchie?.sousTachesPlanifiees || 0,
   }
 }
 
@@ -564,6 +574,8 @@ async function villeOrchestrationVue(db) {
     besoins = {
       at: b.at, zonesSansMesure: b.zonesSansMesure, zonesSansAucuneMesure: b.zonesSansAucuneMesure,
       mesuresAttendues: b.mesuresAttendues, tachesOuvertes: b.tachesOuvertes.length,
+      tachesHierarchie: b.tachesHierarchieTotal, tachesHierarchieOuvertes: b.tachesHierarchieOuvertes, tachesHierarchiePlanifiees: b.tachesHierarchiePlanifiees, tachesHierarchieExecutables: b.tachesHierarchieExecutables,
+      tachesHierarchieParBureau: b.tachesHierarchieParBureau, sousTachesHierarchiePlanifiees: b.sousTachesHierarchiePlanifiees,
       sourcesNonIntegrees: b.sourcesNonIntegrees.length,
       sourcesNonIntegreesListe: b.sourcesNonIntegrees.slice(0, 12),
     }

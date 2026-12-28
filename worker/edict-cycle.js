@@ -113,6 +113,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     await villeAtlasMigrateTypedIds(db).catch(() => null)
     await villeAtlasRegenZoneContours(db).catch(() => null)
     await villeAtlasPruneLegacyUnits(db).catch(() => 0)
+    await villeHierarchyEnsure(db).catch(() => {})
     // Reprise après redémarrage : tout cycle resté « en_cours » d'un processus arrêté est clos.
     await sql(db, "UPDATE ville_autonomie_cycles SET statut='interrompu', fin=COALESCE(fin,?), resume=COALESCE(resume,'Cycle interrompu avant redémarrage') WHERE statut='en_cours'", started).run()
 
@@ -122,12 +123,19 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const plan = await villeEdictPlanMissing(db)
     const needs = await villeOrchBesoins(db, plan)
     const actionnables = await villeAutonomieActionnables(db, { plan, needs, now: started, running })
+    const fileHierarchie = await villeHierarchyFileOuverte(db).catch(() => ({ taches: [], total: 0, executables: 0, ouvertes: 0, planifiees: 0, parBureau: {}, sousTachesPlanifiees: 0 }))
+    const fileTotal = Number(fileHierarchie.total) || 0
+    const fileOuvertes = Number(fileHierarchie.ouvertes) || 0
+    const filePlanifiees = (Number(fileHierarchie.planifiees) || 0) + (Number(fileHierarchie.sousTachesPlanifiees) || 0)
+    const fileExecutables = Number(fileHierarchie.executables) || 0
     if (!actionnables.total) {
       const declencheur = {
         ...actionnables, zones: plan.zones, pays: plan.countries.length, themes: plan.themes.length,
+        tachesHierarchie: fileTotal, tachesHierarchieOuvertes: fileOuvertes, tachesHierarchiePlanifiees: filePlanifiees,
+        tachesHierarchieExecutables: fileExecutables, tachesHierarchieParBureau: fileHierarchie.parBureau || {}, sousTachesHierarchiePlanifiees: fileHierarchie.sousTachesPlanifiees || 0,
         source: plan.source?.file || null, releve: plan.source?.releve || null,
       }
-      const motifSansEffet = `zones en attente ${plan.pending.length}, mesures manquantes ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)}, sources non intégrées ${needs.sourcesNonIntegrees.length}, tâches d’agent ouvertes ${needs.tachesOuvertes.length}, tâches à reprendre ${actionnables.tachesAReprendre}, tâches bloquées actionnables ${actionnables.tachesBloquees}, affectations RH possibles ${actionnables.rhAffectationsPossibles}, tâches du cahier ouvertes ${actionnables.tachesBacklogOuvertes || 0} dont ${actionnables.tachesBacklogExecutables || 0} exécutable(s) et ${actionnables.tachesBacklogNonExecutables || 0} sans effet réel`
+      const motifSansEffet = `zones en attente ${plan.pending.length}, mesures manquantes ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)}, sources non intégrées ${needs.sourcesNonIntegrees.length}, tâches d’agent ouvertes ${needs.tachesOuvertes.length}, tâches à reprendre ${actionnables.tachesAReprendre}, tâches bloquées actionnables ${actionnables.tachesBloquees}, affectations RH possibles ${actionnables.rhAffectationsPossibles}, ${fileOuvertes} tâche(s) ouverte(s) et ${filePlanifiees} planifiée(s) dans la hiérarchie dont ${fileExecutables} exécutable(s), tâches du cahier ouvertes ${actionnables.tachesBacklogOuvertes || 0} dont ${actionnables.tachesBacklogExecutables || 0} exécutable(s) et ${actionnables.tachesBacklogNonExecutables || 0} sans effet réel`
       const resteNonExecutables = Number(actionnables.tachesBacklogNonExecutables || 0)
       const complet = !plan.pending.length && !needs.sourcesNonIntegrees.length && !actionnables.tachesAgentsOuvertes && !actionnables.tachesAReprendre && !actionnables.tachesBloquees && !actionnables.rhAffectationsPossibles && !actionnables.tachesBacklogExecutables
       const msgComplet = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.zones} zones dans ${plan.countries.length} pays (${plan.countries.join(', ')}) et ${plan.themes.length} thèmes (${plan.themes.join(', ')}) balayés — sources ${plan.files.join(' ; ')}, relevés du ${plan.dates.join(', ')}. Toutes les zones et tous les thèmes découverts sont déjà livrés ; aucun compteur interne produit.${resteNonExecutables ? ` ${resteNonExecutables} tâche(s) du cahier restent ouvertes sans effet réel, avec leur raison explicite : elles ne sont pas exécutables.` : ''}`
@@ -146,11 +154,14 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       }
     }
 
-    const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') ORDER BY id").all()).results
+    const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') ORDER BY id").all()).results
+    const fileRepartition = Object.entries(fileHierarchie.parBureau || {})
+      .sort((a, b) => (Number(b[1]) - Number(a[1])) || String(a[0]).localeCompare(String(b[0])))
+      .map(([bureau, n]) => `${autonomieOfficeLabel(bureau) || bureau} ${n}`).join(', ')
     autoCycleId = await villeAutonomieCycleStart(db, { declencheur: 'cycle autonome', acteur: 'taizi' })
     const taiziRole = await villeEdictRole(db, 'taizi')
     const taiziDecision = await villeEdictModel(db, env, null, 'taizi',
-      `Cycle autonome de la ville. File réelle : ${openRows.length} tâche(s) ouverte(s), ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s), ${plan.pending.length} zone(s) sans mesure, ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s). Décide et justifie en une ou deux phrases l'orientation de ce cycle, sans inventer de chiffre.`,
+      `Cycle autonome de la ville. File réelle (hiérarchie) : ${fileOuvertes} tâche(s) ouverte(s)${fileRepartition ? ` [${fileRepartition}]` : ''}, dont ${fileExecutables} exécutable(s), et ${filePlanifiees} tâche(s)/sous-tâche(s) planifiée(s). File Édict : ${openRows.length} tâche(s) ouverte(s) ; ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s) ; ${plan.pending.length} zone(s) sans mesure ; ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s). Décide et justifie en une ou deux phrases l'orientation de ce cycle, sans inventer de chiffre.`,
       `Directive de taizi : ${taiziRole?.directive || ''}`, 'autonome', { sansBudget: true })
     if (!taiziDecision.ok || !String(taiziDecision.text || '').trim()) {
       const iso = new Date().toISOString()
@@ -167,7 +178,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     await villeAutonomieLog(db, {
       cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'decider',
       cible: 'cycle', cible_label: 'Cycle autonome', motif: String(taiziDecision.text).slice(0, 400), statut: 'appliquee',
-      declencheur: { modele: taiziDecision.model || null, zonesEnAttente: plan.pending.length, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: openRows.length },
+      declencheur: { modele: taiziDecision.model || null, zonesEnAttente: plan.pending.length, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: openRows.length, tachesHierarchie: fileTotal, tachesHierarchieOuvertes: fileOuvertes, tachesHierarchiePlanifiees: filePlanifiees, tachesHierarchieExecutables: fileExecutables, tachesHierarchieParBureau: fileHierarchie.parBureau || {} },
       avant: { cycle: autoCycleId }, apres: { decision: 'orientation' }, effet: { cycle: autoCycleId, decision: true, modele: taiziDecision.model || null },
     }).catch(() => {})
     await villeEdictTrace(db, null, 'taizi', 'decision', String(taiziDecision.text).slice(0, 900), 1).catch(() => {})
@@ -177,9 +188,9 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const reprise = await villeAutonomieReprendre(db, env, { cycleId: autoCycleId, running, now: started })
     const resumed = reprise.resumed
     const taiziStarted = Date.now()
-    const taiziLine = `File Edict : ${openRows.length} tâche(s) ouverte(s) ; ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s)${resumed.length ? ` ; reprise de la tâche n°${resumed.join(', n°')}` : ''}.`
+    const taiziLine = `File Edict : ${fileOuvertes} tâche(s) ouverte(s) et ${filePlanifiees} planifiée(s) dans la hiérarchie${fileRepartition ? ` (${fileRepartition})` : ''} ; ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s)${resumed.length ? ` ; reprise de la tâche n°${resumed.join(', n°')}` : ''}.`
     await villeMarkActivity(db, 'taizi', { status: 'working', action: 'Revue de la file Edict', detail: taiziLine, kind: 'cycle' }).catch(() => {})
-    await villeEdictCycleExec(db, 'taizi', 'file-edict', { ouvertes: openRows.length, agents: needs.tachesOuvertes.length, reprises: resumed }, taiziLine, true, taiziStarted)
+    await villeEdictCycleExec(db, 'taizi', 'file-edict', { ouvertes: fileOuvertes, planifiees: filePlanifiees, total: fileTotal, edict: openRows.length, executables: fileExecutables, parBureau: fileHierarchie.parBureau || {}, agents: needs.tachesOuvertes.length, reprises: resumed }, taiziLine, true, taiziStarted)
     await villeMarkActivity(db, 'taizi', { status: 'done', action: 'Revue de la file Edict', detail: taiziLine, kind: 'cycle' }).catch(() => {})
 
     const eqRows = await villeEquipeRows(db)
@@ -198,8 +209,8 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       await villeAutonomieLog(db, {
         cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'constater_besoin',
         cible: besoinCible, cible_label: besoinLabel, ref_zone: zoneBesoin?.key || null,
-        motif: `Besoin mesuré : ${plan.pending.length} zone(s) en attente, ${mesuresAttendues} mesure(s) manquante(s), ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${needs.tachesOuvertes.length} tâche(s) d’agent ouverte(s), ${actionnables.tachesAReprendre} tâche(s) à reprendre, ${actionnables.tachesBloquees} blocage(s) actionnable(s), ${actionnables.rhAffectationsPossibles} affectation(s) RH possible(s), ${actionnables.tachesBacklogOuvertes || 0} tâche(s) du cahier ouverte(s) dont ${actionnables.tachesBacklogExecutables || 0} exécutable(s)${zoneBesoin ? ` · prochaine zone ${besoinLabel}` : ''}.`,
-        declencheur: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: needs.tachesOuvertes.length, tachesAReprendre: actionnables.tachesAReprendre, tachesBloquees: actionnables.tachesBloquees, rhAffectationsPossibles: actionnables.rhAffectationsPossibles, tachesBacklogOuvertes: actionnables.tachesBacklogOuvertes || 0, tachesBacklogExecutables: actionnables.tachesBacklogExecutables || 0, source: plan.source?.file || null, releve: plan.source?.releve || null },
+        motif: `Besoin mesuré : ${plan.pending.length} zone(s) en attente, ${mesuresAttendues} mesure(s) manquante(s), ${needs.sourcesNonIntegrees.length} source(s) non intégrée(s), ${fileOuvertes} tâche(s) ouverte(s) et ${filePlanifiees} planifiée(s) dans la hiérarchie${fileRepartition ? ` (${fileRepartition})` : ''} dont ${fileExecutables} exécutable(s), ${needs.tachesOuvertes.length} tâche(s) d’agent ouverte(s), ${actionnables.tachesAReprendre} tâche(s) à reprendre, ${actionnables.tachesBloquees} blocage(s) actionnable(s), ${actionnables.rhAffectationsPossibles} affectation(s) RH possible(s), ${actionnables.tachesBacklogOuvertes || 0} tâche(s) du cahier ouverte(s) dont ${actionnables.tachesBacklogExecutables || 0} exécutable(s)${zoneBesoin ? ` · prochaine zone ${besoinLabel}` : ''}.`,
+        declencheur: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length, tachesOuvertes: needs.tachesOuvertes.length, tachesHierarchie: fileTotal, tachesHierarchieOuvertes: fileOuvertes, tachesHierarchiePlanifiees: filePlanifiees, tachesHierarchieExecutables: fileExecutables, tachesHierarchieParBureau: fileHierarchie.parBureau || {}, tachesAReprendre: actionnables.tachesAReprendre, tachesBloquees: actionnables.tachesBloquees, rhAffectationsPossibles: actionnables.rhAffectationsPossibles, tachesBacklogOuvertes: actionnables.tachesBacklogOuvertes || 0, tachesBacklogExecutables: actionnables.tachesBacklogExecutables || 0, source: plan.source?.file || null, releve: plan.source?.releve || null },
         avant: { zonesEnAttente: plan.pending.length, mesuresEnAttente: mesuresAttendues },
         apres: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues },
         effet: { zoneChoisie: zoneBesoin?.key || null, mesuresAttendues, sourcesNonIntegrees: needs.sourcesNonIntegrees.length },
@@ -278,16 +289,36 @@ async function villeEdictAutonomousCycle(db, env = {}) {
             autonome: { decisions: 1, promotions: 0, sanctions: 0, affectations: 0, mutations: 0, creations: 0, escalatees: reprise.escalades.length, refus: 0 },
           }
         }
-        await villeAutonomieLog(db, {
+        const bloque = Boolean(resBacklog.budget_bloque)
+        const isoBlocage = resBacklog.bloque_le || new Date().toISOString()
+        const decBlocage = await villeAutonomieLog(db, {
           cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'cahier',
-          action: resBacklog.budget_bloque ? 'plafond_bloque' : 'echec_tache',
+          action: bloque ? 'plafond_bloque' : 'echec_tache',
           cible: tacheBacklog.id, cible_label: tacheBacklog.label, ref_tache: tacheBacklog.tache,
           ref_mission: tacheBacklog.parent, ref_projet: 'cahier:lot:' + tacheBacklog.lot,
-          motif: `Tâche du cahier non terminée (${tacheBacklog.id}) : ${resBacklog.motif || '—'}.`,
-          declencheur: { source: 'ville_backlog', tache: tacheBacklog.id, verif: tacheBacklog.verif, budget_bloque: Boolean(resBacklog.budget_bloque) },
-          avant: { etat: 'ouverte' }, apres: { etat: 'ouverte', execution: resBacklog.execution?.id ?? null },
-          effet: { statut: resBacklog.budget_bloque ? 'bloquee_plafond' : 'echec', execution: resBacklog.execution?.id ?? null, cout: resBacklog.execution?.cout ?? null },
-        }).catch(() => {})
+          motif: bloque
+            ? `Tâche du cahier bloquée le ${isoBlocage} (${tacheBacklog.id}, bureau ${tacheBacklog.bureau || '—'}) : ${resBacklog.motif || '—'}. Elle passe en bloquée avec une seule ligne datée et n'est plus retentée.`
+            : `Tâche du cahier non terminée (${tacheBacklog.id}) : ${resBacklog.motif || '—'}.`,
+          declencheur: { source: 'ville_backlog', tache: tacheBacklog.id, verif: tacheBacklog.verif, bureau: tacheBacklog.bureau || null, agent: tacheBacklog.agent || null, budget_bloque: bloque, bloque_le: bloque ? isoBlocage : null },
+          avant: { etat: 'ouverte' }, apres: { etat: bloque ? 'bloquee' : 'ouverte', execution: resBacklog.execution?.id ?? null, bloque_le: bloque ? isoBlocage : null },
+          effet: { statut: bloque ? 'bloquee_plafond' : 'echec', execution: resBacklog.execution?.id ?? null, cout: resBacklog.execution?.cout ?? null, bloque_le: bloque ? isoBlocage : null },
+        }).catch(() => null)
+        if (bloque) {
+          await villeHierarchyEnsure(db, { force: true }).catch(() => {})
+          const msg = `Tâche du cahier bloquée le ${isoBlocage} : ${tacheBacklog.label} (lot ${tacheBacklog.lot}, ${tacheBacklog.bureau || 'bureau —'}) — ${resBacklog.motif || '—'} · une seule ligne datée, plus aucune tentative.`
+          await syncWorkspaceState(db, { force: true }).catch(() => {})
+          await villeAutonomieCycleEnd(db, autoCycleId, {
+            statut: 'termine', resume: msg,
+            donnees: { nothing: false, bloque: true, tache: tacheBacklog.id, decision: decBlocage?.id ?? null, execution: resBacklog.execution?.id ?? null, bloque_le: isoBlocage },
+          })
+          const compteurs = await villeAutonomiePasseUtile(db, { now: Date.now() })
+          return {
+            ok: true, nothing: false, bloque: true, passe: 'utile', message: msg, source: plan.source, date: plan.source?.releve, resumed,
+            tache: tacheBacklog.tache, tache_id: tacheBacklog.id, travaux: [], livraisons: [], creations: [], compteurs,
+            decision: decBlocage?.id ?? null, bloque_le: isoBlocage,
+            autonome: { decisions: decBlocage ? 1 : 0, promotions: 0, sanctions: 0, affectations: 0, mutations: 0, creations: 0, escalatees: reprise.escalades.length, refus: 0 },
+          }
+        }
       }
       const rh = await villeRhCampagne(db, env, { cycleId: autoCycleId, plan }).catch(e => ({ decisions: [], error: String(e?.message || e) }))
       const effetsReprise = resumed.length + reprise.relances.length + reprise.escalades.length
