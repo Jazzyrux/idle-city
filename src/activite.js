@@ -13,6 +13,20 @@ const ACTION_LABELS = {
   plan: 'plan', approbation: 'approbation', rejet: 'rejet', retour: 'retour au planificateur',
   distribution: 'distribution', attribution: 'attribution du lot', restitution: 'restitution',
   execution: 'exécution', livraison: 'livraison', rapport: 'rapport final', refus: 'refus', erreur: 'erreur',
+  blocage: 'blocage',
+}
+const LOT_ETATS = { attribue: 'Attribué', en_cours: 'En cours', livre: 'Livré', bloque: 'Bloqué' }
+const lotEtatLabel = p => LOT_ETATS[p?.etat] || dash(p?.etat)
+
+// Heure locale du lecteur (fuseau du navigateur via whenDash) ; l’horodatage serveur
+// (epoch + ISO) reste dans les attributs de la balise et dans les données de l’API.
+function timeTag(at, iso) {
+  const n = Number(at)
+  const valid = Number.isFinite(n) && n > 0
+  const serverIso = iso || (valid ? new Date(n).toISOString() : (typeof at === 'string' && at ? at : ''))
+  const shown = whenDash(valid ? n : (serverIso || null))
+  if (!serverIso && shown === DASH) return `<time>${DASH}</time>`
+  return `<time datetime="${esc(serverIso)}" title="Horodatage serveur : ${esc(serverIso)}">${esc(shown)}</time>`
 }
 const NATURE_DEFS = {
   missionne: { label: 'Missionné', aide: 'Ordre de Taizi ou de Jules' },
@@ -51,14 +65,14 @@ function itemCard(it) {
       <span class="actBadge actBadge-${nature}">${esc(dash(it.nature_label || NATURE_DEFS[nature].label))}</span>
       <span class="ecranTag">${esc(dash(it.equipe_label || (it.equipe === 'equipe' ? 'En équipe' : 'Seul')))}</span>
       <span class="ecranTag">${esc(dash(it.etat_label || it.ou))}</span>
-      <time>${esc(whenDash(it.depuis))}</time>
+      ${timeTag(it.depuis, it.depuis_iso)}
     </div>
     <b>${esc(dash(it.quoi))}</b>
     <dl class="actFacts">
       <div><dt>Qui</dt><dd>${esc(dash(it.qui))}</dd></div>
       <div><dt>Pour qui</dt><dd>${esc(dash(it.pour_qui))}</dd></div>
       <div><dt>Où ça en est</dt><dd>${esc(dash(it.etat_label || it.ou))}${it.zone ? ' · ' + esc(it.zone) : ''}</dd></div>
-      <div><dt>Depuis</dt><dd>${esc(whenDash(it.depuis))}</dd></div>
+      <div><dt>Depuis</dt><dd>${timeTag(it.depuis, it.depuis_iso)}</dd></div>
     </dl>
     ${it.detail ? `<p class="actDetail">${esc(String(it.detail).slice(0, 280))}</p>` : ''}
     <div class="actProd"><span class="actProdLabel">Production liée · ${esc(countDash(it.production_count))}</span>${productionChips(it)}</div>
@@ -67,7 +81,7 @@ function itemCard(it) {
 }
 
 function stepTime(at, label, done) {
-  return `<li class="actStep${done ? ' actStepDone' : ''}"><span class="actStepDot" aria-hidden="true"></span><div><b>${esc(label)}</b><small>${esc(at ? whenDash(at) : DASH)}</small></div></li>`
+  return `<li class="actStep${done ? ' actStepDone' : ''}"><span class="actStepDot" aria-hidden="true"></span><div><b>${esc(label)}</b><small>${done ? timeTag(at) : DASH}</small></div></li>`
 }
 
 function timelineHtml(cahier, task) {
@@ -86,13 +100,56 @@ function lotTitle(p) {
   return String(p?.titre || ('Lot ' + (p?.lot ?? DASH))).replace(/^Lot\s+\d+\s*·\s*/i, '')
 }
 
+function lotInfoHtml(p) {
+  const etat = p?.etat || 'attribue'
+  const qui = p?.agent_nom || p?.role || DASH
+  const role = p?.role ? ` (${p.role})` : ''
+  const bureau = p?.bureau_label || p?.bureau || null
+  const par = `par ${esc(dash(qui))}${role ? esc(role) : ''}${bureau ? ' · ' + esc(bureau) : ''}`
+  if (etat === 'livre') {
+    const outboxBtn = p?.outbox_id != null ? `<button type="button" class="ecranChip" data-outbox-open="${esc(p.outbox_id)}">Ouvrir le fichier OUTBOX</button>` : ''
+    const ficheBtn = p?.livraison_id ? `<button type="button" class="ecranChip" data-fiche="delivery:${esc(p.livraison_id)}">Fiche de la livraison</button>` : ''
+    return `<div class="actPartInfo actPartInfo-livre">
+      <span class="actLotEtat actLotEtat-livre">Livré</span>
+      <small>Livré le ${timeTag(p.livre_at ?? p.fin ?? p.maj, p.livre_at_iso || p.fin_iso || p.maj_iso)} ${par}</small>
+      <small>Produit : ${esc(dash(p.produit || p.resume || 'dossier de lot'))}${p.fichier ? ' · où le lire : OUTBOX ' + esc(p.fichier) : ''}</small>
+      ${(outboxBtn || ficheBtn) ? `<div class="actPartActions">${outboxBtn}${ficheBtn}</div>` : ''}
+    </div>`
+  }
+  if (etat === 'bloque') {
+    return `<div class="actPartInfo actPartInfo-bloque">
+      <span class="actLotEtat actLotEtat-bloque">Bloqué</span>
+      <small>Bloqué le ${timeTag(p.bloque_at ?? p.maj, p.bloque_at_iso || p.maj_iso)} ${par}</small>
+      <small>Motif : ${esc(dash(p.motif))}</small>
+      ${p.bloque_auto ? '<small>Bloqué par immobilité : le lot n’a pas bougé depuis le seuil.</small>' : ''}
+    </div>`
+  }
+  if (etat === 'en_cours') {
+    return `<div class="actPartInfo actPartInfo-en_cours">
+      <span class="actLotEtat actLotEtat-en_cours">En cours</span>
+      <small>En cours ${par} · depuis le ${timeTag(p.debut ?? p.attribue, p.debut_iso || p.attribue_iso)}</small>
+      ${p.tache_id ? `<small>Tâche agent n°${esc(p.tache_id)}${p.consigne ? ' · consigne : ' + esc(String(p.consigne).slice(0, 180)) : ''}</small>` : ''}
+    </div>`
+  }
+  return `<div class="actPartInfo actPartInfo-attribue">
+    <span class="actLotEtat actLotEtat-attribue">Attribué</span>
+    <small>Attribué le ${timeTag(p.attribue ?? p.maj, p.attribue_iso || p.maj_iso)} · confié à ${esc(dash(qui))}${role ? esc(role) : ''}${bureau ? ' · ' + esc(bureau) : ''}</small>
+    ${p.tache_id ? `<small>Tâche agent n°${esc(p.tache_id)}</small>` : '<small>Aucune tâche créée pour ce lot pour le moment.</small>'}
+  </div>`
+}
+
 function partRow(id, p) {
-  const role = p.role || ''
-  return `<button type="button" class="ecranRow actPart" data-ordre-open="${esc(id)}" data-ordre-part="${esc(p.lot ?? '')}">
-    <span class="ecranNum"><b>Lot ${esc(dash(p.lot))}</b><small>${esc(countDash(p.nb_points ?? (Array.isArray(p.points) ? p.points.length : null)))} pt(s)</small></span>
-    <span class="ecranTxt"><b>${esc(dash(lotTitle(p)))}</b><small>${esc(dash(p.agent_nom || role))}${p.bureau_label ? ' · ' + esc(p.bureau_label) : ''} · ${esc(dash(p.etat === 'attribue' ? 'Attribué' : (p.etat || '—')))}</small></span>
-    <span class="ecranArrow" aria-hidden="true">›</span>
-  </button>`
+  const etat = p?.etat || 'attribue'
+  const qui = p?.agent_nom || p?.role || DASH
+  const bureau = p?.bureau_label || p?.bureau || null
+  return `<article class="ecranRow actPart actPart-${esc(etat)}" data-ordre-part="${esc(p.lot ?? '')}" data-lot-etat="${esc(etat)}">
+    <button type="button" class="actPartHead" data-ordre-open="${esc(id)}" data-ordre-part="${esc(p.lot ?? '')}">
+      <span class="ecranNum"><b>Lot ${esc(dash(p.lot))}</b><small>${esc(countDash(p.nb_points ?? (Array.isArray(p.points) ? p.points.length : null)))} pt(s)</small></span>
+      <span class="ecranTxt"><b>${esc(dash(lotTitle(p)))}</b><small>${esc(dash(qui))}${bureau ? ' · ' + esc(bureau) : ''} · ${esc(lotEtatLabel(p))}</small></span>
+      <span class="ecranArrow" aria-hidden="true">›</span>
+    </button>
+    ${lotInfoHtml(p)}
+  </article>`
 }
 
 function ordreDetailHtml(d, opts) {
@@ -111,22 +168,23 @@ function ordreDetailHtml(d, opts) {
   const part = selectedPart != null ? plan.find(p => String(p.lot ?? p.titre) === selectedPart) : null
   const selected = part || (selectedPart != null ? plan[Number(selectedPart)] : null)
   const fullTrace = trace.length ? `<details class="ecranDetails"><summary>Trace réelle · ${esc(countDash(trace.length))} étape(s)</summary>
-    <ol class="actTrace">${trace.map(x => `<li class="${x.ok ? '' : 'ko'}"><b>${esc(dash(x.role_nom || x.role))}</b> · ${esc(ACTION_LABELS[x.action] || x.action)} — ${esc(dash(x.detail))} <small>${esc(whenDash(x.at))}</small></li>`).join('')}</ol>
+    <ol class="actTrace">${trace.map(x => `<li class="${x.ok ? '' : 'ko'}"><b>${esc(dash(x.role_nom || x.role))}</b> · ${esc(ACTION_LABELS[x.action] || x.action)} — ${esc(dash(x.detail))} <small>${timeTag(x.at, x.at_iso)}</small></li>`).join('')}</ol>
   </details>` : ''
   return `<nav class="ecranCrumb" aria-label="Chemin de retour">
       <button type="button" class="ecranBack" data-ordre-back>← Retour à Activité</button>
       <span>Activité › Ordre n°${esc(id)}${selected ? ' › Lot ' + esc(selectedPart) : ''}</span>
     </nav>
     <article class="ecranCard actOrder">
-      <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Missionné</span><span class="ecranTag">${esc(etatLabel)}</span><time>${esc(whenDash(cahier?.cree || task?.cree || work?.depuis))}</time></div>
+      <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Missionné</span><span class="ecranTag">${esc(etatLabel)}</span>${timeTag(cahier?.cree || task?.cree || work?.depuis, cahier?.recu_at_iso || work?.depuis_iso)}</div>
       <h2>${esc(dash(titre))}</h2>
       <small>Remis par ${esc(cahier?.auteur === 'proprietaire' ? 'Jules' : dash(cahier?.auteur || task?.auteur || work?.pour_qui))} · ${esc(countDash(String(texte || '').length))} caractère(s)</small>
       ${timelineHtml(cahier, task)}
       ${cahier?.revue_motif || task?.revue_motif ? `<p class="ecranMeta">Revue menxia : ${esc(dash(cahier?.revue_motif || task?.revue_motif))}</p>` : ''}
       ${selected ? `<section class="actPartDetail">
-        <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Part du ministère</span><span class="ecranTag">${esc(dash(selected.etat === 'attribue' ? 'Attribué' : selected.etat))}</span></div>
+        <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Part du ministère</span><span class="ecranTag">${esc(lotEtatLabel(selected))}</span></div>
         <h3>${esc(dash(selected.titre || ('Lot ' + selected.lot)))}</h3>
         <p class="ecranMeta">Ministère : ${esc(dash(selected.agent_nom || selected.role))} · Rôle ${esc(dash(selected.role))} · Bureau ${esc(dash(selected.bureau_label || selected.bureau))} · ${esc(countDash(selected.nb_points ?? (Array.isArray(selected.points) ? selected.points.length : null)))} point(s) du cahier</p>
+        ${lotInfoHtml(selected)}
         ${Array.isArray(selected.points) && selected.points.length ? `<ul class="actPoints">${selected.points.map(pt => `<li>${esc(pt)}</li>`).join('')}</ul>` : ''}
         ${selected.texte ? `<details class="ecranDetails" open><summary>Texte du lot</summary><pre class="actTexte">${esc(selected.texte)}</pre></details>` : ''}
       </section>` : ''}
@@ -163,12 +221,16 @@ export function activiteViewHtml(act, opts = {}) {
   const natureBtn = (id, label, n) => `<button type="button" data-activite-nature="${esc(id)}" aria-pressed="${nature === id}">${esc(label)} <b>${esc(countDash(n))}</b></button>`
   const caviard = !act ? `<p class="ecranEmpty">Lecture de l’activité réelle en cours…</p>` : ''
 
+  const cahierParts = Array.isArray(cahier?.parts) ? cahier.parts : []
+  const cahierLivres = cahierParts.filter(p => p.etat === 'livre').length
+  const cahierEnCours = cahierParts.filter(p => p.etat === 'en_cours').length
+  const cahierBloques = cahierParts.filter(p => p.etat === 'bloque').length
   const cahierCard = cahier ? `<article class="ecranCard actOrder actCahier">
-      <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Ordre remis à Taizi</span><span class="ecranTag">${esc(dash(cahier.etat_label || cahier.etat))}</span><time>${esc(whenDash(cahier.cree))}</time></div>
+      <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Ordre remis à Taizi</span><span class="ecranTag">${esc(dash(cahier.etat_label || cahier.etat))}</span>${timeTag(cahier.cree, cahier.recu_at_iso)}</div>
       <h2>${esc(dash(cahier.titre))}</h2>
-      <small>Texte entier conservé · ${esc(countDash(cahier.longueur ?? String(cahier.texte || '').length))} caractère(s) · ${esc(countDash(Array.isArray(cahier.parts) ? cahier.parts.length : null))} lot(s) attribué(s)</small>
+      <small>Texte entier conservé · ${esc(countDash(cahier.longueur ?? String(cahier.texte || '').length))} caractère(s) · ${esc(countDash(cahierParts.length))} lot(s) : ${esc(countDash(cahierLivres))} livré(s)${cahierEnCours ? ` · ${esc(countDash(cahierEnCours))} en cours` : ''}${cahierBloques ? ` · ${esc(countDash(cahierBloques))} bloqué(s)` : ''}</small>
       ${timelineHtml(cahier, null)}
-      <div class="ecranList">${(cahier.parts || []).map(p => partRow(cahier.id, p)).join('') || `<p class="ecranEmpty">Aucun lot attribué pour le moment : ${DASH}</p>`}</div>
+      <div class="ecranList">${cahierParts.map(p => partRow(cahier.id, p)).join('') || `<p class="ecranEmpty">Aucun lot attribué pour le moment : ${DASH}</p>`}</div>
       <div class="ecranTags">
         <button type="button" class="ecranChip" data-ordre-open="${esc(cahier.id)}">Lire l’ordre entier et ses parts</button>
         <button type="button" class="ecranChip" data-ecran-tab="objectifs">Suivi dans Objectifs</button>
@@ -176,7 +238,7 @@ export function activiteViewHtml(act, opts = {}) {
     </article>` : `${caviard || `<article class="ecranCard"><div class="ecranItemTop"><span class="actBadge actBadge-missionne">Ordre remis à Taizi</span><span class="ecranTag">${DASH}</span></div><p class="ecranEmpty">Aucun cahier remis pour le moment. Le prochain ordre long apparaîtra ici avec ses étapes reçu → découpé → attribué.</p><div class="ecranTags"><button type="button" class="ecranChip" data-ordre-ouvrir>Ordonner à Taizi</button></div></article>`}`
 
   const blockedHtml = bloques.length || escalades.length ? `${bloques.map(itemCard).join('')}${escalades.map(e => `<article class="ecranItem actItem actItem-block">
-      <div class="ecranItemTop"><span class="actBadge actBadge-block">Escalade à Jules</span><span class="ecranTag">${esc(dash(e.statut || 'escaladee'))}</span><time>${esc(whenDash(e.at))}</time></div>
+      <div class="ecranItemTop"><span class="actBadge actBadge-block">Escalade à Jules</span><span class="ecranTag">${esc(dash(e.statut || 'escaladee'))}</span>${timeTag(e.at, e.depuis_iso)}</div>
       <b>${esc(dash(e.cible_label || ('Tâche n°' + (e.tache ?? '—'))))}</b>
       <p>${esc(dash(e.motif))}</p>
       <small>Par ${esc(dash(e.acteur_nom || e.acteur))}${e.tache != null ? ' · tâche n°' + esc(e.tache) : ''}</small>
@@ -201,7 +263,7 @@ export function activiteViewHtml(act, opts = {}) {
   ${cahierCard}
   <h3 id="actDerniere">Dernière livraison</h3>
   ${derniere ? `<article class="ecranCard actLast">
-      <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Production liée</span><span class="ecranTag">${esc(dash(derniere.theme || '—'))}</span><time>${esc(whenDash(derniere.at))}</time></div>
+      <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Production liée</span><span class="ecranTag">${esc(dash(derniere.theme || '—'))}</span>${timeTag(derniere.at, derniere.depuis_iso)}</div>
       <h2>${esc(dash(derniere.label))}</h2>
       <small>${esc(dash(derniere.zone))} · ${esc(dash(derniere.agent))} · ${esc(derniere.fichier || DASH)}</small>
       <div class="ecranTags">${derniere.id ? `<button type="button" class="ecranChip" data-fiche="delivery:${esc(derniere.id)}">Fiche de la livraison</button>` : ''}<button type="button" class="ecranChip" data-ecran-tab="production">Toutes les productions</button></div>
@@ -216,7 +278,7 @@ export function activiteViewHtml(act, opts = {}) {
   <div class="ecranList" id="actTravail">${listHtml}</div>
   <h3>Atteindre le reste de la to-do en clics</h3>
   <div class="actLinks">
-    ${cahier ? (cahier.parts || []).map(p => `<button type="button" class="ecranChip" data-ordre-open="${esc(cahier.id)}" data-ordre-part="${esc(p.lot ?? '')}">Lot ${esc(dash(p.lot))} · ${esc(dash(lotTitle(p)))}</button>`).join('') : ''}
+    ${cahier ? cahierParts.map(p => `<button type="button" class="ecranChip" data-ordre-open="${esc(cahier.id)}" data-ordre-part="${esc(p.lot ?? '')}">Lot ${esc(dash(p.lot))} · ${esc(dash(lotTitle(p)))} · ${esc(lotEtatLabel(p))}</button>`).join('') : ''}
     <button type="button" class="ecranChip" data-ecran-tab="objectifs">Objectifs, projets, missions et tâches</button>
     <button type="button" class="ecranChip" data-ecran-tab="bureaux">Bureaux, postes et agents</button>
     <button type="button" class="ecranChip" data-ecran-tab="production">Production, OUTBOX et droits</button>

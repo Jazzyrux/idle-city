@@ -252,6 +252,289 @@ async function villeEdictCreateTask(db, ordre, auteur = 'proprietaire') {
   return id
 }
 
+// ── Exécution bornée des lots d'un cahier : une tâche réelle par lot, un état qui bouge
+// (attribue → en_cours → livre, ou bloque avec motif daté), une livraison réelle par lot.
+// Déclenchée uniquement par l'attribution de l'ordre ou par la reprise du cahier déjà
+// attribué : aucun cycle, aucun réveil périodique, aucune tâche créée sans lot.
+const EDICT_LOT_SEUIL_MS = 15 * 60 * 1000
+const EDICT_LOT_UNITE = 'dossier de lot (OUTBOX)'
+const villeEdictLotsRunning = globalThis.__villeEdictLotsEnCours ||= new Set()
+const villeEdictLotsReprise = globalThis.__villeEdictLotsReprises ||= new Set()
+
+function villeEdictLotSeuilMs() {
+  const v = Number(globalThis.process?.env?.EDICT_LOT_SEUIL_MS)
+  return Number.isFinite(v) && v > 0 ? v : EDICT_LOT_SEUIL_MS
+}
+
+function villeEdictLotTitreCourt(p) {
+  return String(p?.titre || ('Lot ' + (p?.lot ?? '?'))).replace(/^Lot\s+\d+\s*·\s*/i, '').trim() || String(p?.titre || 'Lot')
+}
+
+function villeEdictLotPoints(p) {
+  const pts = Array.isArray(p?.points) ? p.points.map(x => String(x || '').trim()).filter(Boolean) : []
+  if (pts.length) return pts
+  const c = String(p?.consigne || '').trim()
+  return c ? [c] : [String(p?.titre || '')]
+}
+
+function villeEdictLotZone(tacheId, lot) {
+  const code = `${tacheId}-${lot.lot}`
+  const label = String(lot.titre || ('Lot ' + lot.lot)).trim()
+  return { key: `ZZ:lot:${code}`, type: 'lot', scope: 'lot', code, label, title: label }
+}
+
+function villeEdictLotObjectif(tacheId, lot) {
+  return [
+    `Lot ${lot.lot} du cahier n°${tacheId} — ${lot.titre || ''}`.trim(),
+    `Consigne : ${lot.consigne || '—'}`,
+    `Objectif : ${lot.objectif || '—'}`,
+    `Livrable attendu : ${lot.livrable || '—'}`,
+    '',
+    'Texte du cahier (ville_edict_taches.plan) :',
+    String(lot.texte || ''),
+  ].join('\n')
+}
+
+function villeEdictLotPlanPoint(point, index, nom, bureauLabel, tacheId) {
+  const raw = String(point || '').replace(/\s+/g, ' ').trim()
+  const sep = raw.indexOf(' : ')
+  const intitule = (sep > 0 ? raw.slice(0, sep) : raw).slice(0, 180)
+  const detail = sep > 0 ? raw.slice(sep + 3).trim() : raw
+  return {
+    n: index + 1,
+    intitule,
+    detail,
+    action: `${nom} (${bureauLabel}) prend en charge « ${intitule} » et le réalise selon le cahier n°${tacheId} : ${detail}`,
+    preuve: `Un écran, un fichier OUTBOX ou une mesure datée montre « ${intitule} » en fonctionnement et vérifie chaque élément avec le cahier n°${tacheId}.`,
+  }
+}
+
+function villeEdictLotDocument({ tacheId, tacheTitre, lot, role, nom, bureau, bureauLabel, tacheAgentId, at, fichier, deliveryId, zone }) {
+  const points = villeEdictLotPoints(lot)
+  const plans = points.map((pt, i) => villeEdictLotPlanPoint(pt, i, nom, bureauLabel || role, tacheId))
+  const iso = new Date(at).toISOString()
+  const titre = lot.titre || `Lot ${lot.lot}`
+  const lignes = []
+  lignes.push(`# Cahier n°${tacheId} · ${titre}`, '')
+  lignes.push('## Identification', '')
+  lignes.push(`- Ordre parent : tâche n°${tacheId} — ${tacheTitre || 'Cahier des charges'}`)
+  lignes.push(`- Lot : ${lot.lot} — ${villeEdictLotTitreCourt(lot)}`)
+  lignes.push(`- Ministère : ${nom} (${role})`)
+  lignes.push(`- Bureau : ${bureauLabel || bureau || role} (${bureau || role})`)
+  lignes.push(`- Tâche agent : n°${tacheAgentId} (une tâche réelle par lot)`)
+  lignes.push(`- Livraison : ${deliveryId}`)
+  lignes.push(`- Fichier OUTBOX : ${fichier}`)
+  lignes.push(`- Horodatage serveur : ${iso}`)
+  lignes.push(`- Zone de travail : ${zone.label || titre} [${zone.key}]`)
+  if (lot.consigne) lignes.push(`- Consigne du cahier : ${lot.consigne}`)
+  if (lot.objectif) lignes.push(`- Objectif : ${lot.objectif}`)
+  if (lot.livrable) lignes.push(`- Livrable attendu : ${lot.livrable}`)
+  lignes.push('', '## Ce qui a été produit', '')
+  lignes.push(`Dossier de mise en œuvre du lot ${lot.lot} par ${nom} (${bureauLabel || bureau || role}) : ${plans.length} point(s) du cahier transformés en actions suivies et en preuves attendues.`, '')
+  lignes.push('## Mise en œuvre point par point', '')
+  for (const p of plans) {
+    lignes.push(`### Point ${p.n} — ${p.intitule}`, '')
+    lignes.push(`- Exigence du cahier : ${p.detail}`)
+    lignes.push(`- Action du ministère : ${p.action}`)
+    lignes.push(`- Preuve attendue : ${p.preuve}`, '')
+  }
+  lignes.push('## Vérification', '')
+  for (const p of plans) lignes.push(`- [ ] Point ${p.n} : « ${p.intitule} » réalisé et vérifiable (${bureauLabel || role}).`)
+  lignes.push(`- [ ] Le présent dossier est lisible dans l’OUTBOX (${fichier}) et relié à la livraison ${deliveryId}.`, '')
+  lignes.push('## Texte du cahier pour ce lot', '', String(lot.texte || lot.consigne || '').trim(), '')
+  lignes.push('## Où lire ce dossier', '')
+  lignes.push(`- Fichier OUTBOX : ${fichier} (ouvrable depuis l’écran Activité et l’onglet Production)`)
+  lignes.push(`- Écran Activité : ordre n°${tacheId}, lot ${lot.lot} (${titre})`)
+  lignes.push(`- Livraison enregistrée : ${deliveryId} dans ville_livraisons (agent ${role}, bureau ${bureau || role}, tâche agent n°${tacheAgentId})`, '')
+  return {
+    texte: lignes.join('\n'), points: plans.length,
+    produit: `Dossier de mise en œuvre · ${plans.length} point(s) du cahier`,
+    resume: `Dossier de mise en œuvre du lot ${lot.lot} (${plans.length} point(s) du cahier)`,
+  }
+}
+
+function villeEdictLotResultats(lots) {
+  return lots.filter(l => l?.cahier).map(l => {
+    const etat = l.etat || 'attribue'
+    const texte = etat === 'livre'
+      ? `Livré : ${l.produit || 'dossier de mise en œuvre'} → OUTBOX ${l.fichier || '—'} (livraison ${l.livraison_id || '—'}, tâche agent n°${l.tache_id ?? '—'}).`
+      : etat === 'bloque'
+        ? `Bloqué : ${l.motif || 'motif non renseigné'}`
+        : etat === 'en_cours'
+          ? `En cours par ${l.qui || l.role || '—'}${l.debut ? ' depuis ' + new Date(Number(l.debut)).toISOString() : ''}${l.tache_id ? ' (tâche agent n°' + l.tache_id + ')' : ''}.`
+          : `Attribué à ${l.role || '—'}${l.bureau ? ' (' + l.bureau + ')' : ''}.`
+    return {
+      role: l.role, titre: l.titre, action: 'mission', etat,
+      ok: etat === 'livre' ? true : (etat === 'bloque' ? false : null), texte,
+      livraisons: l.livraison_id ? [l.livraison_id] : [], tacheId: l.tache_id ?? null, tache_agent: l.tache_id ?? null,
+      lot: l.lot, fichier: l.fichier || null, livraison_id: l.livraison_id || null,
+    }
+  })
+}
+
+function villeEdictLotRapport(base, lots) {
+  const cahierLots = lots.filter(l => l?.cahier)
+  const livres = cahierLots.filter(l => l.etat === 'livre')
+  const bloques = cahierLots.filter(l => l.etat === 'bloque')
+  const actifs = cahierLots.filter(l => ['attribue', 'en_cours'].includes(l.etat))
+  const lignes = cahierLots.map(l => {
+    const t = l.titre || ('Lot ' + l.lot)
+    if (l.etat === 'livre') return `${t} → ${l.role} : livré — ${l.produit || 'dossier'} · ${l.fichier || '—'} · livraison ${l.livraison_id || '—'}`
+    if (l.etat === 'bloque') return `${t} → ${l.role} : bloqué le ${l.bloque_at ? new Date(Number(l.bloque_at)).toISOString() : '—'} — ${l.motif || '—'}`
+    if (l.etat === 'en_cours') return `${t} → ${l.role} : en cours${l.tache_id ? ' · tâche agent n°' + l.tache_id : ''}`
+    return `${t} → ${l.role} : attribué`
+  })
+  const entete = `Exécution des lots : ${livres.length}/${cahierLots.length} lot(s) livré(s)${bloques.length ? `, ${bloques.length} bloqué(s)` : ''}${actifs.length ? `, ${actifs.length} en attente` : ''}.`
+  return [String(base || '').trim(), entete, ...lignes].filter(Boolean).join('\n').slice(0, 4000)
+}
+
+async function villeEdictLotPersist(db, tacheId, lots, { etat, baseRapport, now } = {}) {
+  const at = Number.isFinite(now) ? now : Date.now()
+  const rapport = villeEdictLotRapport(baseRapport, lots)
+  await sql(db, 'UPDATE ville_edict_taches SET plan=?,resultats=?,rapport=?,etat=?,maj=? WHERE id=?',
+    JSON.stringify(lots), JSON.stringify(villeEdictLotResultats(lots)), rapport, etat || 'en_cours', at, tacheId).run()
+  return rapport
+}
+
+async function villeEdictLotsExecuter(db, env, tacheId, { now = Date.now() } = {}) {
+  const id = Number(tacheId)
+  if (!Number.isFinite(id)) return { ok: false, raison: 'tâche inconnue' }
+  if (villeEdictLotsRunning.has(id)) return { ok: false, deja: true, raison: 'exécution des lots déjà en cours' }
+  villeEdictLotsRunning.add(id)
+  try {
+    const row = await sql(db, 'SELECT * FROM ville_edict_taches WHERE id=?', id).first()
+    if (!row) return { ok: false, raison: 'tâche inconnue' }
+    const lots = villeOrchParse(row.plan, [])
+    if (!Array.isArray(lots) || !lots.some(l => l?.cahier)) return { ok: false, raison: 'aucun lot de cahier dans cette tâche' }
+    const eligibles = lots.filter(l => l?.cahier && l.etat === 'attribue')
+    if (!eligibles.length) {
+      return { ok: true, deja: true, id, etat: row.etat, plan: lots, resultats: villeOrchParse(row.resultats, []), rapport: row.rapport || '' }
+    }
+    const baseRapport = String(row.rapport || '')
+    const ctx = await villeOrchContexte(db)
+    let parentEtat = 'en_cours'
+    for (const lot of lots) {
+      if (!lot?.cahier || lot.etat !== 'attribue') continue
+      const t0 = Date.now()
+      const role = EDICT_ALIAS(lot.role)
+      const eq = ctx.equipe.get(role) || null
+      const bureau = eq?.bureau || lot.bureau || ''
+      const bureauLabel = ctx.bureauLabel(bureau) || bureau || role
+      const nom = ctx.names.get(role) || role
+      const nomFichier = `cahier-${id}-lot-${lot.lot}-${role}.md`
+      const fichierAttendu = `${villeDroitsSlug(bureau || 'mairie')}/${nomFichier}`
+      const lotZone = villeEdictLotZone(id, lot)
+      const deliveryId = `cahier-${id}-lot-${lot.lot}`
+      let taskId = null
+      let deliveryInseree = false
+      const trace = Array.isArray(lot.historique) ? lot.historique : (lot.attribue ? [{ etat: 'attribue', at: Number(lot.attribue) }] : [])
+      try {
+        lot.role = role; lot.bureau = bureau; lot.bureau_label = bureauLabel; lot.qui = role; lot.agent_nom = nom
+        lot.etat = 'en_cours'; lot.debut = t0; lot.maj = t0; lot.historique = [...trace, { etat: 'en_cours', at: t0 }]
+        await villeEdictLotPersist(db, id, lots, { etat: 'en_cours', baseRapport, now: t0 })
+        await villeEdictTrace(db, id, role, 'execution', `${lot.titre} — pris en charge par ${nom} (${role}, ${bureauLabel}).`, 1)
+        await villeMarkActivity(db, role, { status: 'working', action: `${lot.titre} · ordre n°${id}`, detail: lot.consigne || lot.objectif || '', kind: 'ordre', extra: { tache: id, lot: lot.lot } }).catch(() => {})
+        const created = await villeTacheAgentCreer(db, {
+          ordre: id, titre: lot.titre, agent: role, objectif: villeEdictLotObjectif(id, lot),
+          zone: lotZone, sourceKeys: [fichierAttendu], mesures: [EDICT_LOT_UNITE],
+          livrable: lot.livrable || lot.titre, outil: 'edict', now: t0,
+        })
+        if (!created.ok) throw Error(created.raison || 'création de la tâche impossible')
+        taskId = created.tache.id
+        // La tâche réelle porte la consigne et le texte du cahier stockés dans le plan.
+        await sql(db, 'UPDATE ville_taches_agents SET objectif=?,zone=?,maj=? WHERE id=?',
+          villeEdictLotObjectif(id, lot), JSON.stringify(lotZone), Date.now(), taskId).run()
+        lot.tache_id = taskId; lot.tache_agent = taskId; lot.maj = Date.now()
+        const dist = await villeTacheAgentDistribuer(db, taskId, { par: 'shangshu', now: Date.now() })
+        if (!dist.ok) throw Error(dist.raison || 'distribution impossible')
+        await sql(db, "UPDATE ville_taches_agents SET etat='en_cours',debut=COALESCE(debut,?),maj=? WHERE id=?", Date.now(), Date.now(), taskId).run()
+        const at = Date.now()
+        const doc = villeEdictLotDocument({ tacheId: id, tacheTitre: row.titre, lot, role, nom, bureau, bureauLabel, tacheAgentId: taskId, at, fichier: fichierAttendu, deliveryId, zone: lotZone })
+        const sourceObj = {
+          name: `Cahier n°${id} · ${lot.titre}`.slice(0, 200), dataset: 'cahier des charges',
+          file: fichierAttendu, releve: new Date(at).toISOString().slice(0, 10),
+        }
+        const outbox = await villeOutboxDeposer(db, {
+          bureau, nom: nomFichier, contenu: doc.texte, type: 'text/markdown; charset=utf-8',
+          agent: role, agentNom: nom, tache: id, zone: lotZone,
+          mesure: { unite: EDICT_LOT_UNITE, lot: lot.lot, resume: doc.resume },
+          source: sourceObj, sourceId: `lot:${id}:${lot.lot}`, livraisonId: deliveryId, at,
+        })
+        sourceObj.file = outbox.fichier
+        sourceObj.url = outbox.url
+        const contenu = {
+          kind: 'dossier-lot', lot: lot.lot, lot_titre: lot.titre, ordre: id, tache_agent: taskId,
+          agent: role, bureau, consigne: lot.consigne || '', objectif: lot.objectif || '', livrable: lot.livrable || '',
+          produit: doc.produit, resume: doc.resume, points_traites: doc.points, outbox_id: outbox.id,
+          fichier: outbox.fichier, ou_lire: { fichier_outbox: outbox.fichier, url_outbox: outbox.url, ecran: `Activité · ${lot.titre}` },
+        }
+        await sql(db, `INSERT OR REPLACE INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,tache_agent,fichier,at,contenu)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          deliveryId, 'cahier', JSON.stringify(lotZone), 1, EDICT_LOT_UNITE, new Date(at).toISOString(),
+          JSON.stringify(sourceObj), bureau, role, id, taskId, outbox.fichier, at, JSON.stringify(contenu)).run()
+        deliveryInseree = true
+        const fin = await villeTacheAgentTerminer(db, taskId, [deliveryId], { now: at })
+        if (!fin.ok) throw Error(fin.raison || 'clôture de la tâche impossible')
+        lot.etat = 'livre'; lot.fin = at; lot.livre_at = at; lot.maj = at
+        lot.livraison_id = deliveryId; lot.fichier = outbox.fichier; lot.outbox_id = outbox.id
+        lot.produit = doc.produit; lot.resume = doc.resume
+        lot.historique = [...lot.historique, { etat: 'livre', at }]
+        await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+          role, 'lot', 'edict', JSON.stringify({ tache: id, lot: lot.lot, tache_agent: taskId, livraison: deliveryId }).slice(0, 1000),
+          `${lot.titre} : ${doc.produit} → OUTBOX ${outbox.fichier} (${deliveryId})`.slice(0, 900), 1, t0, Math.max(0, Date.now() - t0)).run()
+        await villeEdictTrace(db, id, role, 'livraison', `${lot.titre} — livré : ${doc.produit} → OUTBOX ${outbox.fichier} · livraison ${deliveryId} · tâche agent n°${taskId}.`, 1)
+        await villeMarkActivity(db, role, { status: 'done', action: `Livraison · ${lot.titre}`.slice(0, 180), detail: `${doc.produit} → ${outbox.fichier}`, kind: 'ordre', extra: { tache: id, lot: lot.lot, livraison: deliveryId, tache_agent: taskId } }).catch(() => {})
+      } catch (error) {
+        const motif = String(error?.message || error).slice(0, 300) || 'échec inconnu'
+        const atB = Date.now()
+        if (taskId) await villeTacheAgentMarquerBloquee(db, taskId, motif, { now: atB }).catch(() => {})
+        if (deliveryInseree && !lot.livraison_id) { try { await sql(db, 'DELETE FROM ville_livraisons WHERE id=?', deliveryId).run() } catch {} }
+        lot.etat = 'bloque'; lot.bloque_at = atB; lot.fin = atB; lot.maj = atB; lot.motif = motif
+        lot.qui = role; lot.agent_nom = nom; lot.bureau = bureau; lot.bureau_label = bureauLabel
+        lot.historique = [...(lot.historique || []), { etat: 'bloque', at: atB, motif }]
+        try {
+          await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
+            role, 'lot', 'edict', JSON.stringify({ tache: id, lot: lot.lot, tache_agent: taskId || null }).slice(0, 1000), motif.slice(0, 900), 0, t0, Math.max(0, atB - t0)).run()
+        } catch {}
+        await villeEdictTrace(db, id, role, 'blocage', `${lot.titre} — bloqué le ${new Date(atB).toISOString()} : ${motif}`, 0).catch(() => {})
+        await villeMarkActivity(db, role, { status: 'blocked', action: `Blocage · ${lot.titre}`.slice(0, 180), detail: motif, ok: false, kind: 'ordre', extra: { tache: id, lot: lot.lot, tache_agent: taskId || null } }).catch(() => {})
+      }
+      await villeEdictLotPersist(db, id, lots, { etat: 'en_cours', baseRapport, now: Date.now() })
+    }
+    const cahierLots = lots.filter(l => l?.cahier)
+    const restants = cahierLots.filter(l => ['attribue', 'en_cours'].includes(l.etat))
+    const livres = cahierLots.filter(l => l.etat === 'livre').length
+    parentEtat = restants.length ? 'en_cours' : (livres > 0 ? 'terminee' : 'bloquee')
+    const nowFin = Date.now()
+    const rapport = await villeEdictLotPersist(db, id, lots, { etat: parentEtat, baseRapport, now: nowFin })
+    const resultats = villeEdictLotResultats(lots)
+    await villeEdictTrace(db, id, 'shangshu', livres > 0 ? 'rapport' : 'blocage', `Exécution des lots : ${livres}/${cahierLots.length} lot(s) livré(s), ${cahierLots.length - livres} bloqué(s).`, livres > 0 ? 1 : 0).catch(() => {})
+    await villeEdictTrace(db, id, 'shangshu', 'restitution', 'Rapport des lots transmis à taizi.', livres > 0 ? 1 : 0).catch(() => {})
+    await villeAddMessage(db, {
+      channel: 'person:taizi', personnage: 'taizi', sender: 'taizi', role: 'assistant',
+      body: `Cahier n°${id} · ${livres}/${cahierLots.length} lot(s) livré(s). ${cahierLots.map(l => `${l.titre} → ${l.etat === 'livre' ? 'livré' : l.etat === 'bloque' ? 'bloqué' : l.etat}`).join(' ; ')}.`,
+      kind: 'rapport', meta: { edict: { tache: id, etat: parentEtat }, tools: [] },
+    }).catch(() => {})
+    await syncWorkspaceState(db, { force: true }).catch(() => {})
+    await villeHierarchyEnsure(db, { force: true }).catch(() => {})
+    return { ok: true, id, etat: parentEtat, plan: lots, resultats, rapport }
+  } finally {
+    villeEdictLotsRunning.delete(id)
+  }
+}
+
+async function villeEdictLotsExecuterSafe(db, env, tacheId) {
+  try { return await villeEdictLotsExecuter(db, env, tacheId) } catch { return null }
+}
+
+function villeEdictLotsPlanifier(db, env, tacheId) {
+  const id = Number(tacheId)
+  if (!Number.isFinite(id) || villeEdictLotsRunning.has(id) || villeEdictLotsReprise.has(id)) return false
+  villeEdictLotsReprise.add(id)
+  setTimeout(async () => { try { await villeEdictLotsExecuter(db, env, id) } catch {} finally { villeEdictLotsReprise.delete(id) } }, 0)
+  return true
+}
+
 // Traitement réel d'un cahier : reçu → découpé → attribué. Aucun modèle externe n'est
 // nécessaire ; chaque ministère actif reçoit son lot avec le texte réel du cahier.
 async function villeEdictRunCahier(db, env, tacheId, texte) {
@@ -284,7 +567,7 @@ async function villeEdictRunCahier(db, env, tacheId, texte) {
     }
     // Shangshu attribue chaque lot à son ministère.
     const at = Date.now()
-    for (const l of lots) { l.attribue = at; l.etat = 'attribue'; l.par = 'shangshu' }
+    for (const l of lots) { l.attribue = at; l.etat = 'attribue'; l.par = 'shangshu'; l.maj = at; l.historique = [{ etat: 'attribue', at }] }
     await sql(db, 'UPDATE ville_edict_taches SET plan=?,distribution=?,etat=?,resultats=?,rapport=?,maj=? WHERE id=?',
       JSON.stringify(lots), JSON.stringify(lots.map(l => l.role)), 'attribuee',
       JSON.stringify(lots.map(l => ({ role: l.role, titre: l.titre, action: 'mission', etat: 'attribue', ok: null, texte: `Lot attribué à ${l.role} (${l.bureau || 'bureau —'}) par shangshu.` }))),
@@ -301,10 +584,16 @@ async function villeEdictRunCahier(db, env, tacheId, texte) {
       body: `Cahier n°${tacheId} découpé et attribué à ${lots.length} ministères : ${lots.map(l => `${l.titre} → ${l.role}`).join(' ; ')}.`, kind: 'rapport', meta: { edict: { tache: tacheId, etat: 'attribuee' }, tools: [] },
     }).catch(() => {})
     await syncWorkspaceState(db, { force: true }).catch(() => {})
-    return { id: tacheId, etat: 'attribuee', rapport: 'Cahier découpé et attribué.', resultats: [], plan: lots }
+    // Chaque ministère prend son lot immédiatement après l'attribution : une passe bornée,
+    // une tâche réelle par lot, sans cycle ni réveil périodique.
+    const exec = await villeEdictLotsExecuter(db, env, tacheId).catch(() => null)
+    return {
+      id: tacheId, etat: exec?.etat || 'attribuee', rapport: exec?.rapport || 'Cahier découpé et attribué.',
+      resultats: exec?.resultats || [], plan: exec?.plan || lots,
+    }
   } catch (error) {
     const message = `Traitement du cahier impossible : ${String(error?.message || error).slice(0, 240)}`
-    await sql(db, 'UPDATE ville_edict_taches SET etat=?,rapport=?,maj=? WHERE id=?', 'bloquee', message, Date.now(), tacheId).run().catch(() => {})
+    try { await sql(db, 'UPDATE ville_edict_taches SET etat=?,rapport=?,maj=? WHERE id=?', 'bloquee', message, Date.now(), tacheId).run() } catch {}
     await villeEdictTrace(db, tacheId, 'taizi', 'erreur', message, 0).catch(() => {})
     return { id: tacheId, etat: 'bloquee', rapport: message, resultats: [], plan: [] }
   }

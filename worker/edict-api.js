@@ -9,8 +9,12 @@ async function villeEdictOrderReply(db, env, text) {
   const cahier = villeEdictEstCahier(text)
   // Anti-doublon : un même cahier déjà enregistré n'est pas recréé une seconde fois.
   if (cahier) {
-    const deja = await sql(db, 'SELECT id,etat FROM ville_edict_taches WHERE ordre=? ORDER BY id LIMIT 1', text.trim().slice(0, 20000)).first()
+    const deja = await sql(db, 'SELECT id,etat,plan FROM ville_edict_taches WHERE ordre=? ORDER BY id LIMIT 1', text.trim().slice(0, 20000)).first()
     if (deja) {
+      // Un cahier déjà attribué mais dont les lots n'ont pas encore de tâche est repris
+      // une seule fois (passe bornée), pour que le déploiement débloque l'ordre existant.
+      const plan = (() => { try { return JSON.parse(deja.plan || '[]') } catch { return [] } })()
+      if (Array.isArray(plan) && plan.some(p => p?.cahier && p.etat === 'attribue')) villeEdictLotsPlanifier(db, env, deja.id)
       const messages = await villeHistory(db, channel, 6)
       return { status: 200, body: { ok: true, deja: true, tache: deja.id, etat: deja.etat, cahier: true, message: { body: `Cahier déjà enregistré sous la tâche n°${deja.id} (${deja.etat}).` }, messages } }
     }
@@ -93,7 +97,15 @@ async function edictApi(req, env, url) {
   const pathname = url.pathname.replace(/^\/api\/ville\/edict/, '').replace(/\/+$/, '') || '/'
   if (req.method === 'GET' && pathname === '/') return VILLE_JSON(await villeEdictOverview(db))
   if (req.method === 'GET' && pathname === '/hierarchie') return VILLE_JSON(await villeHierarchyView(db))
-  if (req.method === 'GET' && pathname === '/activite') return VILLE_JSON(await villeActiviteVue(db))
+  if (req.method === 'GET' && pathname === '/activite') {
+    const vue = await villeActiviteVue(db)
+    // Reprise unique d'un cahier déjà attribué avant cette version : ses lots encore
+    // « attribue » sont exécutés une seule fois. Une fois livrés ou bloqués, plus rien.
+    if (vue.cahier && Array.isArray(vue.cahier.parts) && vue.cahier.parts.some(p => p.etat_brut === 'attribue')) {
+      villeEdictLotsPlanifier(db, env, vue.cahier.id)
+    }
+    return VILLE_JSON(vue)
+  }
   if (req.method === 'GET' && pathname === '/autonomie') return VILLE_JSON(await villeAutonomieVue(db))
   if (req.method === 'GET' && pathname === '/droits') return VILLE_JSON(await villeDroitsView(db))
   if (req.method === 'GET' && pathname === '/outbox') {

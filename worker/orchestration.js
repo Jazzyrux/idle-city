@@ -30,6 +30,8 @@ function villeOrchZoneDeTache(row) {
   const z = villeOrchParse(row.zone, null)
   if (!z || typeof z !== 'object') return { key: null, zone: null }
   if (!z.country && z.key) {
+    // Zone de lot du cahier : identifiant propre, hors catalogue ATLAS, sans charger le relevé.
+    if (z.type === 'lot' || z.scope === 'lot') return { key: String(z.key), zone: z }
     try {
       const entry = villeAtlasZoneCatalog().find(e => e.key === z.key)
       if (entry) return { key: entry.key, zone: entry.zone }
@@ -589,8 +591,56 @@ function villeActiviteTexte(v) {
   return String(v)
 }
 
+// Un lot du cahier bouge réellement : attribue → en_cours → livre, ou bloque avec un motif
+// daté. Sans mouvement au-delà du seuil, il apparaît bloqué à la date où le seuil est franchi.
+const ACTIVITE_LOT_SEUIL_MS = 15 * 60 * 1000
+const ACTIVITE_LOT_ETATS = { attribue: 'Attribué', en_cours: 'En cours', livre: 'Livré', bloque: 'Bloqué' }
+
+function villeActiviteIso(t) {
+  const n = Number(t)
+  return Number.isFinite(n) && n > 0 ? new Date(n).toISOString() : null
+}
+
+function villeActiviteSeuilImmobilite() {
+  const raw = Number(globalThis.process?.env?.EDICT_LOT_SEUIL_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : ACTIVITE_LOT_SEUIL_MS
+}
+
+function villeActiviteLotView(p, { now, seuilMs, agentTitle, bureauLabel } = {}) {
+  const etatBrut = String(p?.etat || 'attribue')
+  const dernier = Number(p?.maj) || Number(p?.fin) || Number(p?.livre_at) || Number(p?.bloque_at) || Number(p?.debut) || Number(p?.attribue) || null
+  const immobile = dernier != null && Number.isFinite(now) ? Math.max(0, now - dernier) : null
+  let etat = ['attribue', 'en_cours', 'livre', 'bloque'].includes(etatBrut) ? etatBrut : etatBrut
+  let bloqueAuto = false
+  let bloqueAt = Number(p?.bloque_at) || (etatBrut === 'bloque' ? dernier : null)
+  let motif = p?.motif || null
+  if ((etatBrut === 'attribue' || etatBrut === 'en_cours') && immobile != null && immobile > seuilMs) {
+    etat = 'bloque'; bloqueAuto = true
+    bloqueAt = bloqueAt || (dernier + seuilMs)
+    motif = motif || `Aucun mouvement depuis ${Math.max(1, Math.round(immobile / 60000))} min (seuil ${Math.max(1, Math.round(seuilMs / 60000))} min) : lot bloqué par immobilité.`
+  }
+  const bloque = etat === 'bloque'
+  const attribue = Number(p?.attribue) || null
+  const debut = Number(p?.debut) || null
+  const fin = Number(p?.fin) || Number(p?.livre_at) || bloqueAt || null
+  const livreAt = Number(p?.livre_at) || (etatBrut === 'livre' ? fin : null) || null
+  const qui = p?.agent_nom || agentTitle?.(p?.role) || p?.role || null
+  const depuis = etat === 'livre' ? (livreAt || fin || dernier) : (bloque ? (bloqueAt || fin || dernier) : (debut || attribue || dernier))
+  return {
+    ...p, etat, etat_brut: etatBrut, etat_label: ACTIVITE_LOT_ETATS[etat] || etat,
+    bloque, bloque_auto: bloqueAuto, bloque_at: bloqueAt, motif,
+    qui, agent_nom: qui, bureau_label: p?.bureau_label || bureauLabel?.(p?.bureau) || p?.bureau || null,
+    attribue, debut, fin, livre_at: livreAt, depuis, depuis_iso: villeActiviteIso(depuis),
+    immobile_ms: (etat === 'attribue' || etat === 'en_cours' || bloqueAuto) ? immobile : null,
+    attribue_iso: villeActiviteIso(attribue), debut_iso: villeActiviteIso(debut), fin_iso: villeActiviteIso(fin),
+    livre_at_iso: villeActiviteIso(livreAt), bloque_at_iso: villeActiviteIso(bloqueAt), maj_iso: villeActiviteIso(p?.maj),
+    historique: Array.isArray(p?.historique) ? p.historique.map(h => ({ ...h, at_iso: villeActiviteIso(h?.at) })) : [],
+  }
+}
+
 async function villeActiviteVue(db, { now = Date.now() } = {}) {
   const ctx = await villeOrchContexte(db)
+  const seuilLots = villeActiviteSeuilImmobilite()
   const safe = async (query, ...params) => { try { return (await sql(db, query, ...params).all()).results || [] } catch { return [] } }
   const edictRows = await safe('SELECT * FROM ville_edict_taches ORDER BY id DESC LIMIT 80')
   const edictById = new Map(edictRows.map(t => [Number(t.id), t]))
@@ -666,6 +716,8 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
     ]
     const etatLabel = ACTIVITE_ETATS[t.etat] || t.etat || '—'
     const enAttente = ['recue', 'planifiee', 'en_revue', 'decoupee'].includes(t.etat)
+    const lotViews = plan.filter(p => p?.cahier).map(p => villeActiviteLotView(p, { now, seuilMs: seuilLots, agentTitle, bureauLabel: ctx.bureauLabel }))
+    const lotsBloques = lotViews.filter(p => p.bloque).length
     const enCours = ['distribuee', 'en_cours', 'attribuee'].includes(t.etat)
     items.push({
       id: 'ordre:' + t.id, ref: { kind: 'ordre', id: t.id }, source: plan.some(p => p?.cahier) ? 'cahier' : 'ordre',
@@ -675,10 +727,12 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
       quoi: t.titre || ('Ordre n°' + t.id), pour_qui: t.auteur === 'proprietaire' ? 'Jules' : (t.auteur === 'autonome' ? 'la ville' : (t.auteur || '—')),
       depuis: t.cree, depuis_ms: t.cree, maj: t.maj, ou: etatLabel, etape: etatLabel, zone: null,
       etat: t.etat, etat_label: etatLabel, cahier: plan.some(p => p?.cahier), distribution: Array.isArray(distribution) ? distribution : [],
+      lots_total: lotViews.length, lots_livres: lotViews.filter(p => p.etat === 'livre').length, lots_bloques: lotsBloques,
+      lots_en_cours: lotViews.filter(p => p.etat === 'en_cours').length, lots_attribues: lotViews.filter(p => p.etat === 'attribue').length,
       production: prod, production_count: prod.length,
-      en_cours: enCours, en_attente: enAttente, bloque: t.etat === 'bloquee',
+      en_cours: enCours, en_attente: enAttente, bloque: t.etat === 'bloquee' || lotsBloques > 0,
       reference: `tâche n°${t.id}`, detail: t.rapport || '',
-      trace: trace.slice(-12).map(x => ({ role: x.role, role_nom: agentTitle(x.role), action: x.action, detail: x.detail, ok: x.ok, at: x.at })),
+      trace: trace.slice(-12).map(x => ({ role: x.role, role_nom: agentTitle(x.role), action: x.action, detail: x.detail, ok: x.ok, at: x.at, at_iso: villeActiviteIso(x.at) })),
     })
   }
 
@@ -813,16 +867,27 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
     const plan = villeOrchParse(cahierRow.plan, []) || []
     const trace = traceByTask.get(Number(cahierRow.id)) || []
     const findAt = action => trace.find(x => x.action === action)?.at || null
+    const parts = plan.filter(p => p?.cahier).map(p => {
+      const base = { ...p, agent_nom: agentTitle(p.role), bureau_label: ctx.bureauLabel(p.bureau) || p.bureau || null }
+      return villeActiviteLotView(base, { now, seuilMs: seuilLots, agentTitle, bureauLabel: ctx.bureauLabel })
+    })
+    const lots = { attribue: 0, en_cours: 0, livre: 0, bloque: 0 }
+    for (const p of parts) if (Object.hasOwn(lots, p.etat)) lots[p.etat]++
+    const recuAt = Number(cahierRow.cree) || null
+    const decoupeAt = findAt('decoupage') || trace.find(x => x.action === 'plan')?.at || null
+    const attribueAt = findAt('distribution') || findAt('attribution') || null
     cahier = {
       id: cahierRow.id, titre: cahierRow.titre, texte: cahierRow.ordre || '', longueur: String(cahierRow.ordre || '').length,
       etat: cahierRow.etat, etat_label: ACTIVITE_ETATS[cahierRow.etat] || cahierRow.etat,
-      cree: cahierRow.cree, maj: cahierRow.maj, recu_at: cahierRow.cree,
-      decoupe_at: findAt('decoupage') || trace.find(x => x.action === 'plan')?.at || null,
-      attribue_at: findAt('distribution') || findAt('attribution') || null,
+      cree: cahierRow.cree, maj: cahierRow.maj, recu_at: recuAt, recu_at_iso: villeActiviteIso(recuAt),
+      maj_iso: villeActiviteIso(cahierRow.maj),
+      decoupe_at: decoupeAt, decoupe_at_iso: villeActiviteIso(decoupeAt),
+      attribue_at: attribueAt, attribue_at_iso: villeActiviteIso(attribueAt),
+      seuil_immobilite_ms: seuilLots, lots,
       revue: cahierRow.revue || null, revue_motif: cahierRow.revue_motif || null,
       rapport: cahierRow.rapport || '', auteur: cahierRow.auteur || null,
-      parts: plan.filter(p => p?.cahier).map(p => ({ ...p, agent_nom: agentTitle(p.role), bureau_label: ctx.bureauLabel(p.bureau) || p.bureau || null })),
-      trace: trace.map(x => ({ id: x.id, role: x.role, role_nom: agentTitle(x.role), action: x.action, detail: x.detail, ok: x.ok, at: x.at })),
+      parts,
+      trace: trace.map(x => ({ id: x.id, role: x.role, role_nom: agentTitle(x.role), action: x.action, detail: x.detail, ok: x.ok, at: x.at, at_iso: villeActiviteIso(x.at) })),
     }
   }
   return {

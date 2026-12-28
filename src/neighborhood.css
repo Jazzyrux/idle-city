@@ -672,7 +672,20 @@ body.inside #note{top:calc(max(8px,env(safe-area-inset-top)) + 116px)}
 .actStepDone .actStepDot{background:#93f0cc}
 .actStep b{display:block;font-size:11.5px;color:#eafaf7}
 .actStep small{font-size:9.5px;line-height:1.25}
-.actPart{border-left:3px solid #3c8f9f!important}
+.actPart{display:grid!important;align-items:stretch!important;gap:4px;border-left:3px solid #3c8f9f!important;cursor:default!important}
+.actPart-livre{border-left-color:#5fd6a5!important}
+.actPart-en_cours{border-left-color:#e8b866!important}
+.actPart-bloque{border-left-color:#e0805c!important;background:#2a1c1c!important}
+.actPartHead{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0;border:0;background:none;color:inherit;text-align:left;cursor:pointer;font:inherit}
+.actPartInfo{display:grid;gap:2px;min-width:0;padding-top:4px;border-top:1px solid #1e3e4b;font-size:11px;color:#cfe7e3}
+.actPartInfo small{display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere;color:#b9d8d5}
+.actLotEtat{font-size:10px;font-weight:700;letter-spacing:.02em}
+.actLotEtat-livre{color:#8ff0c2}
+.actLotEtat-bloque{color:#ffc3a6}
+.actLotEtat-en_cours{color:#ffe0a3}
+.actLotEtat-attribue{color:#a8d8ff}
+.actPartActions{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.actPartActions .ecranChip{min-height:36px}
 .actLinks{display:flex;flex-wrap:wrap;gap:6px}
 .actPartDetail{display:grid;gap:5px;padding:8px;border:1px solid #3d8b7d;border-radius:12px;background:#0d2a36}
 .actPoints{margin:2px 0 0;padding-left:18px;display:grid;gap:4px;font-size:12px;color:#d6eeea}
