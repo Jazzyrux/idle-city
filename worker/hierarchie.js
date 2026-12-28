@@ -87,6 +87,16 @@ function hSourceKey(source) {
 function hDateIso(ms) {
   return Number.isFinite(Number(ms)) && Number(ms) > 0 ? new Date(Number(ms)).toISOString() : null
 }
+function hMesureDeLivraison(d) {
+  if (!d) return null
+  const m = { id: d.id, valeur: d.value ?? null, unite: d.unit ?? null, theme: d.theme ?? null, mesure_le: d.measuredAt ?? null }
+  if (d.sourceKey) m.source = d.sourceKey
+  return JSON.stringify(m)
+}
+function hMesureObj(o) {
+  if (!o || typeof o !== 'object') return null
+  return Object.values(o).some(v => v !== null && v !== undefined && v !== '') ? o : null
+}
 
 async function villeHierarchySignature(db) {
   const t = await sql(db, 'SELECT COUNT(*) n, COALESCE(MAX(maj),0) m FROM ville_edict_taches').first()
@@ -224,6 +234,7 @@ async function villeHierarchyCompute(db) {
     for (const m of measures) {
       const id = villeAtlasMeasureId(entry, m)
       catalogMeasures++
+      countryStats.get(code).measures++
       if (deliveredIds.has(id)) { deliveredCatalog++; countryStats.get(code).delivered++ }
       else { missing.push(m); pendingMeasures++; countryStats.get(code).pending++ }
       if (m.office) countryStats.get(code).offices.add(m.office)
@@ -237,11 +248,14 @@ async function villeHierarchyCompute(db) {
   }
   const goalRow = {
     id: HIERARCHIE_GOAL_ID,
+    parent: null,
     label: 'Intégrer toutes les sources d’ATLAS',
     cible: catalogMeasures || null,
     atteint: catalogMeasures ? deliveredCatalog : null,
     unite: 'mesures ATLAS',
     source: catalog.length ? `catalogue ATLAS · ${catalog.length} zones` : null,
+    etat: null, agent: null, zone: null,
+    mesure: catalogMeasures ? JSON.stringify({ cible: catalogMeasures, atteint: deliveredCatalog, unite: 'mesures ATLAS', reste: Math.max(0, catalogMeasures - deliveredCatalog) }) : null,
     maj: now,
   }
 
@@ -256,10 +270,12 @@ async function villeHierarchyCompute(db) {
   const anyRecentDelivery = deliveryRows.some(d => d.at && now - d.at <= HIERARCHIE_RECENT_MS)
   const goalDone = catalogMeasures > 0 && pendingMeasures === 0
   const goalStatus = goalDone ? 'termine' : (anyRecentDelivery ? 'en_cours' : (pendingMeasures > 0 ? 'bloque' : 'planifie'))
+  goalRow.etat = goalStatus
   putProject({
     id: 'atlas:integration', parent: null, kind: 'projet', label: 'Intégration des sources ATLAS',
-    source: goalRow.source, statut: goalStatus, budget: hBudgetFor(rules, [...rootOffices]), zone: rootZone ? JSON.stringify(rootZone) : null,
+    source: goalRow.source, statut: goalStatus, etat: goalStatus, agent: null, budget: hBudgetFor(rules, [...rootOffices]), zone: rootZone ? JSON.stringify(rootZone) : null,
     echeance: null, progression: catalogMeasures ? deliveredCatalog / catalogMeasures : null,
+    mesure: catalogMeasures ? JSON.stringify({ cible: catalogMeasures, atteint: deliveredCatalog, unite: 'mesures', reste: pendingMeasures }) : null,
     details: JSON.stringify({
       zones: catalog.length, mesures: catalogMeasures, livrees: deliveredCatalog, restantes: pendingMeasures,
       pays: countryStats.size, projetsBloques: null,
@@ -275,8 +291,9 @@ async function villeHierarchyCompute(db) {
     putProject({
       id: `atlas:pays:${stats.code}`, parent: 'atlas:integration', kind: 'sous-projet',
       label: `Pays · ${stats.name}`, source: 'catalogue ATLAS · zones et thèmes réels',
-      statut, budget: hBudgetFor(rules, [...stats.offices]), zone: JSON.stringify(z), echeance: null,
+      statut, etat: statut, agent: null, budget: hBudgetFor(rules, [...stats.offices]), zone: JSON.stringify(z), echeance: null,
       progression: stats.measures ? stats.delivered / stats.measures : null,
+      mesure: JSON.stringify({ cible: stats.measures, atteint: stats.delivered, unite: 'mesures', reste: stats.pending }),
       details: JSON.stringify({
         pays: stats.code, zones: stats.zones, mesures: stats.measures, livrees: stats.delivered,
         restantes: stats.pending, prochaineZone: nextEntry ? villeAtlasZoneTitle(nextEntry) : null,
@@ -292,18 +309,22 @@ async function villeHierarchyCompute(db) {
       const actions = Array.isArray(phase.actions) ? phase.actions : []
       const live = actions.filter(a => a.status === 'live').length
       const ready = actions.filter(a => a.status === 'ready').length
+      const phaseStatut = actions.length && live === actions.length ? 'termine' : (live > 0 ? 'en_cours' : (ready > 0 ? 'planifie' : 'bloque'))
       putProject({
         id: `roadmap:${phase.id}`, parent: null, kind: 'projet', label: phase.label || `Phase ${phase.id}`,
-        source: `feuille de route STARNET v${roadmap.version ?? '—'}`, statut: actions.length && live === actions.length ? 'termine' : (live > 0 ? 'en_cours' : (ready > 0 ? 'planifie' : 'bloque')),
+        source: `feuille de route STARNET v${roadmap.version ?? '—'}`, statut: phaseStatut, etat: phaseStatut, agent: phase.owner || null,
         budget: null, zone: null, echeance: phase.window || null,
         progression: actions.length ? live / actions.length : null,
+        mesure: actions.length ? JSON.stringify({ cible: actions.length, atteint: live, unite: 'actions live' }) : null,
         details: JSON.stringify({ phase: phase.id, gate: phase.gate || null, actions: actions.length, live, ready, statutSource: roadmap.status || null }),
       })
       for (const action of actions) {
+        const actionEtat = action.status === 'live' ? 'termine' : 'planifie'
         putProject({
           id: `roadmap:${phase.id}:${action.id}`, parent: `roadmap:${phase.id}`, kind: 'sous-projet',
-          label: action.label || action.id, source: 'feuille de route STARNET · action', statut: action.status === 'live' ? 'termine' : 'planifie',
+          label: action.label || action.id, source: 'feuille de route STARNET · action', statut: actionEtat, etat: actionEtat, agent: action.owner || null,
           budget: null, zone: null, echeance: phase.window || null, progression: action.status === 'live' ? 1 : null,
+          mesure: action.status ? JSON.stringify({ cible: 1, atteint: action.status === 'live' ? 1 : 0, unite: 'action' }) : null,
           details: JSON.stringify({ owner: action.owner || null, acceptance: action.acceptance || null, statutSource: action.status || null, endpoint: action.endpoint || null }),
         })
       }
@@ -316,14 +337,14 @@ async function villeHierarchyCompute(db) {
       const statut = ['a-decider', 'draft', 'brouillon'].includes(String(m.status || '')) ? 'bloque' : (m.status === 'done' || m.status === 'terminee' ? 'termine' : (m.status === 'active' || m.status === 'en_cours' ? 'en_cours' : 'planifie'))
       putProject({
         id, parent: null, kind: 'projet', label: m.label || m.id || 'Mission ATLAS', source: 'data/atlas/missions.json',
-        statut, budget: hFinite(m.budget), zone: null, echeance: m.deadline || null, progression: null,
+        statut, etat: statut, agent: m.owner || null, budget: hFinite(m.budget), zone: null, echeance: m.deadline || null, progression: null, mesure: null,
         details: JSON.stringify({ objectif: m.objective || null, perimetre: m.scope || null, responsable: m.owner || null, statutSource: m.status || null, provenance: m.provenance || null, note: missionsFile.note || null }),
       })
       const chain = roadmap?.firstMission?.id === m.id && Array.isArray(roadmap.firstMission.chain) ? roadmap.firstMission.chain : []
       chain.forEach((step, i) => {
         putProject({
           id: `${id}:etape:${i}`, parent: id, kind: 'sous-projet', label: String(step), source: 'data/starnet/roadmap.json · firstMission.chain',
-          statut: 'planifie', budget: null, zone: null, echeance: m.deadline || null, progression: null,
+          statut: 'planifie', etat: 'planifie', agent: null, budget: null, zone: null, echeance: m.deadline || null, progression: null, mesure: null,
           details: JSON.stringify({ etape: i + 1, chaine: chain.length }),
         })
       })
@@ -358,19 +379,23 @@ async function villeHierarchyCompute(db) {
     const taskDeliveriesIds = taskDeliveries.map(d => d.id)
     const missionState = hEtiquetteEtat(t.etat)
     const missionStatut = missionState === 'terminee' ? 'terminee' : missionState === 'bloquee' ? 'bloquee' : (missionState === 'en_cours' ? 'en_cours' : 'planifiee')
+    const planLen = Array.isArray(plan) ? plan.length : 0
+    const planOk = Array.isArray(resultats) ? resultats.filter(r => r && r.ok).length : 0
+    const missionMesure = planLen ? JSON.stringify({ cible: planLen, atteint: Array.isArray(resultats) ? planOk : 0, unite: 'sous-tâches', reste: Math.max(0, planLen - (Array.isArray(resultats) ? planOk : 0)) }) : null
     putMission({
       id: missionId, projet: projetId, tache: Number(t.id), label: `Tâche n°${t.id} · ${t.titre || ''}`.trim(),
-      bureau: leadOffice, statut: missionStatut, zone: zone ? JSON.stringify(zone) : null,
+      bureau: leadOffice, statut: missionStatut, etat: missionStatut, agent: leadRole || null, zone: zone ? JSON.stringify(zone) : null,
       source: `ville_edict_taches#${t.id}`, debut: Number(t.cree) || null,
       fin: ['terminee', 'bloquee', 'rejetee'].includes(t.etat) ? (Number(t.maj) || null) : null,
-      resultat: t.rapport || null,
-      details: JSON.stringify({ etat: t.etat, auteur: t.auteur || null, roles: Array.isArray(plan) ? [...new Set(plan.map(p => p.role).filter(Boolean))] : [], sousTaches: Array.isArray(plan) ? plan.length : 0 }),
+      resultat: t.rapport || null, mesure: missionMesure,
+      details: JSON.stringify({ etat: t.etat, auteur: t.auteur || null, roles: Array.isArray(plan) ? [...new Set(plan.map(p => p.role).filter(Boolean))] : [], sousTaches: planLen }),
     })
     putObjective({
       id: `objectif:mission:tache:${t.id}`, mission: missionId, label: 'Sous-tâches de la mission',
-      cible: Array.isArray(plan) && plan.length ? plan.length : null,
-      atteint: Array.isArray(plan) && plan.length ? (Array.isArray(resultats) ? resultats.filter(r => r && r.ok).length : null) : null,
+      cible: planLen ? planLen : null,
+      atteint: planLen ? (Array.isArray(resultats) ? planOk : null) : null,
       unite: 'sous-tâches', source: `trace de la tâche n°${t.id}`,
+      etat: missionStatut, agent: leadRole || null, zone: zone ? JSON.stringify(zone) : null, mesure: missionMesure,
     })
     const leadBureau = leadRole ? (charById.get(leadRole)?.office || null) : null
     const parentTaskId = `tache:${t.id}`
@@ -381,7 +406,7 @@ async function villeHierarchyCompute(db) {
       source: taskDeliveries[0]?.sourceKey || null, livraison: taskDeliveriesIds[0] || null,
       livraisons: JSON.stringify(taskDeliveriesIds), debut: Number(t.cree) || null,
       fin: ['terminee', 'bloquee', 'rejetee'].includes(t.etat) ? (Number(t.maj) || null) : null,
-      resultat: t.rapport || null,
+      resultat: t.rapport || null, mesure: hMesureDeLivraison(taskDeliveries[0]),
     })
     if (!Array.isArray(plan)) continue
     plan.forEach((item, index) => {
@@ -409,6 +434,7 @@ async function villeHierarchyCompute(db) {
         zone: roleZone ? JSON.stringify(roleZone) : null, source: sourceKey,
         livraison: roleDeliveries[0]?.id || null, livraisons: JSON.stringify(roleDeliveries.map(d => d.id)),
         debut: Number(t.cree) || null, fin: finMs, resultat: result?.texte ? String(result.texte).slice(0, 1800) : null,
+        mesure: hMesureDeLivraison(roleDeliveries[0]),
       })
     })
   }
@@ -436,18 +462,22 @@ async function villeHierarchyCompute(db) {
       const lastAt = officeDeliveries.length ? Math.max(...officeDeliveries.map(d => d.at).filter(Boolean)) : null
       const missionId = `mission:atlas:${stats.code}:${office}`
       const statut = remaining === 0 ? 'terminee' : (recent || openTaskCountries.has(stats.code) ? 'en_cours' : 'bloquee')
+      const zoneJson = JSON.stringify(zone)
+      const mesureJson = JSON.stringify({ cible: target, atteint: reached, unite: 'mesures', reste: remaining })
       putMission({
         id: missionId, projet: `atlas:pays:${stats.code}`, tache: null,
         label: `Mesurer ${stats.name} · ${hOfficeLabel(org, office) || office}`,
-        bureau: office, statut, zone: JSON.stringify(zone), source: 'catalogue ATLAS · mesures par bureau',
+        bureau: office, statut, etat: statut, agent: null, zone: zoneJson, source: 'catalogue ATLAS · mesures par bureau',
         debut: firstAt, fin: remaining === 0 ? lastAt : null,
         resultat: remaining === 0 ? `${reached}/${target} mesures livrées` : `${remaining} mesure(s) restante(s) sur ${target}`,
+        mesure: mesureJson,
         details: JSON.stringify({ pays: stats.code, bureau: office, cible: target, atteint: reached, restant: remaining }),
       })
       putObjective({
         id: `objectif:mission:atlas:${stats.code}:${office}`, mission: missionId,
         label: `Mesures ${stats.name} · ${hOfficeLabel(org, office) || office}`,
         cible: target, atteint: reached, unite: 'mesures', source: 'catalogue ATLAS',
+        etat: statut, agent: null, zone: zoneJson, mesure: mesureJson,
       })
     }
   }
@@ -460,26 +490,26 @@ async function villeHierarchyApply(db, data) {
     await sql(db, `DELETE FROM ${table}`).run()
   }
   const g = data.goal
-  await sql(db, 'INSERT INTO ville_hierarchie_objectif(id,label,cible,atteint,unite,source,maj) VALUES(?,?,?,?,?,?,?)',
-    g.id, g.label, g.cible, g.atteint, g.unite, g.source, g.maj).run()
+  await sql(db, 'INSERT INTO ville_hierarchie_objectif(id,label,cible,atteint,unite,source,maj,parent,etat,agent,zone,mesure) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+    g.id, g.label, g.cible, g.atteint, g.unite, g.source, g.maj, g.parent ?? null, g.etat ?? null, g.agent ?? null, g.zone ?? null, g.mesure ?? null).run()
   for (const p of data.projects) {
-    await sql(db, `INSERT INTO ville_hierarchie_projets(id,parent,kind,label,source,statut,budget,zone,echeance,progression,details,maj)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-      p.id, p.parent, p.kind, p.label, p.source, p.statut, p.budget, p.zone, p.echeance, p.progression, p.details, p.maj).run()
+    await sql(db, `INSERT INTO ville_hierarchie_projets(id,parent,kind,label,source,statut,budget,zone,echeance,progression,details,maj,etat,agent,mesure)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      p.id, p.parent, p.kind, p.label, p.source, p.statut, p.budget, p.zone, p.echeance, p.progression, p.details, p.maj, p.etat ?? p.statut ?? null, p.agent ?? null, p.mesure ?? null).run()
   }
   for (const m of data.missions) {
-    await sql(db, `INSERT INTO ville_hierarchie_missions(id,projet,tache,label,bureau,statut,zone,source,debut,fin,resultat,details,maj)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      m.id, m.projet, m.tache, m.label, m.bureau, m.statut, m.zone, m.source, m.debut, m.fin, m.resultat, m.details, m.maj).run()
+    await sql(db, `INSERT INTO ville_hierarchie_missions(id,projet,tache,label,bureau,statut,zone,source,debut,fin,resultat,details,maj,etat,agent,mesure)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      m.id, m.projet, m.tache, m.label, m.bureau, m.statut, m.zone, m.source, m.debut, m.fin, m.resultat, m.details, m.maj, m.etat ?? m.statut ?? null, m.agent ?? null, m.mesure ?? null).run()
   }
   for (const o of data.objectives) {
-    await sql(db, 'INSERT INTO ville_hierarchie_objectifs(id,mission,label,cible,atteint,unite,source,maj) VALUES(?,?,?,?,?,?,?,?)',
-      o.id, o.mission, o.label, o.cible, o.atteint, o.unite, o.source, o.maj).run()
+    await sql(db, 'INSERT INTO ville_hierarchie_objectifs(id,mission,label,cible,atteint,unite,source,maj,etat,agent,zone,mesure) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      o.id, o.mission, o.label, o.cible, o.atteint, o.unite, o.source, o.maj, o.etat ?? null, o.agent ?? null, o.zone ?? null, o.mesure ?? null).run()
   }
   for (const w of data.works) {
-    await sql(db, `INSERT INTO ville_hierarchie_taches(id,mission,parent,kind,tache,ordre,label,etat,agent,bureau,zone,source,livraison,livraisons,debut,fin,resultat,maj)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      w.id, w.mission, w.parent, w.kind, w.tache, w.ordre, w.label, w.etat, w.agent, w.bureau, w.zone, w.source, w.livraison, w.livraisons, w.debut, w.fin, w.resultat, w.maj).run()
+    await sql(db, `INSERT INTO ville_hierarchie_taches(id,mission,parent,kind,tache,ordre,label,etat,agent,bureau,zone,source,livraison,livraisons,debut,fin,resultat,maj,mesure)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      w.id, w.mission, w.parent, w.kind, w.tache, w.ordre, w.label, w.etat, w.agent, w.bureau, w.zone, w.source, w.livraison, w.livraisons, w.debut, w.fin, w.resultat, w.maj, w.mesure ?? null).run()
   }
 }
 
@@ -508,15 +538,19 @@ async function villeHierarchyEnsure(db, { force = false } = {}) {
 
 function hRowProject(r) {
   if (!r) return null
-  return { ...r, zone: hStoredZone(r.zone), details: hParse(r.details, null) }
+  return { ...r, etat: r.etat || r.statut || null, agent: r.agent || null, zone: hStoredZone(r.zone), mesure: hParse(r.mesure, null), details: hParse(r.details, null) }
 }
 function hRowMission(r) {
   if (!r) return null
-  return { ...r, zone: hStoredZone(r.zone), details: hParse(r.details, null) }
+  return { ...r, parent: r.projet || null, etat: r.etat || r.statut || null, agent: r.agent || null, zone: hStoredZone(r.zone), mesure: hParse(r.mesure, null), details: hParse(r.details, null) }
+}
+function hRowObjective(r) {
+  if (!r) return null
+  return { ...r, parent: r.mission || null, etat: r.etat || null, agent: r.agent || null, zone: hStoredZone(r.zone), mesure: hParse(r.mesure, null) }
 }
 function hRowWork(r) {
   if (!r) return null
-  return { ...r, zone: hStoredZone(r.zone), livraisons: hParse(r.livraisons, []), details: hParse(r.details, null) }
+  return { ...r, etat: r.etat || null, agent: r.agent || null, zone: hStoredZone(r.zone), livraisons: hParse(r.livraisons, []), mesure: hParse(r.mesure, null), details: hParse(r.details, null) }
 }
 
 async function villeHierarchyMaps(db) {
@@ -527,10 +561,11 @@ async function villeHierarchyMaps(db) {
     sql(db, 'SELECT * FROM ville_hierarchie_objectifs ORDER BY id').all(),
     sql(db, 'SELECT * FROM ville_hierarchie_taches ORDER BY COALESCE(tache,0) DESC, ordre, id').all(),
   ])
-  const goal = goals.results?.[0] || null
+  const goalRaw = goals.results?.[0] || null
+  const goal = goalRaw ? { ...goalRaw, parent: goalRaw.parent ?? null, etat: goalRaw.etat ?? null, agent: goalRaw.agent ?? null, zone: hStoredZone(goalRaw.zone), mesure: hParse(goalRaw.mesure, null) } : null
   const projects = new Map((pRows.results || []).map(r => [r.id, hRowProject(r)]))
   const missions = new Map((mRows.results || []).map(r => [r.id, hRowMission(r)]))
-  const objectives = new Map((oRows.results || []).map(r => [r.id, r]))
+  const objectives = new Map((oRows.results || []).map(r => [r.id, hRowObjective(r)]))
   const works = new Map((wRows.results || []).map(r => [r.id, hRowWork(r)]))
   const missionByTache = new Map()
   for (const m of missions.values()) if (m.tache != null) missionByTache.set(Number(m.tache), m)
@@ -551,15 +586,8 @@ async function villeHierarchyMaps(db) {
   return { goal, projects, missions, objectives, works, missionByTache, workByTache, subtaskByTacheAgent, objectiveByMission }
 }
 
-function villeHierarchyForDelivery(d, ctx) {
-  const hier = ctx?.hier
+function villeHierarchyChainFor(hier, mission, work = null, subtask = null) {
   if (!hier) return null
-  const taskId = d?.task?.id != null ? Number(d.task.id) : null
-  const agentId = d?.agent?.id || ''
-  let mission = taskId != null ? hier.missionByTache.get(taskId) || null : null
-  if (!mission && d?.zone?.country) mission = hier.missions.get(`mission:atlas:${d.zone.country}:${d.bureau?.id || ''}`) || null
-  const work = taskId != null ? hier.workByTache.get(taskId) || null : null
-  const subtask = taskId != null && agentId ? hier.subtaskByTacheAgent.get(`${taskId}|${agentId}`) || null : null
   const project = mission ? hier.projects.get(mission.projet) || null : null
   const subproject = project && project.kind === 'sous-projet' ? project : null
   const rootProject = subproject && subproject.parent ? hier.projects.get(subproject.parent) || null : project
@@ -573,6 +601,18 @@ function villeHierarchyForDelivery(d, ctx) {
     task: work ? { id: work.id, tache: work.tache, label: work.label } : null,
     subtask: subtask ? { id: subtask.id, label: subtask.label } : null,
   }
+}
+
+function villeHierarchyForDelivery(d, ctx) {
+  const hier = ctx?.hier
+  if (!hier) return null
+  const taskId = d?.task?.id != null ? Number(d.task.id) : null
+  const agentId = d?.agent?.id || ''
+  let mission = taskId != null ? hier.missionByTache.get(taskId) || null : null
+  if (!mission && d?.zone?.country) mission = hier.missions.get(`mission:atlas:${d.zone.country}:${d.bureau?.id || ''}`) || null
+  const work = taskId != null ? hier.workByTache.get(taskId) || null : null
+  const subtask = taskId != null && agentId ? hier.subtaskByTacheAgent.get(`${taskId}|${agentId}`) || null : null
+  return villeHierarchyChainFor(hier, mission, work, subtask)
 }
 
 function villeHierarchyCrumbs(hier, projectId, missionId, taskId) {
@@ -704,13 +744,14 @@ async function villeHierarchyView(db) {
 function villeHierarchySummary(hier) {
   if (!hier) return { goal: null, projects: [], missions: [], counts: null }
   const compactProject = p => ({
-    id: p.id, parent: p.parent, kind: p.kind, label: p.label, statut: p.statut,
-    budget: p.budget, zone: p.zone, echeance: p.echeance, progression: p.progression,
-    source: p.source, details: p.details,
+    id: p.id, parent: p.parent, kind: p.kind, label: p.label, statut: p.statut, etat: p.etat,
+    agent: p.agent, budget: p.budget, zone: p.zone, echeance: p.echeance, progression: p.progression,
+    mesure: p.mesure, source: p.source, details: p.details,
   })
   const compactMission = m => ({
-    id: m.id, projet: m.projet, tache: m.tache, label: m.label, bureau: m.bureau,
-    statut: m.statut, zone: m.zone, debut: m.debut, fin: m.fin, resultat: m.resultat,
+    id: m.id, parent: m.parent, projet: m.projet, tache: m.tache, label: m.label, bureau: m.bureau,
+    statut: m.statut, etat: m.etat, agent: m.agent, zone: m.zone, mesure: m.mesure,
+    debut: m.debut, fin: m.fin, resultat: m.resultat,
   })
   return {
     goal: hier.goal,

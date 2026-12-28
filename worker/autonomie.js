@@ -196,17 +196,20 @@ async function villeAutonomieLog(db, d = {}) {
   const at = Number.isFinite(d.at) ? d.at : Date.now()
   const acteur = String(d.acteur || 'taizi')
   let acteurNom = d.acteur_nom || null
-  if (!acteurNom) {
-    const ch = await getPersonnage(db, acteur).catch(() => null)
-    acteurNom = ch?.name || acteur
+  let acteurCh = null
+  if (!acteurNom || !d.bureau) {
+    acteurCh = await getPersonnage(db, acteur).catch(() => null)
+    if (!acteurNom) acteurNom = acteurCh?.name || acteur
   }
+  // Le bureau d'une décision est celui du bureau réel de son acteur quand il n'est pas fourni.
+  const bureau = d.bureau || autonomieEffectiveOffice(acteurCh) || null
   // Toute décision porte son effet réel : ce que l'écriture en base vient de changer.
   const effet = d.effet !== undefined ? d.effet
     : d.apres !== undefined ? d.apres
       : { action: String(d.action || 'action'), cible: d.cible != null ? String(d.cible) : null, statut: d.statut || 'appliquee' }
   const ins = await sql(db, `INSERT INTO ville_autonomie_decisions(cycle,at,acteur,acteur_nom,categorie,bureau,action,cible,cible_label,motif,declencheur,avant,apres,effet,ref_tache,ref_mission,ref_projet,ref_zone,ref_livraison,statut,maj)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    d.cycle ?? null, at, acteur, acteurNom, d.categorie || null, d.bureau || null, String(d.action || 'action'),
+    d.cycle ?? null, at, acteur, acteurNom, d.categorie || null, bureau, String(d.action || 'action'),
     d.cible != null ? String(d.cible).slice(0, 200) : null, d.cible_label != null ? String(d.cible_label).slice(0, 240) : null,
     String(d.motif || '—').slice(0, 800), autonomieJsonSafe(d.declencheur), autonomieJsonSafe(d.avant), autonomieJsonSafe(d.apres),
     autonomieJsonSafe(effet),
@@ -216,7 +219,7 @@ async function villeAutonomieLog(db, d = {}) {
   if (id % 100 === 0) {
     await autonomieRun(db, `DELETE FROM ville_autonomie_decisions WHERE id NOT IN (SELECT id FROM ville_autonomie_decisions ORDER BY id DESC LIMIT 4000)`)
   }
-  return { id, at, at_iso: villeAutonomieIso(at), acteur, acteur_nom: acteurNom, categorie: d.categorie || null, bureau: d.bureau || null, action: d.action, cible: d.cible != null ? String(d.cible) : null, cible_label: d.cible_label || null, motif: String(d.motif || '—'), declencheur: d.declencheur ?? null, avant: d.avant ?? null, apres: d.apres ?? null, effet, ref_tache: d.ref_tache ?? null, ref_mission: d.ref_mission ?? null, ref_projet: d.ref_projet ?? null, ref_zone: d.ref_zone ?? null, ref_livraison: d.ref_livraison ?? null, statut: d.statut || 'appliquee' }
+  return { id, at, at_iso: villeAutonomieIso(at), acteur, acteur_nom: acteurNom, categorie: d.categorie || null, bureau, action: d.action, cible: d.cible != null ? String(d.cible) : null, cible_label: d.cible_label || null, motif: String(d.motif || '—'), declencheur: d.declencheur ?? null, avant: d.avant ?? null, apres: d.apres ?? null, effet, ref_tache: d.ref_tache ?? null, ref_mission: d.ref_mission ?? null, ref_projet: d.ref_projet ?? null, ref_zone: d.ref_zone ?? null, ref_livraison: d.ref_livraison ?? null, statut: d.statut || 'appliquee' }
 }
 
 // ── Besoins réels : files, zones non couvertes, missions sans agent, tâches bloquées, budgets ──

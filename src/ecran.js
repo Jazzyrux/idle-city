@@ -127,6 +127,24 @@ function linkRow(kind, id, label, sub = '') {
 function gotoCard(target, label, value) {
   return `<button type="button" class="card" data-ecran-goto="${esc(target)}"><small>${esc(label)}</small><b>${esc(value)}</b></button>`
 }
+function mesureShort(m) {
+  if (!m || typeof m !== 'object') return DASH
+  if (fin(m.atteint) || fin(m.cible)) return `${m.atteint != null ? numDash(m.atteint) : DASH}/${m.cible != null ? numDash(m.cible) : DASH} ${m.unite || ''}`.trim()
+  if (m.valeur != null) return `${m.valeur}${m.unite ? ' ' + m.unite : ''}`
+  return m.unite ? String(m.unite) : DASH
+}
+// Accès partagé vers la même hiérarchie réelle : objectif d'ensemble -> projets -> missions -> tâches.
+function hierarchyJump(d) {
+  const h = d?.hierarchie, g = h?.goal
+  if (!g?.id) return ''
+  const c = h.counts || {}
+  return `<article class="ecranCard" id="ecranHierarchie">
+    <small>Hiérarchie réelle du travail</small>
+    <h3>${esc(dash(g.label))}</h3>
+    <p class="ecranMeta">${esc(countDash(c.projets))} projet(s) · ${esc(countDash(c.sousProjets))} sous-projet(s) · ${esc(countDash(c.missions))} mission(s) · ${esc(countDash(c.objectifs))} objectif(s) · ${esc(countDash(c.taches))} tâche(s) · ${esc(countDash(c.sousTaches))} sous-tâche(s) · ${esc(mesureShort(g.mesure))}</p>
+    <div class="ecranTags"><button type="button" class="ecranChip" data-fiche="goal:${esc(g.id)}">Objectif d’ensemble et chaîne complète</button><button type="button" class="ecranChip" data-ecran-tab="objectifs">Vue Objectifs</button></div>
+  </article>`
+}
 
 // ── Onglet Production : livraisons, zones, agents, pièces et OUTBOX ──
 function productionView(d) {
@@ -149,6 +167,7 @@ function productionView(d) {
   <h3 id="ecranDeliveries">Dernières livraisons utiles</h3>
   <div class="ecranList">${deliveryList.slice(0, 12).map(deliveryRow).join('') || empty('Aucune livraison récente lue pour le moment.')}</div>
   <p class="ecranMeta">Dernière livraison : ${esc(lastDeliveredAt ? whenDash(lastDeliveredAt) : DASH)}${cycle ? ` · dernier cycle ${esc(dash(cycle.titre || (cycle.id != null ? 'n°' + cycle.id : null)))} · ${esc(clockDash(cycle.at))}` : ''}</p>
+  ${hierarchyJump(d)}
   <section class="ecranCards">
     ${gotoCard('#ecranDeliveries', 'Livraisons', countDash(deliveries))}
     ${gotoCard('#ecranZones', 'Zones livrées', countDash(zonesCount))}
@@ -280,6 +299,9 @@ function objectifsView(d) {
   const subs = projects.filter(p => p.parent != null)
   const missions = Array.isArray(h?.missions) ? h.missions : []
   const objectives = Array.isArray(h?.objectives) ? h.objectives : []
+  const missionByObjective = new Map(missions.map(m => [m.id, m]))
+  const missionsShown = [...missions].sort((a, b) => (a.tache != null ? 0 : 1) - (b.tache != null ? 0 : 1))
+  const objectivesShown = [...objectives].sort((a, b) => (missionByObjective.get(a.mission)?.tache != null ? 0 : 1) - (missionByObjective.get(b.mission)?.tache != null ? 0 : 1))
   const phases = Array.isArray(roadmap?.phases) ? roadmap.phases : []
   return `
   <article class="ecranCard">
@@ -288,6 +310,7 @@ function objectifsView(d) {
     <p class="ecranBig">${esc(numDash(g?.atteint))} / ${esc(numDash(g?.cible))} ${esc(dash(g?.unite))}</p>
     <progress value="${fin(g?.atteint) ? g.atteint : 0}" max="${fin(g?.cible) && g.cible > 0 ? g.cible : 1}" aria-label="Avancement de l’objectif d’ensemble"></progress>
     <p class="ecranMeta">${pct != null ? esc(progressPct(pct)) + ' · ' : ''}restant ${esc(numDash(rest))} · ${esc(dash(g?.source))}</p>
+    <p class="ecranMeta">État ${esc(g?.etat ? hierarchyState(g.etat) : DASH)} · responsable ${esc(dash(g?.agent))} · zone ${esc(g?.zone ? zoneName(g.zone) : DASH)} · mesure ${esc(mesureShort(g?.mesure))}</p>
     <div class="ecranTags">${g?.id ? `<button type="button" class="ecranChip" data-fiche="goal:${esc(g.id)}">Fiche de l’objectif</button><button type="button" class="ecranChip" data-open-organisation="goal:${esc(g.id)}">Explorer l’organisation</button>` : ''}</div>
   </article>
   <article class="ecranCard">
@@ -306,12 +329,12 @@ function objectifsView(d) {
     ${gotoCard('#ecranTaches', 'Sous-tâches', countDash(c.sousTaches))}
   </section>
   <h3 id="ecranProjects">Projets</h3>
-  <div class="ecranList">${roots.slice(0, 20).map(p => linkRow('project', p.id, p.label, `${hierarchyState(p.statut)} · ${progressPct(p.progression)} · budget ${budgetDash(p.budget)}${p.zone?.key ? ' · ' + zoneName(p.zone) : ''}`)).join('') || empty('Aucun projet réel.')}</div>
-  ${subs.length ? `<details class="ecranDetails" id="ecranSubprojects"><summary>Sous-projets · ${esc(countDash(subs.length))}</summary><div class="ecranList">${subs.slice(0, 60).map(p => linkRow('subproject', p.id, p.label, `${hierarchyState(p.statut)} · ${progressPct(p.progression)}`)).join('')}</div></details>` : ''}
+  <div class="ecranList">${roots.slice(0, 20).map(p => linkRow('project', p.id, p.label, `${hierarchyState(p.etat || p.statut)} · resp. ${dash(p.agent)} · mesure ${mesureShort(p.mesure)} · ${progressPct(p.progression)} · budget ${budgetDash(p.budget)}${p.zone?.key ? ' · ' + zoneName(p.zone) : ''}`)).join('') || empty('Aucun projet réel.')}</div>
+  ${subs.length ? `<details class="ecranDetails" id="ecranSubprojects"><summary>Sous-projets · ${esc(countDash(subs.length))}</summary><div class="ecranList">${subs.slice(0, 60).map(p => linkRow('subproject', p.id, p.label, `${hierarchyState(p.etat || p.statut)} · resp. ${dash(p.agent)} · mesure ${mesureShort(p.mesure)}`)).join('')}</div></details>` : ''}
   <h3 id="ecranMissions">Missions</h3>
-  <div class="ecranList">${missions.slice(0, 30).map(m => linkRow('mission', m.id, m.label, `${hierarchyState(m.statut)}${m.bureau ? ' · bureau ' + dash(m.bureau) : ''}${m.resultat ? ' · ' + String(m.resultat).slice(0, 90) : ''}`)).join('') || empty('Aucune mission réelle.')}</div>
+  <div class="ecranList">${missionsShown.slice(0, 30).map(m => linkRow('mission', m.id, m.label, `${hierarchyState(m.etat || m.statut)} · resp. ${dash(m.agent)} · mesure ${mesureShort(m.mesure)}${m.bureau ? ' · bureau ' + dash(m.bureau) : ''}${m.resultat ? ' · ' + String(m.resultat).slice(0, 90) : ''}`)).join('') || empty('Aucune mission réelle.')}</div>
   <h3 id="ecranObjectives">Objectifs mesurés</h3>
-  <div class="ecranList">${objectives.slice(0, 24).map(o => linkRow('objective', o.id, o.label, `${numDash(o.atteint)} / ${numDash(o.cible)} ${dash(o.unite)} · ${dash(o.source)}`)).join('') || empty('Aucun objectif mesuré.')}</div>
+  <div class="ecranList">${objectivesShown.slice(0, 24).map(o => linkRow('objective', o.id, o.label, `${numDash(o.atteint)} / ${numDash(o.cible)} ${dash(o.unite)} · resp. ${dash(o.agent)}${o.zone?.key ? ' · ' + zoneName(o.zone) : ''} · ${dash(o.source)}`)).join('') || empty('Aucun objectif mesuré.')}</div>
   <h3 id="ecranTaches">Tâches et sous-tâches</h3>
   <div class="ecranList">${taches.slice(0, 20).map(t => {
     const plan = Array.isArray(t.plan) ? t.plan : []
@@ -340,6 +363,7 @@ function bureauxView(d) {
   const buildings = []
   for (const b of bureaux) if (b.building && !buildings.some(x => x.name === b.building)) buildings.push({ name: b.building, bureaux: bureaux.filter(x => x.building === b.building) })
   return `
+  ${hierarchyJump(d)}
   <h3 id="ecranBureaux">Bureaux · ${esc(countDash(hasBureaux ? bureaux.length : null))}</h3>
   <div class="ecranList">${bureaux.map(b => {
     const pb = prodBureaux.get(b.id)
@@ -374,13 +398,13 @@ function bureauxView(d) {
 
 // ── Onglet Décisions autonomes : vue réelle partagée (autonomie.js) ──
 function decisionsView(d) {
-  return autonomieViewHtml(d.autonomie, { filtre: ecranState.filtre, error: ecranState.error, loading: ecranState.loading })
+  return autonomieViewHtml(d.autonomie, { filtre: ecranState.filtre, error: ecranState.error, loading: ecranState.loading, hierarchie: d.hierarchie })
 }
 
 // Rendu pur d'un onglet à partir des données d'API : testable sans navigateur.
 export function ecranView(tab, data, ui = {}) {
   const d = data || {}
-  if (tab === 'activite') return activiteViewHtml(d.activite, { nature: ui?.nature || 'tous', ordre: ui?.ordre || null, taches: d.taches })
+  if (tab === 'activite') return activiteViewHtml(d.activite, { nature: ui?.nature || 'tous', ordre: ui?.ordre || null, taches: d.taches, hierarchie: d.hierarchie })
   if (tab === 'globe') return globeView(d)
   if (tab === 'objectifs') return objectifsView(d)
   if (tab === 'bureaux') return bureauxView(d)

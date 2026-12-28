@@ -466,7 +466,7 @@ dialog#ecranAir *{box-sizing:border-box}
 .ecranItem b{font-size:12.5px;color:#eafaf7;overflow-wrap:anywhere}
 .ecranTags{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
 .ecranTag{display:inline-block;padding:3px 8px;border-radius:999px;background:#173d4a;color:#a6efd8;font-size:11px;white-space:nowrap}
-.ecranChip{display:inline-flex;align-items:center;min-height:44px;padding:6px 11px;border-radius:22px;border:1px solid #335364;background:#12303f;color:#dff8f8;font:600 12px system-ui;cursor:pointer;text-align:left}
+.ecranChip{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:6px 11px;border-radius:22px;border:1px solid #335364;background:#12303f;color:#dff8f8;font:600 12px system-ui;cursor:pointer;text-align:left}
 .ecranChip:hover{border-color:#8ff0cf}
 .ecranEmpty{margin:0;padding:10px;border:1px dashed #2b5a66;border-radius:11px;color:#9fc6c7;font-size:12.5px;text-align:center}
 .ecranDetails{background:#0c2431;border:1px solid #274653;border-radius:12px;padding:6px 10px}
@@ -696,7 +696,7 @@ body.inside #note{top:calc(max(8px,env(safe-area-inset-top)) + 116px)}
 .actLotEtat-en_cours{color:#ffe0a3}
 .actLotEtat-attribue{color:#a8d8ff}
 .actPartActions{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
-.actPartActions .ecranChip{min-height:36px}
+.actPartActions .ecranChip{min-height:44px}
 .actLinks{display:flex;flex-wrap:wrap;gap:6px}
 .actPartDetail{display:grid;gap:5px;padding:8px;border:1px solid #3d8b7d;border-radius:12px;background:#0d2a36}
 .actPoints{margin:2px 0 0;padding-left:18px;display:grid;gap:4px;font-size:12px;color:#d6eeea}

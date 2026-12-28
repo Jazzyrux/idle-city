@@ -128,16 +128,20 @@ async function villeEdictAutonomousCycle(db, env = {}) {
         source: plan.source?.file || null, releve: plan.source?.releve || null,
       }
       const motifSansEffet = `zones en attente ${plan.pending.length}, mesures manquantes ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)}, sources non intégrées ${needs.sourcesNonIntegrees.length}, tâches d’agent ouvertes ${needs.tachesOuvertes.length}, tâches à reprendre ${actionnables.tachesAReprendre}, tâches bloquées actionnables ${actionnables.tachesBloquees}, affectations RH possibles ${actionnables.rhAffectationsPossibles}`
+      const complet = !plan.pending.length && !needs.sourcesNonIntegrees.length && !actionnables.tachesAgentsOuvertes && !actionnables.tachesAReprendre && !actionnables.tachesBloquees && !actionnables.rhAffectationsPossibles
+      const msgComplet = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.zones} zones dans ${plan.countries.length} pays (${plan.countries.join(', ')}) et ${plan.themes.length} thèmes (${plan.themes.join(', ')}) balayés — sources ${plan.files.join(' ; ')}, relevés du ${plan.dates.join(', ')}. Toutes les zones et tous les thèmes découverts sont déjà livrés ; aucun compteur interne produit.`
+      const msgBase = complet ? msgComplet : `Passe sans effet : ${motifSansEffet}.`
       const arretAvant = await villeAutonomieGetEtat(db, 'boucle_arret', null)
       if (arretAvant?.active) {
         const compteurs = await villeAutonomieCompteurs(db)
-        return { ok: true, nothing: true, sansEffet: true, dejaArrete: true, arret: arretAvant, compteurs, actionnable: declencheur, message: arretAvant.motif || motifSansEffet }
+        return { ok: true, nothing: true, sansEffet: true, dejaArrete: true, arret: arretAvant, compteurs, actionnable: declencheur, source: plan.source, date: plan.source?.releve, message: arretAvant.motif || msgBase }
       }
       const passe = await villeAutonomiePasseSansEffet(db, { now: Date.now(), declencheur, motif: motifSansEffet })
       return {
         ok: true, nothing: true, sansEffet: true, passe: 'sans_effet', arret: passe.arret,
         compteurs: passe.compteurs, seuil: passe.seuil, actionnable: declencheur,
-        message: passe.arret?.motif || `Passe sans effet : ${motifSansEffet}.`,
+        source: plan.source, date: plan.source?.releve,
+        message: passe.arret?.motif ? `${msgBase} ${passe.arret.motif}` : msgBase,
       }
     }
 
@@ -477,8 +481,14 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       effet: { tache: taskId, audite: true, livraisons: livraisons.length, taches: resultats.length, nuit: true },
     }).catch(() => {})
     const echanges = await villeAgentEchangesCycle(db, env, { cycleId: autoCycleId }).catch(() => ({ echanges: [] }))
+    // Dernière zone livrée : la passe utile constate la couverture complète (aucune passe vide écrite).
+    let couvertureComplete = false
+    if (plan.pending.length <= 1) {
+      try { couvertureComplete = (await villeEdictPlanMissing(db)).pending.length === 0 } catch {}
+    }
+    const rappelCouverture = couvertureComplete ? ' Rien de neuf restant : toutes les zones et thèmes découverts sont déjà livrés.' : ''
     const rhCount = (rh.decisions?.length || 0) + 1
-          const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport} ${auditLine}${rhCount ? ` Décisions autonomes : ${rhCount}.` : ''}${echanges.echanges?.length ? ` Échanges entre agents : ${echanges.echanges.length}.` : ''}`
+          const body = `Taizi · cycle autonome (${new Date(started).toLocaleString('fr-FR')}) · Tâche n°${taskId} : ${rapport} ${auditLine}${rhCount ? ` Décisions autonomes : ${rhCount}.` : ''}${echanges.echanges?.length ? ` Échanges entre agents : ${echanges.echanges.length}.` : ''}${rappelCouverture}`
     const creationsRh = rh.creations || []
     const autonome = { decisions: rhCount, promotions: rh.promotions || 0, sanctions: rh.sanctions || 0, affectations: rh.affectations || 0, mutations: rh.mutations || 0, creations: creationsRh.length, escalatees: reprise.escalades.length, refus: rh.refus || 0 }
     await villeEdictCycleFeed(db, body, { cycle: true, autonome: true, tache: taskId, region: next?.zone?.region || null, pays: next?.zone?.country || null, livraisons: livraisons.map(l => l.id), travaux: livraisons.map(l => l.id), creation: creationsRh.length ? creationsRh[0] : null, rh: autonome })

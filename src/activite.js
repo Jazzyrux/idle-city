@@ -52,6 +52,8 @@ function itemActions(it) {
   const out = []
   if (it.ref?.kind === 'ordre' && it.ref.id != null) out.push(`<button type="button" class="ecranChip" data-ordre-open="${esc(it.ref.id)}">Voir l’ordre</button>`)
   else if (it.ref?.kind === 'tache_agent' && it.ref.ordre != null) out.push(`<button type="button" class="ecranChip" data-ordre-open="${esc(it.ref.ordre)}">Voir l’ordre</button>`)
+  const tacheId = it.ref?.kind === 'ordre' ? it.ref.id : (it.ref?.kind === 'tache_agent' ? it.ref.ordre : null)
+  if (tacheId != null) out.push(`<button type="button" class="ecranChip" data-fiche="task:${esc(tacheId)}">Hiérarchie</button>`)
   const a = Array.isArray(it.agents) ? it.agents[0] : null
   if (a?.id) out.push(`<button type="button" class="ecranChip" data-fiche="agent:${esc(a.id)}">Agent ${esc(dash(a.name))}</button>`)
   if (it.zone) out.push(`<span class="ecranTag">Zone · ${esc(it.zone)}</span>`)
@@ -193,6 +195,7 @@ function ordreDetailHtml(d, opts) {
       ${texte ? `<details class="ecranDetails"><summary>Lire l’ordre entier · ${esc(countDash(String(texte).length))} caractères</summary><pre class="actTexte">${esc(texte)}</pre></details>` : ''}
       ${fullTrace}
       <div class="ecranTags">
+        ${id != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(id)}">Tâche dans la hiérarchie</button>` : ''}
         <button type="button" class="ecranChip" data-ecran-tab="objectifs">Objectifs et hiérarchie</button>
         <button type="button" class="ecranChip" data-ecran-tab="bureaux">Bureaux et agents</button>
         <button type="button" class="ecranChip" data-ordre-ouvrir>Ordonner à Taizi</button>
@@ -216,6 +219,9 @@ export function activiteViewHtml(act, opts = {}) {
   const filtres = travail.filter(it => nature === 'tous' || it.nature === nature)
   const derniere = a.derniereLivraison || null
   const tasks = Array.isArray(opts?.taches?.taches) ? opts.taches.taches : []
+  const hier = opts?.hierarchie
+  const hg = hier?.goal
+  const hc = hier?.counts || {}
   const ordres = travail.filter(it => it.ref?.kind === 'ordre').slice(0, 6)
 
   const natureBtn = (id, label, n) => `<button type="button" data-activite-nature="${esc(id)}" aria-pressed="${nature === id}">${esc(label)} <b>${esc(countDash(n))}</b></button>`
@@ -233,6 +239,7 @@ export function activiteViewHtml(act, opts = {}) {
       <div class="ecranList">${cahierParts.map(p => partRow(cahier.id, p)).join('') || `<p class="ecranEmpty">Aucun lot attribué pour le moment : ${DASH}</p>`}</div>
       <div class="ecranTags">
         <button type="button" class="ecranChip" data-ordre-open="${esc(cahier.id)}">Lire l’ordre entier et ses parts</button>
+        <button type="button" class="ecranChip" data-fiche="task:${esc(cahier.id)}">Hiérarchie de l’ordre</button>
         <button type="button" class="ecranChip" data-ecran-tab="objectifs">Suivi dans Objectifs</button>
       </div>
     </article>` : `${caviard || `<article class="ecranCard"><div class="ecranItemTop"><span class="actBadge actBadge-missionne">Ordre remis à Taizi</span><span class="ecranTag">${DASH}</span></div><p class="ecranEmpty">Aucun cahier remis pour le moment. Le prochain ordre long apparaîtra ici avec ses étapes reçu → découpé → attribué.</p><div class="ecranTags"><button type="button" class="ecranChip" data-ordre-ouvrir>Ordonner à Taizi</button></div></article>`}`
@@ -255,6 +262,7 @@ export function activiteViewHtml(act, opts = {}) {
     ${gotoCard('#actDerniere', 'Dernière livraison', derniere ? dash(derniere.value ?? '—') + (derniere.unit ? ' ' + derniere.unit : '') : DASH)}
   </section>
   <p class="ecranMeta">Activité réelle lue ${esc(clockDash(a.at))} · ${esc(countDash(counts.total))} travail(aux) suivi(s) · ${esc(countDash(counts.equipe))} en équipe · ${esc(countDash(counts.solo))} seul(s).</p>
+  ${hg?.id ? `<article class="ecranCard" id="actHierarchie"><small>Hiérarchie réelle du travail</small><h3>${esc(dash(hg.label))}</h3><p class="ecranMeta">${esc(countDash(hc.projets))} projet(s) · ${esc(countDash(hc.sousProjets))} sous-projet(s) · ${esc(countDash(hc.missions))} mission(s) · ${esc(countDash(hc.objectifs))} objectif(s) · ${esc(countDash(hc.taches))} tâche(s) · ${esc(countDash(hc.sousTaches))} sous-tâche(s)</p><div class="ecranTags"><button type="button" class="ecranChip" data-fiche="goal:${esc(hg.id)}">Objectif d’ensemble et chaîne complète</button><button type="button" class="ecranChip" data-ecran-tab="objectifs">Vue Objectifs</button></div></article>` : ''}
   <div class="actNatureGrid" role="group" aria-label="Natures du travail">
     <button type="button" class="actNatureBtn" data-activite-nature="tous" aria-pressed="${nature === 'tous'}"><b>Tous</b><small>${esc(countDash(counts.total))} travail(aux)</small></button>
     ${NATURE_ORDER.map(id => `<button type="button" class="actNatureBtn actNature-${id}" data-activite-nature="${id}" aria-pressed="${nature === id}"><b>${esc(NATURE_DEFS[id].label)}</b><small>${esc(countDash(parNature[id]))} · ${esc(NATURE_DEFS[id].aide)}</small></button>`).join('')}

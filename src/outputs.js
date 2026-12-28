@@ -172,6 +172,24 @@ function hierarchyNav(h, skip = '') {
 function ficheHead(title) {
   return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>${title}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>`
 }
+function mesureText(m) {
+  if (!m || typeof m !== 'object') return DASH
+  const parts = []
+  if (fin(m.atteint) || fin(m.cible)) parts.push(`${m.atteint != null ? numDash(m.atteint) : DASH} / ${m.cible != null ? numDash(m.cible) : DASH} ${m.unite || ''}`.trim())
+  else if (m.valeur != null) parts.push(`${typeof m.valeur === 'number' ? (num(m.valeur) ?? String(m.valeur)) : dash(m.valeur)}${m.unite ? ' ' + m.unite : ''}`)
+  else if (m.unite) parts.push(String(m.unite))
+  if (m.reste != null) parts.push('reste ' + numDash(m.reste))
+  if (m.theme) parts.push(String(m.theme))
+  if (m.mesure_le) parts.push('mesurée le ' + whenDash(m.mesure_le))
+  return parts.length ? parts.join(' · ') : DASH
+}
+function agentLink(id) {
+  return id ? `<button type="button" class="btn small ghost" data-fiche="agent:${esc(id)}">${esc(id)}</button>` : DASH
+}
+function zoneLink(z) {
+  if (!z) return DASH
+  return z.key ? `<button type="button" class="btn small ghost" data-fiche="zone:${esc(z.key)}">${esc(zoneName(z))}</button>` : esc(zoneName(z))
+}
 function goalLink(h) {
   return h?.id ? `<button type="button" class="btn small ghost" data-fiche="goal:${esc(h.id)}">Objectif d’ensemble</button>` : ''
 }
@@ -198,6 +216,7 @@ function ficheGoal(d) {
     <article class="fact"><small>Cap de la ville</small><b class="big">${esc(dash(g.label))}</b>
       <span>${done != null ? esc(numDash(done)) : DASH} / ${target != null ? esc(numDash(target)) : DASH} ${esc(dash(g.unite))}${rest != null ? ' · reste ' + esc(numDash(rest)) : ''}</span>
       <progress value="${done ?? 0}" max="${target || 1}" aria-label="Avancement de l’objectif d’ensemble"></progress>
+      <span>État : ${esc(g.etat ? hierarchyState(g.etat) : DASH)} · Responsable : ${agentLink(g.agent)} · Zone : ${zoneLink(g.zone)} · Mesure : ${esc(mesureText(g.mesure))}</span>
       <small>${pct != null ? esc(progressPct(pct)) + ' · ' : ''}source ${esc(dash(g.source))}</small></article>
     <div class="cards">
       <div class="card"><small>Projets</small><b>${esc(countDash(c.projets))}</b></div>
@@ -208,7 +227,7 @@ function ficheGoal(d) {
       <div class="card"><small>Sous-tâches</small><b>${esc(countDash(c.sousTaches))}</b></div>
     </div>
     <h3>Projets rattachés · ${esc(countDash((d.projects || []).length))}</h3>
-    <div class="prodList">${(d.projects || []).map(p => `<button type="button" class="prodRow" data-fiche="project:${esc(p.id)}"><span class="prodTxt"><b>${esc(dash(p.label))}</b><small>${esc(hierarchyState(p.statut))} · ${esc(progressPct(p.progression))}${p.nbSousProjets != null ? ' · ' + esc(countDash(p.nbSousProjets)) + ' sous-projet(s)' : ''}</small></span></button>`).join('') || '<p class="muted">Aucun projet réel rattaché.</p>'}</div>`
+    <div class="prodList">${(d.projects || []).map(p => `<button type="button" class="prodRow" data-fiche="project:${esc(p.id)}"><span class="prodTxt"><b>${esc(dash(p.label))}</b><small>${esc(hierarchyState(p.etat || p.statut))} · resp. ${esc(p.agent || DASH)} · mesure ${esc(mesureText(p.mesure))}${p.nbSousProjets != null ? ' · ' + esc(countDash(p.nbSousProjets)) + ' sous-projet(s)' : ''}</small></span></button>`).join('') || '<p class="muted">Aucun projet réel rattaché.</p>'}</div>`
 }
 
 function ficheProject(d) {
@@ -219,14 +238,15 @@ function ficheProject(d) {
     ${hierarchyNav({ goal: d.goal, project: d.root || (sub ? d.parent : p), subproject: sub ? p : null }, sub ? 'subproject' : 'project')}
     <article class="fact"><small>${sub ? 'Sous-projet réel' : 'Projet réel'} · ${esc(hierarchyState(p.statut))}</small><b>${esc(dash(p.label))}</b>
       <span>Budget ${esc(budgetDash(p.budget))} · avancement ${esc(progressPct(p.progression))} · échéance ${esc(dash(p.echeance))}</span>
+      <span>État : ${esc(p.etat ? hierarchyState(p.etat) : DASH)} · Responsable : ${agentLink(p.agent)} · Mesure : ${esc(mesureText(p.mesure))}</span>
       <small>source ${esc(dash(p.source))}</small>
       ${p.zone ? `<span>Zone : ${p.zone.key ? `<button type="button" class="btn small ghost" data-fiche="zone:${esc(p.zone.key)}">${esc(zoneName(p.zone))}</button>` : esc(zoneName(p.zone))} ${esc(zoneMeta(p.zone))}</span>` : `<span>Zone : ${DASH}</span>`}
       ${p.details ? `<small>${esc(flattenDetails(p.details))}</small>` : ''}</article>
     <div class="bar">${goalLink(d.goal)}${d.parent ? projectLink(d.parent, '← ' + (d.parent.label || 'Projet parent')) : ''}</div>
     <h3>Sous-projets · ${esc(countDash((d.children || []).length))}</h3>
-    <div class="prodList">${(d.children || []).map(x => `<button type="button" class="prodRow" data-fiche="project:${esc(x.id)}"><span class="prodTxt"><b>${esc(dash(x.label))}</b><small>${esc(hierarchyState(x.statut))} · ${esc(progressPct(x.progression))}${x.echeance ? ' · ' + esc(x.echeance) : ''}</small></span></button>`).join('') || '<p class="muted">Aucun sous-projet.</p>'}</div>
+    <div class="prodList">${(d.children || []).map(x => `<button type="button" class="prodRow" data-fiche="project:${esc(x.id)}"><span class="prodTxt"><b>${esc(dash(x.label))}</b><small>${esc(hierarchyState(x.etat || x.statut))} · resp. ${esc(x.agent || DASH)} · mesure ${esc(mesureText(x.mesure))}${x.echeance ? ' · ' + esc(x.echeance) : ''}</small></span></button>`).join('') || '<p class="muted">Aucun sous-projet.</p>'}</div>
     <h3>Missions · ${esc(countDash((d.missions || []).length))}</h3>
-    <div class="prodList">${(d.missions || []).map(m => `<button type="button" class="prodRow" data-fiche="mission:${esc(m.id)}"><span class="prodTxt"><b>${esc(dash(m.label))}</b><small>${esc(hierarchyState(m.statut))}${m.bureau ? ' · bureau ' + esc(m.bureau) : ''}${m.fin ? ' · fin ' + esc(whenDash(m.fin)) : ''}</small></span></button>`).join('') || '<p class="muted">Aucune mission rattachée.</p>'}</div>
+    <div class="prodList">${(d.missions || []).map(m => `<button type="button" class="prodRow" data-fiche="mission:${esc(m.id)}"><span class="prodTxt"><b>${esc(dash(m.label))}</b><small>${esc(hierarchyState(m.etat || m.statut))} · resp. ${esc(m.agent || DASH)} · mesure ${esc(mesureText(m.mesure))}${m.bureau ? ' · bureau ' + esc(m.bureau) : ''}${m.fin ? ' · fin ' + esc(whenDash(m.fin)) : ''}</small></span></button>`).join('') || '<p class="muted">Aucune mission rattachée.</p>'}</div>
     <h3>Livraisons de ce projet · ${esc(countDash(del.length))}</h3>
     <div class="prodList">${del.length ? del.slice(0, 12).map(deliveryListRow).join('') : '<p class="muted">Aucune livraison rattachée.</p>'}</div>`
 }
@@ -240,6 +260,7 @@ function ficheMission(d) {
     <article class="fact"><small>Mission réelle · ${esc(hierarchyState(m.statut))}</small><b>${esc(dash(m.label))}</b>
       <span>Début ${esc(m.debut ? whenDash(m.debut) : DASH)} · fin ${esc(m.fin ? whenDash(m.fin) : DASH)}</span>
       <span>Bureau : ${m.bureau ? `<button type="button" class="btn small ghost" data-fiche="bureau:${esc(m.bureau)}">${esc(b.label)}</button>` : DASH}${m.zone ? ` · Zone : <button type="button" class="btn small ghost" data-fiche="zone:${esc(m.zone.key)}">${esc(zoneName(m.zone))}</button>` : ''}</span>
+      <span>État : ${esc(m.etat ? hierarchyState(m.etat) : DASH)} · Responsable : ${agentLink(m.agent)} · Mesure : ${esc(mesureText(m.mesure))}</span>
       <small>source ${esc(dash(m.source))}</small>
       ${m.resultat ? `<p class="rapport">${esc(m.resultat)}</p>` : ''}</article>
     <div class="bar">${goalLink(d.goal)}${projectLink(d.project, 'Projet')}${m.tache ? `<button type="button" class="btn small" data-fiche="task:${esc(m.tache)}">Tâche n°${esc(m.tache)}</button>` : ''}</div>
@@ -249,7 +270,7 @@ function ficheMission(d) {
       return `<button type="button" class="prodRow" data-fiche="objective:${esc(o.id)}"><span class="prodNum"><b>${esc(numDash(o.atteint))}/${esc(numDash(o.cible))}</b><small>${esc(dash(o.unite))}</small></span><span class="prodTxt"><b>${esc(dash(o.label))}</b><small>reste ${esc(numDash(rest))} · ${esc(dash(o.source))}</small></span></button>`
     }).join('') || '<p class="muted">Aucun objectif mesurable.</p>'}</div>
     <h3>Tâches de la mission · ${esc(countDash((d.tasks || []).length))}</h3>
-    <div class="prodList">${(d.tasks || []).map(w => `<button type="button" class="prodRow" data-fiche="task:${esc(w.tache)}"><span class="prodTxt"><b>${esc(dash(w.label))}</b><small>${esc(hierarchyState(w.etat))} · ${esc(progressPct(w.progression))}</small></span></button>`).join('') || '<p class="muted">Aucune tâche Édict rattachée à cette mission.</p>'}</div>
+    <div class="prodList">${(d.tasks || []).map(w => `<button type="button" class="prodRow" data-fiche="task:${esc(w.tache)}"><span class="prodTxt"><b>${esc(dash(w.label))}</b><small>${esc(hierarchyState(w.etat))} · resp. ${esc(w.agent || DASH)}${w.zone ? ' · zone ' + esc(zoneName(w.zone)) : ''} · mesure ${esc(mesureText(w.mesure))}</small></span></button>`).join('') || '<p class="muted">Aucune tâche Édict rattachée à cette mission.</p>'}</div>
     <h3>Livraisons de cette mission · ${esc(countDash(del.length))}</h3>
     <div class="prodList">${del.length ? del.slice(0, 12).map(deliveryListRow).join('') : '<p class="muted">Aucune livraison rattachée.</p>'}</div>`
 }
@@ -262,10 +283,12 @@ function ficheObjective(d) {
     ${hierarchyNav({ goal: d.goal, project: d.root || d.project, subproject: d.project?.kind === 'sous-projet' ? d.project : null, mission: m }, 'objective')}
     <article class="fact"><small>Cible mesurable</small><b class="big">${esc(numDash(o.atteint))} / ${esc(numDash(o.cible))} ${esc(dash(o.unite))}</b>
       <span>Déjà atteint : ${esc(numDash(o.atteint))} · restant : ${esc(numDash(rest))}</span>
+      <span>État : ${esc(o.etat ? hierarchyState(o.etat) : DASH)} · Responsable : ${agentLink(o.agent)} · Zone : ${zoneLink(o.zone)}</span>
+      <span>Mesure : ${esc(mesureText(o.mesure) !== DASH ? mesureText(o.mesure) : `${numDash(o.atteint)} / ${numDash(o.cible)} ${dash(o.unite)}`)}</span>
       <small>source ${esc(dash(o.source))}</small></article>
     <div class="bar">${goalLink(d.goal)}${projectLink(d.project, 'Projet')}${missionLink(m, 'Mission')}</div>
     <h3>Tâches liées · ${esc(countDash((d.tasks || []).length))}</h3>
-    <div class="prodList">${(d.tasks || []).map(w => `<button type="button" class="prodRow" data-fiche="task:${esc(w.tache)}"><span class="prodTxt"><b>${esc(dash(w.label))}</b><small>${esc(hierarchyState(w.etat))}</small></span></button>`).join('') || '<p class="muted">Aucune tâche Édict liée.</p>'}</div>`
+    <div class="prodList">${(d.tasks || []).map(w => `<button type="button" class="prodRow" data-fiche="task:${esc(w.tache)}"><span class="prodTxt"><b>${esc(dash(w.label))}</b><small>${esc(hierarchyState(w.etat))} · resp. ${esc(w.agent || DASH)} · mesure ${esc(mesureText(w.mesure))}</small></span></button>`).join('') || '<p class="muted">Aucune tâche Édict liée.</p>'}</div>`
 }
 
 function ficheSubtask(d) {
@@ -277,6 +300,7 @@ function ficheSubtask(d) {
       <span>Agent : ${d.agent?.id ? `<button type="button" class="btn small ghost" data-fiche="agent:${esc(d.agent.id)}">${esc(dash(d.agent.name))}</button>` : DASH} · Bureau : ${d.bureau?.id ? `<button type="button" class="btn small ghost" data-fiche="bureau:${esc(d.bureau.id)}">${esc(dash(d.bureau.label))}</button>` : esc(dash(w.bureau))}</span>
       <span>Début ${esc(w.debut ? whenDash(w.debut) : DASH)} · fin ${esc(w.fin ? whenDash(w.fin) : DASH)}</span>
       <span>${z?.key ? `<button type="button" class="btn small ghost" data-fiche="zone:${esc(z.key)}">${esc(zoneName(z))}</button>` : DASH}${w.source ? ` · <button type="button" class="btn small ghost" data-fiche="source:${esc(w.source)}">Source</button>` : ''}</span>
+      <span>Mesure : ${esc(mesureText(w.mesure))}</span>
       ${w.resultat ? `<p class="rapport">${esc(w.resultat)}</p>` : ''}</article>
     <div class="bar">${d.task ? `<button type="button" class="btn small ghost" data-fiche="task:${esc(d.task.tache)}">Tâche n°${esc(d.task.tache)}</button>` : ''}${missionLink(d.mission, 'Mission')}${objectiveLink(d.objective, 'Objectif')}</div>
     <h3>Livraisons produites · ${esc(countDash((d.deliveries || []).length))}</h3>
@@ -346,7 +370,9 @@ function ficheDelivery(d, atlasData) {
 
 function ficheAgent(d) {
   const a = d.agent || {}
+  const hs = Array.isArray(d.hierarchies) ? d.hierarchies : []
   return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Agent · ${esc(dash(a.name))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
+    ${hierarchyNav(d.hierarchie)}
     <article class="fact"><small>Rôle</small><b>${esc(dash(a.role))}</b><span>${esc(dash(a.bureau?.label))} · ${esc(prodStateLabels[a.status] || dash(a.status))} · ${esc(dash(a.lastAction))}${a.lastAt ? ' · ' + esc(whenDash(a.lastAt)) : ''}</span>${a.lastResult ? `<small>Dernier résultat : ${esc(a.lastResult)}</small>` : ''}</article>
     ${d.droits ? `<article class="fact"><small>Poste et droits réels</small><b>${esc(d.droits.poste ? (d.droits.piece_label || d.droits.piece) + (d.droits.poste.label ? ' · ' + d.droits.poste.label : '') : 'Sans poste')}</b><span>${d.droits.poste ? 'Outils autorisés : ' + esc((d.droits.droits || []).join(', ') || 'aucun') : 'Aucun poste : aucune exécution autorisée'}</span></article>` : ''}
     <div class="bar">
@@ -355,6 +381,7 @@ function ficheAgent(d) {
       ${a.id ? `<button type="button" class="btn small ghost" data-focus-agent="${esc(a.id)}">Voir dans la ville</button>` : ''}
     </div>
     ${d.droits ? `<h3>Droits de la pièce</h3>${droitsPiecesBlock({ pieces: d.droits.piece ? [{ label: d.droits.piece_label || d.droits.piece, building: '', room: '', capacites: (d.droits.droits || []).map(o => ({ outil: o, label: o })), objets: [], postes: [] }] : [] })}` : ''}
+    ${hs.length > 1 ? `<details class="fact"><summary>Autres missions réelles de l’agent · ${esc(countDash(hs.length - 1))}</summary>${hs.slice(1, 6).map(h => hierarchyNav(h)).join('')}</details>` : ''}
     <h3>Fichiers OUTBOX de l'agent</h3>
     ${outboxBlock(d.outbox, 6)}
     <h3>Livraisons produites · ${esc(countDash(d.count))}</h3>
@@ -398,14 +425,18 @@ function ficheSource(d) {
 function ficheTask(d) {
   const t = d.task || {}
   const h = d.hierarchie || {}
+  const w = d.work || {}
   const sub = d.subtasks || []
   return `${ficheHead('Tâche n°' + esc(dash(t.id)) + ' · ' + esc(dash(t.titre)))}
     ${hierarchyNav({ goal: h.goal, project: h.project, subproject: h.subproject, mission: h.mission, objective: h.objective }, 'task')}
-    <article class="fact"><small>État réel · ${esc(etatLabels[t.etat] || hierarchyState(t.etat))}</small><b>${esc(dash(t.titre))}</b><span>auteur ${esc(dash(t.auteur))} · créée ${esc(whenDash(t.cree))} · mise à jour ${esc(whenDash(t.maj))}</span><small>mission ${esc(dash(h.mission?.label))} · objectif ${esc(dash(h.objective?.label))}</small></article>
+    <article class="fact"><small>État réel · ${esc(etatLabels[t.etat] || hierarchyState(t.etat))}</small><b>${esc(dash(t.titre))}</b><span>auteur ${esc(dash(t.auteur))} · créée ${esc(whenDash(t.cree))} · mise à jour ${esc(whenDash(t.maj))}</span>
+      <span>Responsable : ${agentLink(w.agent)} · Bureau : ${w.bureau ? `<button type="button" class="btn small ghost" data-fiche="bureau:${esc(w.bureau)}">${esc(w.bureau)}</button>` : DASH} · Zone : ${zoneLink(w.zone)}</span>
+      <span>Mesure : ${esc(mesureText(w.mesure))}</span>
+      <small>mission ${esc(dash(h.mission?.label))} · objectif ${esc(dash(h.objective?.label))}</small></article>
     <div class="bar">${goalLink(h.goal)}${projectLink(h.project, 'Projet')}${missionLink(h.mission, 'Mission')}${objectiveLink(h.objective, 'Objectif')}</div>
     ${t.rapport ? `<div class="rapport">${esc(t.rapport)}</div>` : ''}
     <h3>Sous-tâches réelles · ${esc(countDash(sub.length))}</h3>
-    <div class="prodList">${sub.length ? sub.map(w => `<button type="button" class="prodRow" data-fiche="subtask:${esc(w.id)}"><span class="prodTxt"><b>${esc(dash(w.label))}</b><small>${esc(hierarchyState(w.etat))} · ${esc(dash(w.agent))}${w.bureau ? ' · bureau ' + esc(w.bureau) : ''}${w.fin ? ' · fin ' + esc(whenDash(w.fin)) : ''}</small></span></button>`).join('') : '<p class="muted">Aucune sous-tâche planifiée pour cette tâche.</p>'}</div>
+    <div class="prodList">${sub.length ? sub.map(w => `<button type="button" class="prodRow" data-fiche="subtask:${esc(w.id)}"><span class="prodTxt"><b>${esc(dash(w.label))}</b><small>${esc(hierarchyState(w.etat))} · ${esc(dash(w.agent))}${w.bureau ? ' · bureau ' + esc(w.bureau) : ''} · mesure ${esc(mesureText(w.mesure))}${w.fin ? ' · fin ' + esc(whenDash(w.fin)) : ''}</small></span></button>`).join('') : '<p class="muted">Aucune sous-tâche planifiée pour cette tâche.</p>'}</div>
     <h3>Livraisons de cette tâche · ${esc(countDash(d.count))}</h3>
     <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : `<p class="muted">${esc(d.message || 'Aucune livraison pour cette tâche.')}</p>`}</div>`
 }

@@ -1375,11 +1375,34 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
     const ch = ctx.agents.get(cleanId)
     if (!ch) return { ok: false, status: 404, error: 'Agent inconnu : ' + cleanId }
     const list = deliveries.filter(d => d.agent.id === cleanId)
+    const hier = ctx.hier
+    const hierarchies = []
+    const seenMissions = new Set()
+    for (const d of list) {
+      const h = d.hierarchie
+      const mid = h?.mission?.id
+      if (!mid || seenMissions.has(mid)) continue
+      seenMissions.add(mid)
+      hierarchies.push(h)
+    }
+    let hierarchie = hierarchies[0] || null
+    if (!hierarchie && hier) {
+      let ordre = null
+      try {
+        const row = await sql(ctx.db, "SELECT ordre FROM ville_taches_agents WHERE agent=? AND ordre IS NOT NULL AND etat IN ('en_cours','distribuee','planifiee','terminee') ORDER BY CASE etat WHEN 'en_cours' THEN 0 WHEN 'distribuee' THEN 1 WHEN 'planifiee' THEN 2 ELSE 3 END, id DESC LIMIT 1", cleanId).first()
+        ordre = row?.ordre ?? null
+      } catch {}
+      const mission = ordre != null ? hier.missionByTache?.get(Number(ordre)) || null : null
+      if (mission) {
+        hierarchie = villeHierarchyChainFor(hier, mission, hier.workByTache?.get(Number(ordre)) || null, hier.subtaskByTacheAgent?.get(`${Number(ordre)}|${cleanId}`) || null)
+        if (!seenMissions.has(mission.id)) hierarchies.unshift(hierarchie)
+      }
+    }
     const b = ctx.bureaux.get(ch.office)
     let affectations = []
     try { affectations = (await sql(ctx.db, 'SELECT id,mission,role,bureau,projet,motif,statut,at,fin FROM ville_autonomie_affectations WHERE agent=? ORDER BY id DESC LIMIT 12', cleanId).all()).results } catch {}
     return {
-      ok: true, kind, count: list.length,
+      ok: true, kind, count: list.length, hierarchie, hierarchies,
       agent: {
         id: ch.id, name: ch.name, role: ch.role || '', office: ch.office || '', kind: ch.kind || null, parent: ch.parent || null, createdBy: ch.createdBy || null,
         bureau: b ? { id: b.id, label: b.label } : { id: ch.office || '', label: ch.office || '' },
@@ -1450,17 +1473,19 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
     const project = mission ? hier.projects.get(mission.projet) || null : null
     const parent = project?.parent ? hier.projects.get(project.parent) : null
     const rootProject = project?.kind === 'sous-projet' && parent ? parent : project
+    const work = hier?.workByTache?.get(tNum) || null
     const subtasks = [...(hier?.works?.values() || [])].filter(w => w.parent === `tache:${cleanId}` && w.kind === 'sous-tache')
-    const hierarchie = {
+    const hierarchie = (hier && villeHierarchyChainFor(hier, mission, work)) || {
       goal: hier?.goal ? { id: hier.goal.id, label: hier.goal.label } : null,
       project: rootProject ? { id: rootProject.id, label: rootProject.label } : null,
       subproject: project?.kind === 'sous-projet' ? { id: project.id, label: project.label } : null,
       mission: mission ? { id: mission.id, label: mission.label } : null,
       objective: objective ? { id: objective.id, label: objective.label } : null,
-      task: { id: `tache:${tNum}`, tache: tNum, label: `Tâche n°${tNum} · ${t.titre || ''}`.trim() },
+      task: null,
     }
+    if (!hierarchie.task) hierarchie.task = { id: `tache:${tNum}`, tache: tNum, label: `Tâche n°${tNum} · ${t.titre || ''}`.trim() }
     return {
-      ok: true, kind, count: list.length,
+      ok: true, kind, count: list.length, work,
       task: { id: t.id, titre: t.titre || '', etat: t.etat || '', auteur: t.auteur || '', cree: t.cree, maj: t.maj, revue: t.revue || '', rapport: t.rapport || '', plan: (() => { try { return JSON.parse(t.plan || '[]') } catch { return [] } })(), resultats: (() => { try { return JSON.parse(t.resultats || '[]') } catch { return [] } })() },
       deliveries: list, subtasks, hierarchie, breadcrumbs: villeHierarchyCrumbs(hier || { goal: null, projects: new Map(), missions: new Map(), workByTache: new Map() }, mission?.projet, mission?.id, tNum),
       message: list.length ? '' : 'Aucune livraison pour cette tâche.',

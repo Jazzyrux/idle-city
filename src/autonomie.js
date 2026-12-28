@@ -130,7 +130,7 @@ export function filteredDecisions(data, filtre = 'toutes') {
 
 // Vue pure de l'onglet « Décisions autonomes » de l'écran unique : qui a décidé, quoi,
 // pourquoi, avec la donnée réelle déclencheuse. Aucun chiffre ni libellé en dur.
-export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading = false } = {}) {
+export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading = false, hierarchie = null } = {}) {
   let html = ''
   if (error) html += `<p class="errline">Lecture des décisions autonomes impossible : ${esc(error)}</p>`
   if (loading && !data) return html + '<p class="ecranEmpty">Lecture des décisions réelles…</p>'
@@ -154,6 +154,12 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
     <div class="card"><small>Blocages clos sans attente</small><b>${esc(countDash(c.clotures))}</b></div>
     <div class="card"><small>Escalades à Jules</small><b>${esc(countDash(c.escalades))}</b></div>
     <div class="card"><small>Dernière boucle</small><b>${esc(boucle?.at ? whenDash(boucle.at) : DASH)}</b></div>
+  </section>`
+  const hg = hierarchie?.goal
+  const hc = hierarchie?.counts || {}
+  if (hg?.id) html += `<section class="autoSection"><h3>Hiérarchie réelle du travail</h3>
+    <p class="ecranMeta">${esc(dash(hg.label))} · ${esc(countDash(hc.projets))} projet(s) · ${esc(countDash(hc.sousProjets))} sous-projet(s) · ${esc(countDash(hc.missions))} mission(s) · ${esc(countDash(hc.objectifs))} objectif(s) · ${esc(countDash(hc.taches))} tâche(s) · ${esc(countDash(hc.sousTaches))} sous-tâche(s)</p>
+    <div class="ecranTags"><button type="button" class="ecranChip" data-fiche="goal:${esc(hg.id)}">Objectif d’ensemble et chaîne complète</button><button type="button" class="ecranChip" data-ecran-tab="objectifs">Vue Objectifs</button></div>
   </section>`
   if (arret) html += `<section class="autoSection autoHalt">
     <h3>${arret.active ? 'Boucle arrêtée automatiquement' : 'Dernière boucle arrêtée'}</h3>
