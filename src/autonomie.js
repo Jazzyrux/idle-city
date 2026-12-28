@@ -42,22 +42,6 @@ function proofHtml(obj) {
   return entries.slice(0, 12).map(([k, v]) => `<span class="autoProofItem"><b>${esc(PROOF_LABELS[k] || k)}</b> ${esc(proofValue(v))}</span>`).join('')
 }
 
-function ensureAuto() {
-  if (autoState.dlg) return
-  const dlg = document.createElement('dialog')
-  dlg.id = 'autonomie'
-  dlg.setAttribute('aria-label', 'Écosystème autonome')
-  dlg.innerHTML = '<main id="autonomieBody"></main>'
-  document.body.append(dlg)
-  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
-  dlg.addEventListener('close', () => {
-    clearInterval(autoState.timer); autoState.timer = null
-    if (autoState.body) autoState.body.innerHTML = ''
-  })
-  autoState.dlg = dlg
-  autoState.body = dlg.querySelector('#autonomieBody')
-}
-
 export async function refreshAutonomie() {
   try {
     const r = await fetch('/api/ville/edict/autonomie', { cache: 'no-store' })
@@ -68,7 +52,6 @@ export async function refreshAutonomie() {
     autoState.error = ''
   } catch (e) { autoState.error = String(e?.message || e) }
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('autonomie-updated'))
-  if (autoState.dlg?.open) renderAuto()
   return autoState.data
 }
 
@@ -97,25 +80,26 @@ function decisionRow(d, data) {
     <div class="autoTarget">Cible : ${targetHtml(d)}</div>
     <p class="autoMotif">${esc(dash(d.motif))}</p>
     <div class="autoProof">${proofHtml(d.declencheur)}</div>
+    <div class="ecranTags"><button type="button" class="ecranChip" data-open-autonomie="${esc(d.categorie || 'toutes')}">Filtrer : ${esc(dash(d.categorie_label || d.categorie || 'toutes'))}</button>${d.ref_mission ? `<button type="button" class="ecranChip" data-fiche="mission:${esc(d.ref_mission)}">Mission</button>` : ''}${d.ref_projet ? `<button type="button" class="ecranChip" data-fiche="project:${esc(d.ref_projet)}">Projet</button>` : ''}${d.ref_tache != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(d.ref_tache)}">Tâche n°${esc(d.ref_tache)}</button>` : ''}</div>
   </article>`
 }
-function filteredDecisions(data) {
+export function filteredDecisions(data, filtre = 'toutes') {
   const list = Array.isArray(data?.decisions) ? data.decisions : []
-  if (autoState.filtre === 'toutes') return list
-  if (autoState.filtre === 'escalade') return list.filter(d => d.categorie === 'escalade' || d.action === 'escalader_jules' || d.statut === 'escaladee')
-  return list.filter(d => d.categorie === autoState.filtre)
+  if (filtre === 'toutes') return list
+  if (filtre === 'escalade') return list.filter(d => d.categorie === 'escalade' || d.action === 'escalader_jules' || d.statut === 'escaladee')
+  return list.filter(d => d.categorie === filtre)
 }
 
-function renderAuto() {
-  if (!autoState.body) return
-  const data = autoState.data
-  let html = `<header class="autoHead"><div class="autoTopBar"><button type="button" class="btn ghost" data-auto-close>← Ville</button><h1>Écosystème autonome</h1><button type="button" class="btn" data-auto-refresh>Actualiser</button></div><p class="muted">Qui a décidé, quoi, pourquoi, avec la donnée réelle qui a déclenché la décision. La boucle tourne seule côté serveur.</p></header>`
-  if (autoState.error) html += `<p class="errline">Lecture des décisions autonomes impossible : ${esc(autoState.error)}</p>`
-  if (autoState.loading && !data) { html += '<p class="muted">Lecture des décisions réelles…</p>'; autoState.body.innerHTML = html; return }
-  if (!data) { html += '<p class="muted">Aucune donnée autonome lue pour le moment.</p><button type="button" class="btn" data-auto-refresh>Réessayer</button>'; autoState.body.innerHTML = html; return }
+// Vue pure de l'onglet « Décisions autonomes » de l'écran unique : qui a décidé, quoi,
+// pourquoi, avec la donnée réelle déclencheuse. Aucun chiffre ni libellé en dur.
+export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading = false } = {}) {
+  let html = ''
+  if (error) html += `<p class="errline">Lecture des décisions autonomes impossible : ${esc(error)}</p>`
+  if (loading && !data) return html + '<p class="ecranEmpty">Lecture des décisions réelles…</p>'
+  if (!data) return html + `<p class="ecranEmpty">Décisions autonomes indisponibles : ${DASH}</p>`
   const c = data.counts || {}, b = data.besoins || {}
   const boucle = data.etat?.derniereBoucle
-  html += `<section class="autoCards">
+  html += `<section class="ecranCards">
     <div class="card"><small>Décisions</small><b>${esc(countDash(c.decisions))}</b></div>
     <div class="card"><small>Cycles</small><b>${esc(countDash(c.cycles))}</b></div>
     <div class="card"><small>Recrutements</small><b>${esc(countDash(c.recrutements))}</b></div>
@@ -127,7 +111,7 @@ function renderAuto() {
   </section>`
   if (b.error) html += `<p class="errline">Besoins réels illisibles : ${esc(b.error)}</p>`
   else {
-    html += `<section class="autoSection"><h2>Besoins réels constatés</h2><div class="autoNeedGrid">
+    html += `<section class="autoSection"><h3>Besoins réels constatés</h3><div class="autoNeedGrid">
       <span><b>${esc(countDash(b.mesuresEnAttente))}</b> mesure(s) en attente</span>
       <span><b>${esc(countDash(b.zonesEnAttente))}</b> zone(s) non couverte(s)</span>
       <span><b>${esc(countDash(b.missionsSansAgent))}</b> mission(s) sans agent</span>
@@ -140,45 +124,35 @@ function renderAuto() {
     </div><div class="autoList">${(b.bureaux || []).map(x => `<div class="autoBureauRow"><b>${esc(dash(x.label))}</b><small>${esc(numDash(x.budgetRestant))} ₳ restants · ${esc(countDash(x.agents))} agent(s) · ${esc(countDash(x.profilsInutilises))} profil(s) inutilisé(s) · ${esc(countDash(x.besoins?.missionsSansAgent))} mission(s) sans agent · ${esc(countDash(x.besoins?.tachesBloquees))} tâche(s) bloquée(s) · ${esc(countDash(x.besoins?.mesuresEnAttente))} mesure(s) en attente</small></div>`).join('') || `<p class="muted">Bureaux : ${DASH}</p>`}</div></section>`
   }
   if ((data.escalades || []).length) {
-    html += `<section class="autoSection"><h2>Vrais blocages remontés à Jules</h2><div class="autoList">${data.escalades.slice(0, 6).map(d => `<div class="autoEscalade"><b>${esc(dash(d.cible_label || d.cible))}</b><small>${esc(whenDash(d.at))} · ${esc(dash(d.motif))}</small></div>`).join('')}</div></section>`
+    html += `<section class="autoSection"><h3>Vrais blocages remontés à Jules</h3><div class="autoList">${data.escalades.slice(0, 6).map(d => `<div class="autoEscalade"><b>${esc(dash(d.cible_label || d.cible))}</b><small>${esc(whenDash(d.at))} · ${esc(dash(d.motif))}</small></div>`).join('')}</div></section>`
   }
-  html += `<section class="autoSection"><h2>Décisions autonomes</h2><div class="autoFilters">${AUTO_FILTRES.map(([k, label]) => `<button type="button" class="btn small ${autoState.filtre === k ? 'actif' : 'ghost'}" data-auto-filter="${k}" aria-pressed="${autoState.filtre === k}">${label}</button>`).join('')}</div>`
-  const list = filteredDecisions(data)
-  html += `<div class="autoList">${list.map(d => decisionRow(d, data)).join('') || '<p class="muted">Aucune décision pour ce filtre.</p>'}</div></section>`
+  html += `<section class="autoSection"><h3>Décisions autonomes</h3><div class="autoFilters">${AUTO_FILTRES.map(([k, label]) => `<button type="button" class="ecranChip ${filtre === k ? 'actif' : ''}" data-auto-filter="${esc(k)}" data-open-autonomie="${esc(k)}" aria-pressed="${filtre === k}">${esc(label)}</button>`).join('')}</div>`
+  const list = filteredDecisions(data, filtre)
+  html += `<div class="autoList">${list.map(d => decisionRow(d, data)).join('') || '<p class="ecranEmpty">Aucune décision autonome enregistrée pour le moment.</p>'}</div></section>`
   const affect = (data.affectations || []).slice(0, 12)
-  html += `<section class="autoSection"><h2>Affectations des profils</h2><div class="autoList">${affect.map(a => `<div class="autoBureauRow"><b>${esc(dash(a.agent_nom || a.agent))} → ${esc(dash(a.mission))}</b><small>${esc(dash(a.bureau_label || a.bureau))} · ${esc(a.statut === 'active' ? 'active' : dash(a.statut))} · ${esc(whenDash(a.at))}${a.motif ? ' · ' + esc(a.motif) : ''}</small></div>`).join('') || `<p class="muted">Aucune affectation enregistrée : ${DASH}</p>`}</div></section>`
+  html += `<section class="autoSection"><h3>Affectations des profils</h3><div class="autoList">${affect.map(a => `<div class="autoBureauRow"><b>${esc(dash(a.agent_nom || a.agent))} → ${esc(dash(a.mission))}</b><small>${esc(dash(a.bureau_label || a.bureau))} · ${esc(a.statut === 'active' ? 'active' : dash(a.statut))} · ${esc(whenDash(a.at))}${a.motif ? ' · ' + esc(a.motif) : ''}</small></div>`).join('') || `<p class="muted">Aucune affectation enregistrée : ${DASH}</p>`}</div></section>`
   const hr = (data.hr || []).filter(x => (x.xp || 0) > 0 || x.grade > 1 || x.sanctions > 0).slice(0, 12)
   if (hr.length) {
-    html += `<section class="autoSection"><h2>Notation et progression des agents</h2><div class="autoList">${hr.map(x => `<div class="autoBureauRow"><b>${esc(dash(x.name))} · grade ${esc(numDash(x.grade))} · ${esc(numDash(x.xp))} XP</b><small>${esc(dash(x.bureau_label || x.office))} · note ${x.note == null ? DASH : esc(x.note + ' %')} · ${esc(numDash(x.evaluations))} évaluation(s) · ${esc(numDash(x.sanctions))} sanction(s)${x.derMouvement?.action ? ' · dernier : ' + esc(mouvementLabel(x.derMouvement.action, data)) : ''}</small></div>`).join('')}</div></section>`
+    html += `<section class="autoSection"><h3>Notation et progression des agents</h3><div class="autoList">${hr.map(x => `<div class="autoBureauRow"><b>${esc(dash(x.name))} · grade ${esc(numDash(x.grade))} · ${esc(numDash(x.xp))} XP</b><small>${esc(dash(x.bureau_label || x.office))} · note ${x.note == null ? DASH : esc(x.note + ' %')} · ${esc(numDash(x.evaluations))} évaluation(s) · ${esc(numDash(x.sanctions))} sanction(s)${x.derMouvement?.action ? ' · dernier : ' + esc(mouvementLabel(x.derMouvement.action, data)) : ''}</small></div>`).join('')}</div></section>`
   }
   const cycles = (data.cycles || []).slice(0, 6)
   if (cycles.length) {
-    html += `<section class="autoSection"><h2>Boucles récentes</h2><div class="autoList">${cycles.map(x => `<div class="autoBureauRow"><b>Cycle n°${esc(x.id)} · ${esc(x.statut || DASH)}</b><small>${esc(clockDash(x.at))} · ${esc(x.duree_ms != null ? numDash(x.duree_ms) + ' ms' : DASH)} · ${esc(dash(x.resume).slice(0, 220))}</small></div>`).join('')}</div></section>`
+    html += `<section class="autoSection"><h3>Boucles récentes</h3><div class="autoList">${cycles.map(x => `<div class="autoBureauRow"><b>Cycle n°${esc(x.id)} · ${esc(x.statut || DASH)}</b><small>${esc(clockDash(x.at))} · ${esc(x.duree_ms != null ? numDash(x.duree_ms) + ' ms' : DASH)} · ${esc(dash(x.resume).slice(0, 220))}</small></div>`).join('')}</div></section>`
   }
-  autoState.body.innerHTML = html
+  return html
 }
 
 export function openAutonomie(target = 'toutes') {
-  ensureAuto()
-  if (AUTO_FILTRES.some(([k]) => k === target)) autoState.filtre = target
-  if (!autoState.dlg.open) autoState.dlg.showModal()
-  autoState.loading = true
-  renderAuto()
-  refreshAutonomie().finally(() => { autoState.loading = false; if (autoState.dlg?.open) renderAuto() })
-  clearInterval(autoState.timer)
-  autoState.timer = setInterval(() => { if (autoState.dlg?.open && !document.hidden) refreshAutonomie() }, 5000)
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ecran-open', { detail: { tab: 'decisions', filtre: AUTO_FILTRES.some(([k]) => k === target) ? target : 'toutes' } }))
 }
 
 export function autonomieSummaryHtml() {
   const data = autoState.data
   const c = data?.counts || {}
-  const last = (data?.decisions || []).slice(0, 3)
-  return `<div class="goal autoSummary">
-    <small>Écosystème autonome</small>
-    <b>${esc(countDash(c.decisions))} décision(s) · ${esc(countDash(c.promotions))} promotion(s) · ${esc(countDash(c.affectationsActives))} affectation(s) active(s) · ${esc(countDash(c.escalades))} escalade(s)</b>
-    ${last.length ? last.map(d => `<small>${esc(whenDash(d.at))} · ${esc(dash(d.acteur_nom || d.acteur))} · ${esc((data.actions && data.actions[d.action]) || d.action || DASH)} · ${esc(dash(d.cible_label || d.cible))} — ${esc(dash(d.motif).slice(0, 120))}</small>`).join('') : `<small>${autoState.error ? 'Lecture indisponible : ' + esc(autoState.error) : 'Les décisions réelles apparaîtront après la première boucle.'}</small>`}
-    <div class="row"><button type="button" class="btn small" data-open-autonomie="toutes">Voir les décisions autonomes</button></div>
-  </div>`
+  return `<button type="button" class="hudLink" data-open-autonomie="toutes">
+    <b>Décisions autonomes</b>
+    <small>${esc(countDash(c.decisions))} décision(s) · ${esc(countDash(c.affectationsActives))} affectation(s) active(s) · ${esc(countDash(c.escalades))} escalade(s)${autoState.error ? ' · lecture indisponible' : ''}</small>
+  </button>`
 }
 
 export function officeAutonomieHtml(bureaux) {
@@ -195,14 +169,7 @@ if (typeof document !== 'undefined') {
     const open = e.target.closest('[data-open-autonomie]')
     if (open) {
       e.preventDefault()
-      const fiche = document.getElementById('fiche')
-      if (fiche?.open) fiche.close()
       openAutonomie(open.dataset.openAutonomie || 'toutes')
-      return
     }
-    if (e.target.closest('[data-auto-close]')) { autoState.dlg?.close(); return }
-    if (e.target.closest('[data-auto-refresh]')) { autoState.loading = true; renderAuto(); refreshAutonomie().finally(() => { autoState.loading = false; if (autoState.dlg?.open) renderAuto() }); return }
-    const filtre = e.target.closest('[data-auto-filter]')
-    if (filtre) { autoState.filtre = filtre.dataset.autoFilter || 'toutes'; renderAuto(); return }
   })
 }

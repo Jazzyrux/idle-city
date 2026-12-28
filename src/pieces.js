@@ -18,9 +18,9 @@ function bytesDash(n) {
 function pieceBureauLabels(p) {
   return (p.bureaux || []).map(b => b.label || b.id).filter(Boolean).join(' · ') || DASH
 }
-function outboxRowsForBureaux(ids) {
+function outboxRowsForBureaux(ids, outbox = piecesState.outbox) {
   const set = new Set((ids || []).map(String))
-  const items = Array.isArray(piecesState.outbox?.items) ? piecesState.outbox.items : []
+  const items = Array.isArray(outbox?.items) ? outbox.items : []
   return items.filter(x => !set.size || set.has(String(x.bureau)))
 }
 function outboxRowHtml(x, { compact = false } = {}) {
@@ -46,13 +46,13 @@ function postesHtml(p) {
   const posts = Array.isArray(p.postes) ? p.postes : []
   return posts.length ? posts.map(x => `<div class="piecePoste"><b>${esc(dash(x.agent_nom || x.agent))}</b><small>${esc(dash(x.role))} · ${esc(dash(x.poste))} · depuis ${esc(whenDash(x.depuis))}</small><button type="button" class="btn small ghost" data-droits-poste-retirer="${esc(x.agent)}">Retirer le poste</button></div>`).join('') : `<p class="muted">Aucun poste occupé dans cette pièce.</p>`
 }
-function pieceDetailHtml(p) {
+export function pieceDetailHtml(p, data = piecesState.data, outbox = piecesState.outbox) {
   const objects = Array.isArray(p.objets) ? p.objets : []
   const activeTypes = new Set(objects.map(o => o.type))
-  const types = Array.isArray(piecesState.data?.types) ? piecesState.data.types : []
-  const sansPoste = (piecesState.data?.sansPoste || [])
-  const out = outboxRowsForBureaux((p.bureaux || []).map(b => b.id))
-  return `<div class="pieceHeadLine"><button type="button" class="btn small ghost" data-pieces-back>← Toutes les pièces</button><h2>${esc(dash(p.label))}</h2></div>
+  const types = Array.isArray(data?.types) ? data.types : []
+  const sansPoste = (data?.sansPoste || [])
+  const out = outboxRowsForBureaux((p.bureaux || []).map(b => b.id), outbox)
+  return `<div class="pieceHeadLine"><h2>${esc(dash(p.label))}</h2></div>
     <article class="pieceCard">
       <small>Pièce réelle · ${esc(dash(p.building))} / ${esc(dash(p.room))}</small>
       <b>Bureaux : ${esc(pieceBureauLabels(p))}</b>
@@ -110,29 +110,7 @@ function piecesListHtml() {
     </section>`
 }
 
-function ensurePieces() {
-  if (piecesState.dlg) return
-  const dlg = document.createElement('dialog')
-  dlg.id = 'pieces'
-  dlg.setAttribute('aria-label', 'Droits des pièces, postes et OUTBOX')
-  dlg.innerHTML = '<main id="piecesBody"></main>'
-  document.body.append(dlg)
-  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
-  dlg.addEventListener('close', () => { if (piecesState.body) piecesState.body.innerHTML = '' })
-  piecesState.dlg = dlg
-  piecesState.body = dlg.querySelector('#piecesBody')
-}
-function ensureFileDlg() {
-  if (piecesState.fileDlg) return
-  const dlg = document.createElement('dialog')
-  dlg.id = 'piecesFichier'
-  dlg.setAttribute('aria-label', 'Fichier OUTBOX')
-  dlg.innerHTML = '<main id="piecesFichierBody"></main>'
-  document.body.append(dlg)
-  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
-  piecesState.fileDlg = dlg
-  piecesState.fileBody = dlg.querySelector('#piecesFichierBody')
-}
+export function setPiecesFocus(pieceId = '') { piecesState.focus = String(pieceId || '') }
 
 export async function refreshDroits() {
   try {
@@ -151,31 +129,36 @@ export async function refreshDroits() {
     piecesState.error = ''
   } catch (e) { piecesState.error = String(e?.message || e) }
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('droits-updated'))
-  if (piecesState.dlg?.open) renderPieces()
   return piecesState.data
 }
 
-function renderPieces() {
-  if (!piecesState.body) return
-  let html = `<header class="pieceHead"><div class="pieceTopBar"><button type="button" class="btn ghost" data-pieces-close>← Ville</button><h1>Droits, postes et OUTBOX</h1><button type="button" class="btn" data-pieces-refresh>Actualiser</button></div><p class="muted">Chaque pièce est une équipe aux droits bornés : un objet posé accorde un outil réel, un poste autorise l’agent, et chaque livraison sort dans un vrai fichier OUTBOX.</p></header>`
-  if (piecesState.error) html += `<p class="errline">Lecture des droits impossible : ${esc(piecesState.error)}</p>`
-  if (!piecesState.data) {
-    html += '<p class="muted">Lecture des pièces et des droits réels…</p>'
-    piecesState.body.innerHTML = html
-    return
-  }
-  const data = piecesState.data
-  const focus = piecesState.focus ? (data.pieces || []).find(p => p.id === piecesState.focus) : null
-  html += focus ? pieceDetailHtml(focus) : piecesListHtml()
-  piecesState.body.innerHTML = html
+// Vue compacte de l'onglet Production : pièces, postes et OUTBOX réels, sans menu séparé.
+export function piecesOverviewHtml(d, outbox) {
+  if (!d) return '<p class="ecranEmpty">Lecture des pièces et des droits réels…</p>'
+  const c = d.counts || {}
+  const pieces = Array.isArray(d.pieces) ? d.pieces : []
+  const o = outbox || { items: [] }
+  const items = Array.isArray(o.items) ? o.items : []
+  const refus = Array.isArray(d.refus) ? d.refus : []
+  return `<section class="ecranCards">
+    <button type="button" class="card" data-ecran-goto="#ecranPiecesList"><small>Pièces</small><b>${esc(countDash(c.pieces))}</b></button>
+    <button type="button" class="card" data-ecran-goto="#ecranPiecesList"><small>Postes</small><b>${esc(countDash(c.postes))}</b></button>
+    <button type="button" class="card" data-ecran-goto="#ecranPiecesList"><small>Objets actifs</small><b>${esc(countDash(c.objetsActifs))}</b></button>
+    <button type="button" class="card" data-ecran-goto="#ecranOutboxList"><small>Fichiers OUTBOX</small><b>${esc(countDash(o.total))}</b></button>
+  </section>
+  <h3 id="ecranPiecesList">Pièces et postes</h3>
+  <div class="ecranList">${pieces.map(p => `<button type="button" class="ecranRow" data-open-pieces="${esc(p.id)}">
+    <span class="ecranTxt"><b>${esc(dash(p.label))}</b><small>${esc(pieceBureauLabels(p))} · ${esc(countDash((p.postes || []).length))} poste(s) · ${esc(countDash((p.objets || []).length))} objet(s)</small><small>${esc((p.postes || []).map(x => x.agent_nom || x.agent).join(', ') || 'aucun poste occupé')}</small></span>
+    <span class="ecranArrow" aria-hidden="true">›</span></button>`).join('') || '<p class="ecranEmpty">Aucune pièce réelle enregistrée.</p>'}</div>
+  <h3 id="ecranOutboxList">OUTBOX des bureaux</h3>
+  <div class="ecranList">${items.slice(0, 16).map(x => `<button type="button" class="ecranRow" data-outbox-open="${esc(x.id)}">
+    <span class="ecranTxt"><b>${esc(dash(x.nom))}</b><small>${esc(bytesDash(x.taille))} · ${esc(dash(x.bureau_label || x.bureau))} · ${esc(whenDash(x.at))}</small></span>
+    <span class="ecranArrow" aria-hidden="true">›</span></button>`).join('') || '<p class="ecranEmpty">Aucun fichier OUTBOX pour le moment.</p>'}</div>
+  ${refus.length ? `<p class="ecranMeta">Refus de droits journalisés : ${esc(countDash(c.refus))}</p>` : ''}`
 }
 
 export function openPieces(pieceId = '') {
-  ensurePieces()
-  piecesState.focus = String(pieceId || '')
-  if (!piecesState.dlg.open) piecesState.dlg.showModal()
-  renderPieces()
-  refreshDroits()
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ecran-open', { detail: { tab: 'production', piece: String(pieceId || '') } }))
 }
 
 async function postDroits(path, body) {
@@ -189,61 +172,35 @@ async function postDroits(path, body) {
     return j
   } catch (e) {
     piecesState.error = String(e?.message || e)
-    renderPieces()
     return null
   } finally { piecesState.busy = false }
 }
 
 export async function openOutboxFile(id) {
-  ensureFileDlg()
-  piecesState.file = null; piecesState.fileError = ''; piecesState.fileLoading = true
-  if (!piecesState.fileDlg.open) piecesState.fileDlg.showModal()
-  if (piecesState.fileBody) piecesState.fileBody.innerHTML = '<p class="muted">Ouverture du fichier OUTBOX…</p>'
-  try {
-    const r = await fetch('/api/ville/outbox/fichier?id=' + encodeURIComponent(id), { cache: 'no-store' })
-    const ct = String(r.headers.get('content-type') || '').toLowerCase()
-    if (!r.ok) {
-      const j = ct.includes('json') ? await r.json().catch(() => ({})) : {}
-      throw Error(j.error || ('HTTP ' + r.status))
-    }
-    const content = await r.text()
-    const item = ((piecesState.outbox?.items) || []).find(x => String(x.id) === String(id)) || null
-    piecesState.file = { id, content, item, contentType: r.headers.get('content-type') || '', sha: r.headers.get('x-outbox-sha256') || item?.empreinte || '' }
-  } catch (e) { piecesState.fileError = String(e?.message || e) }
-  piecesState.fileLoading = false
-  renderFile()
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ecran-fiche', { detail: { kind: 'outbox', id: String(id) } }))
 }
 
-function renderFile() {
-  if (!piecesState.fileBody) return
-  if (piecesState.fileLoading) return
-  if (piecesState.fileError) {
-    piecesState.fileBody.innerHTML = `<div class="pieceHeadLine"><button type="button" class="btn small ghost" data-pieces-file-close>← Fermer</button><h2>Fichier OUTBOX indisponible</h2></div><p class="errline">${esc(piecesState.fileError)}</p>`
-    return
-  }
-  const f = piecesState.file || {}
-  const x = f.item || {}
+// Aperçu lisible d'un fichier OUTBOX réel dans l'écran unique (jamais de JSON brut).
+export function outboxFileHtml(file, item, error = '') {
+  if (error) return `<p class="errline">Fichier OUTBOX indisponible : ${esc(error)}</p>`
+  if (!file) return '<p class="ecranEmpty">Ouverture du fichier OUTBOX…</p>'
+  const x = item || {}
   const limit = 14000
-  const content = String(f.content || '')
+  const content = String(file.content || '')
   const shown = content.length > limit ? content.slice(0, limit) + '\n… (aperçu tronqué ; télécharger pour le fichier complet)' : content
-  piecesState.fileBody.innerHTML = `<div class="pieceHeadLine"><button type="button" class="btn small ghost" data-pieces-file-close>← Fermer</button><h2>${esc(dash(x.nom || 'Fichier OUTBOX'))}</h2></div>
-    <article class="pieceCard"><small>Fichier OUTBOX réel${x.bureau_label ? ' · ' + esc(x.bureau_label) : ''}</small><b>${esc(bytesDash(x.taille ?? content.length))} · ${esc(dash(x.type || f.contentType))}</b><small>${esc(whenDash(x.at))}${x.agent_nom ? ' · ' + esc(x.agent_nom) : ''}${x.tache != null ? ' · tâche n°' + esc(x.tache) : ''}</small><small class="mono">SHA-256 ${esc(dash(f.sha || x.empreinte))}</small>
-      <div class="pieceFileActions"><a class="btn small" href="${esc(x.download_url || ('/api/ville/outbox/fichier?id=' + f.id + '&download=1'))}" download>Télécharger le fichier</a></div></article>
+  return `<article class="pieceCard"><small>Fichier OUTBOX réel${x.bureau_label ? ' · ' + esc(x.bureau_label) : ''}</small><b>${esc(dash(x.nom || file.name || 'Fichier OUTBOX'))}</b><span>${esc(bytesDash(x.taille ?? content.length))} · ${esc(dash(x.type || file.contentType))}</span><small>${esc(whenDash(x.at))}${x.agent_nom ? ' · ' + esc(x.agent_nom) : ''}${x.tache != null ? ' · tâche n°' + esc(x.tache) : ''}</small><small class="mono">SHA-256 ${esc(dash(file.sha || x.empreinte))}</small>
+    <div class="pieceFileActions"><a class="btn small ghost" href="${esc(x.download_url || ('/api/ville/outbox/fichier?id=' + encodeURIComponent(file.id) + '&download=1'))}" download>Télécharger le fichier</a></div></article>
     <pre class="pieceFileContent">${esc(shown)}</pre>`
 }
 
 export function piecesSummaryHtml() {
   const d = piecesState.data
   const o = piecesState.outbox
-  if (!d) return `<div class="goal pieceSummary"><small>Droits, postes et OUTBOX</small><b>${piecesState.error ? 'Lecture indisponible : ' + esc(piecesState.error) : 'Lecture des pièces réelles…'}</b><div class="row"><button type="button" class="btn small" data-open-pieces="">Ouvrir les pièces et l’OUTBOX</button></div></div>`
-  const c = d.counts || {}
-  const items = (o?.items || []).slice(0, 3)
-  return `<div class="goal pieceSummary">
-    <small>Droits, postes et OUTBOX</small>
-    <b>${esc(countDash(c.pieces))} pièce(s) · ${esc(countDash(c.postes))} poste(s) · ${esc(countDash(c.objetsActifs))} objet(s) actif(s) · ${esc(countDash(o?.total))} fichier(s) OUTBOX${c.sansPoste ? ' · ' + esc(countDash(c.sansPoste)) + ' agent(s) sans poste' : ''}</b>
-    ${items.map(x => `<small>OUTBOX · ${esc(dash(x.nom))} · ${esc(dash(x.bureau_label || x.bureau))} · ${esc(bytesDash(x.taille))} · ${esc(whenDash(x.at))}</small>`).join('') || `<small>Aucun fichier OUTBOX pour le moment.</small>`}
-    <div class="row"><button type="button" class="btn small" data-open-pieces="">Ouvrir les pièces et l’OUTBOX</button>${items[0] ? `<button type="button" class="btn small ghost" data-outbox-open="${esc(items[0].id)}">Ouvrir le dernier fichier</button>` : ''}</div>
-  </div>`
+  const c = d?.counts || {}
+  return `<button type="button" class="hudLink" data-open-pieces="">
+    <b>Pièces, postes et OUTBOX</b>
+    <small>${d ? esc(countDash(c.pieces)) + ' pièce(s) · ' + esc(countDash(c.postes)) + ' poste(s) · ' + esc(countDash(o?.total)) + ' fichier(s) OUTBOX' : (piecesState.error ? 'Lecture indisponible' : 'Lecture des pièces réelles…')}</small>
+  </button>`
 }
 
 export function officeDroitsHtml(bureaux) {
@@ -279,15 +236,10 @@ if (typeof document !== 'undefined') {
     const open = e.target.closest('[data-open-pieces]')
     if (open) {
       e.preventDefault()
-      const fiche = document.getElementById('fiche')
-      if (fiche?.open) fiche.close()
       openPieces(open.dataset.openPieces || '')
       return
     }
-    if (e.target.closest('[data-pieces-close]')) { piecesState.dlg?.close(); return }
-    if (e.target.closest('[data-pieces-back]')) { piecesState.focus = ''; renderPieces(); return }
     if (e.target.closest('[data-pieces-refresh]')) { refreshDroits(); return }
-    if (e.target.closest('[data-pieces-file-close]')) { piecesState.fileDlg?.close(); return }
     const fileOpen = e.target.closest('[data-outbox-open]')
     if (fileOpen) { e.preventDefault(); openOutboxFile(fileOpen.dataset.outboxOpen); return }
     const poser = e.target.closest('[data-droits-poser]')

@@ -300,7 +300,7 @@ test('Droits et OUTBOX · l’écran est servi, relié à la ville et aux bureau
   assert.match(arch, /refreshDroits\(\)/)
   assert.match(arch, /piecesSummaryHtml\(\)/)
   assert.match(arch, /officeDroitsHtml\(bureaux\)/)
-  assert.match(arch, /data-open-pieces=""/)
+  assert.match(arch, /data-act="ecran"/)
 
   const outputs = await (await get('/src/outputs.js')).text()
   assert.match(outputs, /outboxFileCard/)

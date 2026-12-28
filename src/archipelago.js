@@ -2,7 +2,7 @@ import * as T from './three.js'
 import * as Life from './life.js'
 import {quays} from './quays.js'
 import {getProduction,refreshProduction,productionDown,cycleSummary,ageText} from './city.js'
-import {openFiche,openProduction,productionSummaryHtml,liveDeliveryButton} from './outputs.js'
+import {liveDeliveryButton} from './outputs.js'
 import {openOrganisation,hierarchieSummaryHtml} from './organisation.js'
 import {refreshAutonomie,autonomieSummaryHtml,officeAutonomieHtml} from './autonomie.js'
 import {refreshDroits,piecesSummaryHtml,officeDroitsHtml} from './pieces.js'
@@ -297,8 +297,8 @@ scene.add(screens)
 // ── Grand écran flottant dans l'air de la ville : panneau 3D lisible en tournant, clic → plein écran ──
 const airCanvas=document.createElement('canvas');airCanvas.width=1024;airCanvas.height=480
 const airTexture=new T.CanvasTexture(airCanvas)
-const airScreen=new T.Mesh(new T.PlaneGeometry(8.6,4.03),new T.MeshBasicMaterial({map:airTexture,transparent:true,side:T.DoubleSide}))
-airScreen.position.set(13,6.6,13);airScreen.name='ecranAir';airScreen.visible=false
+const airScreen=new T.Mesh(new T.PlaneGeometry(8.6,4.03),new T.MeshBasicMaterial({map:airTexture,transparent:true,side:T.DoubleSide,depthTest:false,depthWrite:false}))
+airScreen.position.set(13,6.6,13);airScreen.name='ecranAir';airScreen.renderOrder=10;airScreen.visible=false
 scene.add(airScreen)
 function paintAirScreen(){drawEcranPanel(airCanvas.getContext('2d'),airCanvas.width,airCanvas.height);airTexture.needsUpdate=true;stamp=''}
 paintAirScreen()
@@ -518,9 +518,9 @@ function officePanelHtml(name){
  const state=officeState.building===name?officeState:null
  const note=state?.loading?'Actualisation en cours…':state?.error?esc(state.error):state?.at?'Dernière lecture '+esc(clockDash(state.at)):'Lecture des données réelles…'
  const roomsHtml=`<div class="roomGrid roomTabs">${floors[name].map((n,j)=>`<button type="button" data-room="${j}" class="${j===room?'active':''}" aria-pressed="${j===room}"><small>Pièce ${j+1}</small><b>${esc(n)}</b></button>`).join('')}</div>`
- return `<div class="roomHead"><div><small>${esc(name)} / ${esc(label)}</small><b>${esc(bureaux.map(b=>b.label).join(' · ')||name)}</b></div><button id="out" aria-label="Retour à la ville">← Ville</button></div>
+ return `<div class="roomHead"><div><small>${esc(name)} / ${esc(label)}</small><b>${esc(bureaux.map(b=>b.label).join(' · ')||name)}</b></div><div class="roomHeadActions"><button type="button" class="ecranOpenBtn" data-act="ecran" aria-label="Ouvrir l’écran de la ville">Écran</button><button id="out" aria-label="Retour à la ville">← Ville</button></div></div>
   ${roomsHtml}
-  <div class="officeActions">${bureauBtns}<button type="button" class="officeChip" data-open-production><small>Jeu</small><b>Atelier de production</b></button><button type="button" class="officeChip" data-open-organisation="goal:atlas-sources"><small>STARNET</small><b>Organisation</b></button><button type="button" class="officeChip" data-open-autonomie="toutes"><small>Autonomie</small><b>Décisions autonomes</b></button><button type="button" class="officeChip" data-open-pieces=""><small>Droits</small><b>Pièces, postes et OUTBOX</b></button></div>
+  <div class="officeActions">${bureauBtns}</div>
   <p class="muted">${note}</p>
   <p class="muted">${esc(bureaux.map(b=>b.mission).filter(Boolean).join(' · ')||'—')}</p>
   ${officeHierarchyHtml(bureaux)}
@@ -538,13 +538,12 @@ function panel(){
  if(!building||!floors[building])return
  const label=floors[building][room]
  const office=OFFICE_BUILDINGS.has(building)
- let html=`<div class="roomHead"><div><small>${esc(building)} / ${esc(label)}</small><b>${esc(building)}</b></div><button id="out" aria-label="Retour à la ville">← Ville</button></div>`
+ let html=`<div class="roomHead"><div><small>${esc(building)} / ${esc(label)}</small><b>${esc(building)}</b></div><div class="roomHeadActions"><button type="button" class="ecranOpenBtn" data-act="ecran" aria-label="Ouvrir l’écran de la ville">Écran</button><button id="out" aria-label="Retour à la ville">← Ville</button></div></div>`
  if(office)html=officePanelHtml(building)
  else{
   const people=(org?.personnages||[]).filter(p=>p.building===building)
   const legacy=(feed.personnages||[]).filter(p=>p.building===building)
-  html+=`<p>Jour ${s.day} · ${citizens.length} habitants · ${Math.round(s.cash).toLocaleString('fr-FR')} ₳ · Réseaux ${Math.round(Life.services(s,citizens).supply*100)} %</p>
-   <h3>Pièces · ${floors[building].length}</h3>
+  html+=`<h3>Pièces · ${floors[building].length}</h3>
    <div class="roomGrid">${floors[building].map((n,j)=>`<button type="button" data-room="${j}" class="${j===room?'active':''}" aria-pressed="${j===room}"><small>Pièce ${j+1}</small><b>${esc(n)}</b></button>`).join('')}</div>`
   const list=people.length?people.map(p=>`<p class="muted"><button type="button" data-fiche="agent:${esc(p.id)}">${esc(p.glyph||'●')} ${esc(p.name)} · fiche</button> <small>${esc(dash(p.role))} · ${esc(dash(p.room))}</small></p>`).join(''):legacy.map(p=>`<p class="muted"><button type="button" data-parler="${esc(p.characterId)}">${esc(p.glyph||'●')} ${esc(p.name)} · Parler</button> <small>${esc(dash(p.role))}</small></p>`).join('')
   html+=list||'<p class="muted">Aucun personnage rattaché à ce bâtiment dans l’organisation.</p>'
@@ -552,7 +551,7 @@ function panel(){
  dest.innerHTML=html
  $('out').onclick=leave
  dest.querySelectorAll('[data-room]').forEach(b=>b.onclick=()=>enter(building,+b.dataset.room))
- dest.querySelectorAll('[data-open-production]').forEach(b=>b.onclick=()=>openProduction())
+ dest.querySelectorAll('[data-act="ecran"]').forEach(b=>b.onclick=()=>openEcran())
 }
 let orderText='Mairie · lecture des mandats…'
 fetch('/api/mayor').then(r=>r.json()).then(m=>{
@@ -741,38 +740,23 @@ async function refreshFacts(){
 const TABS=[['city','Ville','⌂'],['people','Habitants','☺'],['buildings','Bâtiments','▦'],['data','Données','▤'],['settings','Réglages','⚙']]
 const titleOf=id=>(TABS.find(t=>t[0]===id)||TABS[0])[1]
 function cityTab(c,happy){
- const g=c.growth||{},net=Life.dailyIncome(s,citizens)
- const objs=Life.objectives(s,facts||{}),current=objs.find(o=>!o.done),done=objs.filter(o=>o.done).length
- const goal=Life.partyGoal(s.day),goalName=Life.projects[goal][0]
- const zones=[...new Set(citizens.map(x=>x.zone))]
- const hasGoalZone=zones.some(z=>Life.venue(c,z)===goal)
- const partyDone=c.partyDay===s.day
- const partyNote=partyDone?'Fête faite aujourd’hui.':hasGoalZone?`Coût ${Life.PARTY_COST} ₳ · gain 180 ₳.`:`Il manque un espace « ${goalName} » sur une île habitée.`
+ // Uniquement du réel lu par l'API (ville + production) : aucun compteur de simulation.
+ const prod=getProduction()
+ const recent=liveRows(5)
  return `
- <div class="cards">
-  <div class="card"><small>Habitants</small><b>${citizens.length}</b></div>
-  <div class="card"><small>Bonheur</small><b>${happy} %</b></div>
-  <div class="card"><small>Revenu / jour</small><b>${signed(net)} ₳</b></div>
- </div>
- <p><b>${g.land||c.land||1} île${(g.land||c.land||1)>1?'s':''} · ${fmt(g.buildings||0)} bâtiments · Centre de données ${g.floors||1} étage${(g.floors||1)>1?'s':''}</b><br><span class="muted">Dernière livraison réelle : ${ageSpan(facts?.lastDeliveredAt)} · ${fmt(facts?.deliveries)} livraisons</span></p>
- ${current?`<div class="goal"><small>Objectif ${done+1} sur ${objs.length}</small><b>${esc(current.label)}</b><progress value="${current.value}" max="${current.target}" aria-label="Progression de l’objectif"></progress><small>${fmt(current.value)} / ${fmt(current.target)} · récompense ${current.reward} ₳</small></div>`:`<div class="goal"><b>Tous les objectifs sont atteints</b><small>La ville continue de grandir avec chaque livraison réelle.</small></div>`}
- <div class="event"><b>${esc(Life.event(s.day))}</b><small>Aujourd'hui : réunir les habitants autour d'un espace « ${esc(goalName)} ». ${partyNote}</small><div class="row"><button class="warm" data-act="party" ${partyDone||!hasGoalZone||s.cash<Life.PARTY_COST?'disabled':''}>${partyDone?'Fête faite':'Organiser la fête · +180 ₳'}</button></div></div>
- <h3>Îles · ${g.land||c.land||1}</h3>
- <div class="chips">${Array.from({length:c.land||1},(_,i)=>`<button data-island="${i}" aria-pressed="${district===i}">${esc(Life.islandName(i))} · ${citizens.filter(x=>x.zone===i).length} hab.</button>`).join('')}</div>
- <h3>Production en direct · ${esc(liveTotal!=null?fmt(liveTotal):fmt(facts?.deliveries??null))}</h3>
- <p class="muted">Dernière livraison réelle ${ageSpan(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
- <div class="stack">${liveRows(5).map(liveDeliveryButton).join('')||'<p class="empty">Aucune livraison récente lue pour le moment.</p>'}</div>
- ${hierarchieSummaryHtml(getProduction()?.hierarchie)}
+ <p class="muted">Dernière livraison réelle : ${ageSpan(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
+ <h3>Ce qui vient d’être livré</h3>
+ <div class="stack">${recent.map(liveDeliveryButton).join('')||'<p class="empty">Aucune livraison récente lue pour le moment.</p>'}</div>
+ <div class="hudLinks">
+ ${hierarchieSummaryHtml(prod?.hierarchie)}
  ${autonomieSummaryHtml()}
  ${piecesSummaryHtml()}
- <div class="row wide"><button data-act="production">Atelier de production</button><button data-act="officeMap">Bureaux de la ville</button><button data-open-autonomie="toutes">Décisions autonomes</button><button data-open-pieces="">Pièces et OUTBOX</button></div>
- <h3>La ville grandit</h3>
- <ol class="log">${(c.log||[]).slice(0,8).map(e=>`<li><time>${esc(logDate(e.at))}</time><span>${esc(e.text)}</span><span class="tag">${LOG_TAGS[e.kind]||'Ville'}</span></li>`).join('')||'<li><span>La croissance apparaîtra dès la première livraison lue.</span></li>'}</ol>`
+ </div>`
 }
 function peopleTab(c,robots){
  const sorted=citizens.slice().sort((a,b)=>(a.zone-b.zone)||a.slot-b.slot)
  return `
- <p class="muted">${citizens.length-robots} agents · ${robots} robots${c.machines?.length?' dont '+c.machines.length+' simulés':''} · ${c.land} îles · ${fmt(s.cash)} ₳</p>
+ <p class="muted">${citizens.length-robots} agents · ${robots} robots${c.machines?.length?' dont '+c.machines.length+' simulés':''}</p>
  <p>Choisis un habitant pour le suivre, lui parler ou l’envoyer en mission réelle.</p>
  <div class="list">${sorted.map(x=>`<button data-resident="${esc(x.key)}"><span>${x.robot?'🤖':'●'} ${esc(x.name)}</span><small>${esc(x.role||x.office||'')} · ${esc(Life.islandName(x.zone))}</small></button>`).join('')||'<p class="empty">Aucun habitant enregistré.</p>'}</div>`
 }
@@ -834,26 +818,18 @@ function liveRows(limit){
  return (list||[]).slice(0,limit)
 }
 function dataTab(c){
- const p=getProduction(),cyc=cycleSummary(p),g=c.growth||{},f=facts
- const themes=g.themes||[],land=Math.max(1,g.land||c.land||1)
+ // Chiffres réels uniquement, chacun cliquable vers la liste réelle de l'écran unique.
+ const p=getProduction(),f=facts
+ const themes=(c.growth||{}).themes||[]
  return `
+ <h3>Chiffres réels de la ville</h3>
  <div class="cards">
-  <div class="card"><small>Livraisons réelles</small><b>${fmt(f?.deliveries??p?.total)}</b></div>
-  <div class="card"><small>Zones</small><b>${fmt(f?.counts?.zones??p?.counts?.zones)}</b></div>
-  <div class="card"><small>Sources</small><b>${fmt(f?.counts?.sources??p?.counts?.sources)}</b></div>
+  <button class="card" data-act="openEcran" data-ecran-tab="production"><small>Livraisons</small><b>${fmt(f?.deliveries??p?.total)}</b></button>
+  <button class="card" data-act="openEcran" data-ecran-tab="production"><small>Zones</small><b>${fmt(f?.counts?.zones??p?.counts?.zones)}</b></button>
+  <button class="card" data-act="openEcran" data-ecran-tab="production"><small>Sources</small><b>${fmt(f?.counts?.sources??p?.counts?.sources)}</b></button>
  </div>
- <div class="cards">
-  <div class="card"><small>Îles</small><b>${g.land||c.land||1}</b></div>
-  <div class="card"><small>Bâtiments</small><b>${fmt(g.buildings||0)}</b></div>
-  <div class="card"><small>Étages de données</small><b>${g.floors||1}</b></div>
- </div>
- <p><span class="muted">Dernière livraison : ${ageSpan(f?.lastDeliveredAt)} · ${fmt(f?.counts?.tasks??p?.counts?.tasks)} tâches</span></p>
- ${cyc?`<div class="goal"><small>ATLAS · ${cyc.id!=null?'Cycle n°'+cyc.id:'Production'}${cyc.time?' · '+esc(cyc.time):''}${cyc.incidents?' · '+cyc.incidents+' incident'+(cyc.incidents>1?'s':'')+' réel'+(cyc.incidents>1?'s':''):''}</small><b title="${esc(cyc.utcTitle)}">${esc(cyc.metric)}</b>${cyc.at?`<small>Heure locale ${esc(cyc.full)} · UTC ${esc(cyc.utc)}</small>`:''}</div>`:productionDown()?'<p class="bad">Production momentanément indisponible.</p>':'<p class="muted">Lecture du dernier cycle…</p>'}
- <h3>Quartiers de données · ${themes.length} thèmes</h3>
- <div class="stack">${themes.map((t,k)=>`<button data-theme="${esc(t.key)}"><span>${esc(t.label)} · ${fmt(t.count)} mesure${t.count>1?'s':''}</span><small>${esc(Life.islandName(k%land))}${t.firstAt?' · depuis le '+esc(logDay(t.firstAt)):''}</small></button>`).join('')||'<p class="empty">Aucun thème livré pour le moment.</p>'}</div>
- ${hierarchieSummaryHtml(p?.hierarchie)}
- ${productionSummaryHtml(p)}
- <div class="footlinks"><button class="btn" data-act="production">Atelier de production</button><button class="btn" data-open-organisation="goal:atlas-sources">Organisation STARNET</button><a class="btn" href="/travaux">Analyses ↗</a></div>`
+ <h3>Thèmes livrés · ${themes.length}</h3>
+ <div class="stack">${themes.map((t,k)=>`<button data-theme="${esc(t.key)}"><span>${esc(t.label)} · ${fmt(t.count)} mesure${t.count>1?'s':''}</span><small>${t.firstAt?'depuis le '+esc(logDay(t.firstAt)):''}</small></button>`).join('')||'<p class="empty">Aucun thème livré pour le moment.</p>'}</div>`
 }
 function settingsTab(){
  return `
@@ -879,7 +855,7 @@ function settingsTab(){
   <button data-act="offices">Postes et outils</button>
  </div>
  <h3>Comment jouer</h3>
- <p>Les livraisons réelles d'ATLAS font monter les étages et pousser les bâtiments. Aménage tes îles avec des ₳, organise la fête du jour, envoie tes agents en mission et étends les réseaux : chaque action change la ville tout de suite.</p>`
+ <p class="muted">Les livraisons réelles d’ATLAS font grandir la ville. Le détail réel est dans l’écran.</p>`
 }
 function sheetHtml(a,c,robots,happy){
  const head=`<div class="sheethead"><b>${titleOf(tab)}</b><button class="small" data-act="toggleSheet" aria-label="Réduire le panneau">Réduire ▽</button></div>`
@@ -894,12 +870,11 @@ function renderHud(scrollTop){
  const old=root.querySelector('.sheet'),keep=typeof scrollTop==='number'?scrollTop:(old?old.scrollTop:0)
  root.innerHTML=`
  <header class="hudtop">
-  <div class="brand"><small>Idle City · <span id="hudProd">${fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)} livr.</span></small><b id="hudDay">Jour ${s.day}</b></div>
+  <div class="brand"><small>Idle City · production réelle</small><b id="hudProd">${fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)} livr.</b></div>
   <div class="clock"><b id="hudClock">${clockH()}</b><small id="hudPhase">${Life.phase(h)}</small></div>
-  <div class="purse"><small>Budget</small><b id="hudCash">${fmt(s.cash)} ₳</b></div>
+  <button class="ecranBtn" data-act="ecran" aria-label="Ouvrir l’écran de la ville"><i aria-hidden="true">▣</i>Écran</button>
   <button class="speed ${rate?'':'paused'}" data-act="speed" aria-label="Vitesse du temps">${s.life.paused?'▶':s.life.fast?'×2':'×1'}</button>
- </header>
- <section class="sheet">${sheetHtml(a,c,robots,happy)}</section>
+ </header> <section class="sheet">${sheetHtml(a,c,robots,happy)}</section>
  <button class="peek" data-act="toggleSheet">${titleOf(tab)} · Ouvrir △</button>
  <nav class="tabs" role="tablist" aria-label="Sections de la ville">${TABS.map(([id,label,icon])=>`<button role="tab" data-tab="${id}" aria-selected="${tab===id}"><i>${icon}</i>${label}</button>`).join('')}</nav>`
  const sheet=root.querySelector('.sheet');if(sheet)sheet.scrollTop=keep
@@ -908,7 +883,7 @@ function paintTop(){
  if(!ready)return
  const set=(id,v)=>{const el=$(id);if(el&&el.textContent!==v)el.textContent=v}
  const h=hour()
- set('hudDay','Jour '+s.day);set('hudClock',clockH());set('hudPhase',Life.phase(h));set('hudCash',fmt(s.cash)+' ₳')
+ set('hudClock',clockH());set('hudPhase',Life.phase(h))
  set('hudProd',fmt(liveTotal!=null?liveTotal:facts?.deliveries??getProduction()?.total??null)+' livr.')
  const live=$('hudActivity')
  if(live){const a=citizens.find(x=>x.key===selected);if(a)live.textContent=Life.islandName(a.zone)+' · '+portrait(a).activity}
@@ -957,6 +932,7 @@ async function sendMission(key,connector){
 }
 $('hud').addEventListener('click',e=>{
  const t=e.target.closest('button');if(!t)return
+ if(t.dataset.ecranTab){openEcran(t.dataset.ecranTab);return}
  if(t.dataset.tab){tab=t.dataset.tab;residentOpen=false;document.body.classList.remove('collapsed');renderHud(0);return}
  const c=s.life
  if(t.dataset.island!=null){selectIsland(+t.dataset.island,true);return}
@@ -978,7 +954,7 @@ $('hud').addEventListener('click',e=>{
  else if(act==='pause'||act==='normal'||act==='fast'){c.paused=act==='pause';c.fast=act==='fast';dirty=true;renderHud()}
  else if(act==='party'){
   const r=Life.party(s,citizens,Life.services(s,citizens))
-  if(r.ok){logCity(`Fête réussie sur ${Life.islandName(r.zone)} · ${r.participants} habitants · +${r.reward} ₳`);markChanged('Fête réussie : '+r.participants+' habitants réunis · +180 ₳');save()}
+  if(r.ok){logCity(`Fête réussie sur ${Life.islandName(r.zone)} · ${r.participants} habitants · +${r.reward} ₳`);markChanged('Fête réussie : '+r.participants+' habitants réunis · +'+r.reward+' ₳');save()}
   else message(r.reason)
  }
  else if(act==='prevIsland')selectIsland((district-1+c.land)%c.land,true)
@@ -1012,7 +988,7 @@ $('hud').addEventListener('click',e=>{
  else if(act==='observatory')$('desk').click()
  else if(act==='talkAll')$('parler').click()
  else if(act==='offices')$('control').click()
- else if(act==='production')openProduction()
+ else if(act==='ecran'||act==='openEcran')openEcran(t.dataset.ecranTab||null)
  else if(act==='officeMap'){tab='buildings';residentOpen=false;renderHud(0)}
 })
 window.addEventListener('city-production',e=>{
@@ -1157,10 +1133,20 @@ function draw(now){
   light.intensity=2.8;sky.intensity=2.2
   light.position.set(-4,19,27);light.target.position.set(13,0,13)
  }
- if(!building&&innerWidth<700)cam.setViewOffset(innerWidth,innerHeight,0,Math.floor(innerHeight*(document.body.classList.contains('collapsed')?.085:.15)),innerWidth,innerHeight)
- else if(cam.view?.enabled)cam.clearViewOffset()
+ if(cam.view?.enabled)cam.clearViewOffset()
  cam.position.copy(target).add(new V(Math.sin(angle)*Math.cos(pitch),Math.sin(pitch),Math.cos(angle)*Math.cos(pitch)).multiplyScalar(radius))
- cam.lookAt(target);airScreen.visible=!building;if(!building){airScreen.lookAt(cam.position);move(clock);animatePeople()};renderer.render(scene,cam);placePins()
+ cam.lookAt(target);cam.updateMatrixWorld()
+ // L'écran flottant est placé dans la caméra au-dessus de la ville : dans la bande visible
+ // entre la barre du haut et la feuille, même sur iPhone 390 px, sans être masqué par un immeuble.
+ const mobile=innerWidth<700
+ if(!building){
+  const fwd=new V(),right=new V().crossVectors(cam.getWorldDirection(fwd),new V(0,1,0)).normalize(),up=new V().crossVectors(right,fwd).normalize()
+  const dist=Math.max(6,Math.min(12,radius*.7)),tan=Math.tan(T.MathUtils.degToRad(cam.fov/2))
+  airScreen.scale.setScalar(2*dist*tan*(mobile?.16:.34)/4.03)
+  airScreen.position.copy(cam.position).addScaledVector(fwd,dist)
+   .addScaledVector(right,dist*tan*(mobile?-.07:.26)*cam.aspect).addScaledVector(up,dist*tan*(mobile?.50:.42))
+ }
+ airScreen.visible=!building;if(!building){airScreen.lookAt(cam.position);move(clock);animatePeople()};renderer.render(scene,cam);placePins()
 }
 const points=new Map(),ray=new T.Raycaster()
 let moved=0,rotating=false
@@ -1276,7 +1262,7 @@ async function start(){
  refreshEcran()
  window.addEventListener('autonomie-updated',()=>{if(ready&&tab==='city')renderHud()})
  window.addEventListener('droits-updated',()=>{if(ready&&tab==='city')renderHud()})
- if(location.hash==='#production'){history.replaceState(null,'',location.pathname+location.search);openProduction()}
+ if(location.hash==='#production'){history.replaceState(null,'',location.pathname+location.search);openEcran('production')}
  else if(location.hash==='#italie'){history.replaceState(null,'',location.pathname+location.search);enter('Centre Data')}
  else if(parseInteriorHash(location.hash))syncFromLocation()
  setInterval(tick,1000)

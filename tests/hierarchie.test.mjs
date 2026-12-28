@@ -250,7 +250,7 @@ test('Hiérarchie · interface unique par niveaux, fiches liées, récompenses e
   assert.match(arch, /trackHierarchy/)
   assert.match(arch, /MISSION_BOUNTY/)
   assert.match(arch, /PROJECT_BOUNTY/)
-  assert.match(arch, /data-open-organisation/)
+  assert.match(arch, /data-act="ecran"/)
   assert.match(arch, /officeHierarchyHtml/)
   assert.match(arch, /officeHierarchyHtml\(bureaux\)/)
   assert.match(arch, /Projet bloqué|projet bloqué/)

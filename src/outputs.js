@@ -90,76 +90,21 @@ function mapSvg(geometry) {
 // ── Fiche unique : livraison, agent, bureau, zone, source, tâche, mesure ATLAS ──
 const ficheState = { dlg: null, body: null, stack: [], seq: 0, data: null, atlas: null, atlasError: '', loading: false, error: '', measureFocus: false }
 
-function ensureFiche() {
-  if (ficheState.dlg) return
-  const dlg = document.createElement('dialog')
-  dlg.id = 'fiche'
-  dlg.setAttribute('aria-label', 'Fiche liée Idle City')
-  dlg.innerHTML = '<div id="ficheBody"></div>'
-  document.body.append(dlg)
-  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
-  dlg.addEventListener('close', () => { ficheState.stack = []; ficheState.data = null; ficheState.atlas = null; ficheState.measureFocus = false; if (ficheState.body) ficheState.body.innerHTML = '' })
-  ficheState.dlg = dlg
-  ficheState.body = dlg.querySelector('#ficheBody')
+// Route réelle du contrôle ATLAS d'une livraison, lue par l'écran unique.
+export const FICHE_ATLAS_ROUTE = '/api/ville/edict/atlas'
+export function ficheAtlasUrl(id, hasContour) { return FICHE_ATLAS_ROUTE + '?id=' + encodeURIComponent(id) + (hasContour ? '&geometry=1' : '') }
+
+// Un seul écran : la fiche s'ouvre dans l'écran flottant (src/ecran.js), avec retour lisible.
+function dispatchEcran(detail) {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ecran-open', { detail }))
 }
 
 export function openFiche(kind, id, { push = false } = {}) {
   if (kind === 'measure') kind = 'delivery'
-  ensureFiche()
   const k = String(kind || '').trim()
   const cleanId = String(id ?? '')
   if (!k || !cleanId) return
-  if (!push) ficheState.stack = []
-  const top = ficheState.stack.at(-1)
-  if (!top || top.kind !== k || top.id !== cleanId) ficheState.stack.push({ kind: k, id: cleanId })
-  ficheState.error = ''
-  ficheState.atlas = null
-  ficheState.atlasError = ''
-  ficheState.measureFocus = k === 'delivery'
-  if (!ficheState.dlg.open) ficheState.dlg.showModal()
-  loadFiche()
-}
-
-function ficheBack() {
-  if (ficheState.stack.length <= 1) { ficheState.dlg?.close(); return }
-  ficheState.stack.pop()
-  loadFiche()
-}
-
-async function loadFiche() {
-  const top = ficheState.stack.at(-1)
-  if (!top) return
-  const seq = ++ficheState.seq
-  ficheState.loading = true
-  ficheState.error = ''
-  ficheState.atlas = null
-  ficheState.atlasError = ''
-  renderFiche()
-  try {
-    const r = await fetch('/api/ville/edict/production?kind=' + encodeURIComponent(top.kind) + '&id=' + encodeURIComponent(top.id), { cache: 'no-store' })
-    const j = await r.json().catch(() => ({}))
-    if (!r.ok || j.ok === false) throw Error(j.error || ('HTTP ' + r.status))
-    if (seq !== ficheState.seq) return
-    ficheState.data = j
-    ficheState.loading = false
-    renderFiche()
-    if (top.kind === 'delivery') {
-      const hasContour = Boolean(j.delivery?.zone?.hasContour)
-      try {
-        const ar = await fetch('/api/ville/edict/atlas?id=' + encodeURIComponent(top.id) + (hasContour ? '&geometry=1' : ''), { cache: 'no-store' })
-        const atlas = await ar.json().catch(() => ({}))
-        if (seq !== ficheState.seq) return
-        if (!ar.ok || atlas.ok === false) ficheState.atlasError = atlas.error || ('HTTP ' + ar.status)
-        else ficheState.atlas = atlas
-      } catch (e) { ficheState.atlasError = String(e?.message || e) }
-      if (seq === ficheState.seq) renderFiche()
-    }
-  } catch (e) {
-    if (seq !== ficheState.seq) return
-    ficheState.loading = false
-    ficheState.error = String(e?.message || e)
-    renderFiche()
-  }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ecran-fiche', { detail: { kind: k, id: cleanId, push } }))
 }
 
 function atlasBlock(d, x) {
@@ -465,37 +410,35 @@ function ficheTask(d) {
     <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : `<p class="muted">${esc(d.message || 'Aucune livraison pour cette tâche.')}</p>`}</div>`
 }
 
-function renderFiche() {
-  if (!ficheState.body) return
-  const top = ficheState.stack.at(-1)
-  if (!top) { ficheState.body.innerHTML = ''; return }
-  if (ficheState.loading) {
-    ficheState.body.innerHTML = `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>← Retour</button><h2>${esc(top.kind)} · ${esc(top.id)}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div><p class="muted">Lecture de la fiche réelle…</p>`
-    return
-  }
-  if (ficheState.error) {
-    ficheState.body.innerHTML = `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>← Retour</button><h2>Fiche indisponible</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div><p class="errline">${esc(ficheState.error)}</p>`
-    return
-  }
-  const d = ficheState.data || {}
+function ficheHtmlFor(kind, d) {
+  if (kind === 'delivery') return ficheDelivery(d, ficheState.atlas)
+  if (kind === 'agent') return ficheAgent(d)
+  if (kind === 'bureau') return ficheBureau(d)
+  if (kind === 'zone') return ficheZone(d)
+  if (kind === 'source') return ficheSource(d)
+  if (kind === 'task') return ficheTask(d)
+  if (kind === 'goal') return ficheGoal(d)
+  if (kind === 'project' || kind === 'subproject') return ficheProject(d)
+  if (kind === 'mission') return ficheMission(d)
+  if (kind === 'objective') return ficheObjective(d)
+  if (kind === 'subtask') return ficheSubtask(d)
+  return `<p class="muted">Type de fiche inconnu : ${esc(kind)}</p>`
+}
+
+// Rendu d'une fiche à l'intérieur de l'écran unique, sans dialogue concurrent.
+// depth = position dans le chemin de retour (1 = première fiche de l'onglet).
+export function renderEcranFiche(kind, data, atlas, depth = 1, embedded = false) {
+  const prevStack = ficheState.stack, prevAtlas = ficheState.atlas, prevData = ficheState.data
+  ficheState.stack = Array.from({ length: Math.max(1, depth) }, (_, i) => ({ kind: 'x', id: String(i) }))
+  ficheState.atlas = atlas || null
+  ficheState.data = data || {}
   let html = ''
-  if (top.kind === 'delivery') html = ficheDelivery(d, ficheState.atlas)
-  else if (top.kind === 'agent') html = ficheAgent(d)
-  else if (top.kind === 'bureau') html = ficheBureau(d)
-  else if (top.kind === 'zone') html = ficheZone(d)
-  else if (top.kind === 'source') html = ficheSource(d)
-  else if (top.kind === 'task') html = ficheTask(d)
-  else if (top.kind === 'goal') html = ficheGoal(d)
-  else if (top.kind === 'project' || top.kind === 'subproject') html = ficheProject(d)
-  else if (top.kind === 'mission') html = ficheMission(d)
-  else if (top.kind === 'objective') html = ficheObjective(d)
-  else if (top.kind === 'subtask') html = ficheSubtask(d)
-  else html = `<p class="muted">Type de fiche inconnu : ${esc(top.kind)}</p>`
-  ficheState.body.innerHTML = html
-  if (ficheState.measureFocus && top.kind === 'delivery' && ficheState.atlas) {
-    ficheState.measureFocus = false
-    ficheState.body.querySelector('#ficheAtlas')?.scrollIntoView({ block: 'nearest' })
+  try { html = ficheHtmlFor(kind, data || {}) } finally {
+    ficheState.stack = prevStack; ficheState.atlas = prevAtlas; ficheState.data = prevData
   }
+  // Dans l'écran unique, le chemin de retour est déjà celui de l'écran : pas de second bouton retour ni de second Fermer.
+  if (embedded) html = html.replace(/^<div class="ficheHead">[\s\S]*?<\/div>/, '')
+  return html
 }
 
 // ── Atelier de production intégré (dialogue dans le jeu, pas une page séparée) ──
@@ -622,22 +565,6 @@ function renderProductionBody() {
     <section class="block" aria-label="OUTBOX des bureaux"><div class="blockHead"><h2>OUTBOX des bureaux</h2><span class="muted">${esc(countDash(p.outbox?.total))} fichier(s) réel(s) sur disque</span></div>${outboxBlock(p.outbox, 8)}<div class="bar"><button type="button" class="btn small ghost" data-open-pieces="">Toutes les pièces et l'OUTBOX</button></div></section>`
   return html
 }
-function ensureProduction() {
-  if (prodState.dlg) return
-  const dlg = document.createElement('dialog')
-  dlg.id = 'production'
-  dlg.setAttribute('aria-label', 'Production ATLAS en direct')
-  dlg.innerHTML = '<main id="productionBody"></main>'
-  document.body.append(dlg)
-  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
-  dlg.addEventListener('close', () => {
-    clearInterval(prodState.timer); prodState.timer = null
-    clearInterval(prodState.ageTimer); prodState.ageTimer = null
-  })
-  prodState.dlg = dlg
-  prodState.body = dlg.querySelector('#productionBody')
-  prodState.ageTimer = setInterval(tickAges, 1000)
-}
 async function refreshProductionDialog(force = false) {
   if (prodState.loading && !force) return
   prodState.loading = true
@@ -663,11 +590,7 @@ function paintProduction() {
   prodState.body.scrollTop = keep
 }
 export function openProduction() {
-  ensureProduction()
-  if (!prodState.dlg.open) prodState.dlg.showModal()
-  paintProduction()
-  if (!prodState.prod) refreshProductionDialog(true)
-  if (!prodState.timer) prodState.timer = setInterval(() => { if (prodState.dlg.open && !document.hidden) refreshProductionDialog() }, REFRESH_MS)
+  dispatchEcran({ tab: 'production' })
 }
 
 // Résumé compact intégré dans l'onglet « Données » de la ville.
@@ -713,24 +636,23 @@ if (typeof document !== 'undefined') {
       const raw = open.dataset.fiche || ''
       const i = raw.indexOf(':')
       if (i > 0) {
-        const inside = Boolean(open.closest('#fiche'))
-        openFiche(raw.slice(0, i), raw.slice(i + 1), { push: inside })
+        if (open.closest('#ecranAir')) return
+        openFiche(raw.slice(0, i), raw.slice(i + 1), { push: Boolean(open.closest('#fiche')) })
       }
       return
     }
-    if (e.target.closest('[data-fiche-back]')) { ficheBack(); return }
-    if (e.target.closest('[data-fiche-close]')) { ficheState.dlg?.close(); return }
+    if (open?.closest('#ecranAir')) return
+    if (e.target.closest('[data-fiche-back]') || e.target.closest('[data-fiche-close]')) { window.dispatchEvent(new CustomEvent('ecran-close')); return }
     if (e.target.closest('[data-atlas-focus]')) {
       ficheState.body?.querySelector('#ficheAtlas')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
       return
     }
     const fil = e.target.closest('[data-open-ville-agent]')
-    if (fil) { ficheState.dlg?.close(); window.dispatchEvent(new CustomEvent('open-ville', { detail: { personnage: fil.dataset.openVilleAgent } })); return }
+    if (fil) { window.dispatchEvent(new CustomEvent('open-ville', { detail: { personnage: fil.dataset.openVilleAgent } })); return }
     const visit = e.target.closest('[data-visit-bureau]')
-    if (visit) { ficheState.dlg?.close(); window.dispatchEvent(new CustomEvent('visit-office', { detail: { bureauId: visit.dataset.visitBureau } })); return }
+    if (visit) { window.dispatchEvent(new CustomEvent('visit-office', { detail: { bureauId: visit.dataset.visitBureau } })); return }
     const focus = e.target.closest('[data-focus-agent]')
-    if (focus) { ficheState.dlg?.close(); window.dispatchEvent(new CustomEvent('focus-agent', { detail: { id: focus.dataset.focusAgent } })); return }
-    if (e.target.closest('[data-prod-close]')) { prodState.dlg?.close(); return }
+    if (focus) { window.dispatchEvent(new CustomEvent('focus-agent', { detail: { id: focus.dataset.focusAgent } })); return }
     if (e.target.closest('#prodRefresh')) { refreshProductionDialog(true); return }
   })
 }

@@ -15,19 +15,6 @@ function parseTarget(raw) {
   return { kind: s.slice(0, i), id: s.slice(i + 1) }
 }
 
-function ensureOrg() {
-  if (orgState.dlg) return
-  const dlg = document.createElement('dialog')
-  dlg.id = 'organisation'
-  dlg.setAttribute('aria-label', 'Organisation STARNET')
-  dlg.innerHTML = '<main id="organisationBody"></main>'
-  document.body.append(dlg)
-  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
-  dlg.addEventListener('close', () => { orgState.data = null; orgState.error = ''; if (orgState.body) orgState.body.innerHTML = '' })
-  orgState.dlg = dlg
-  orgState.body = dlg.querySelector('#organisationBody')
-}
-
 function crumbsHtml(data) {
   const crumbs = Array.isArray(data?.breadcrumbs) ? data.breadcrumbs : []
   if (!crumbs.length) return ''
@@ -155,33 +142,24 @@ async function loadOrg() {
 }
 
 export function openOrganisation(target = 'goal:atlas-sources') {
-  ensureOrg()
   const t = parseTarget(target)
-  orgState.kind = t.kind; orgState.id = t.id; orgState.data = null; orgState.error = ''
-  if (!orgState.dlg.open) orgState.dlg.showModal()
-  loadOrg()
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ecran-open', { detail: { tab: 'objectifs', fiche: t.kind && t.id ? `${t.kind}:${t.id}` : '' } }))
 }
 
 export function hierarchieSummaryHtml(h) {
-  if (!h?.goal?.id) {
-    return `<div class="goal orgGoal"><small>Objectif d’ensemble · Organisation STARNET</small><b>Lecture de la hiérarchie réelle…</b><div class="row wide"><button type="button" data-open-organisation="goal:atlas-sources">Explorer l’organisation</button></div></div>`
+  const g = h?.goal
+  if (!g?.id) {
+    return `<button type="button" class="hudLink" data-open-organisation="goal:atlas-sources"><b>Objectif d’ensemble</b><small>Lecture de la hiérarchie réelle…</small></button>`
   }
-  const g = h.goal
   const rest = remainingCount(g.cible, g.atteint)
   const projects = Array.isArray(h.projects) ? h.projects : []
-  const blocked = projects.filter(p => p.statut === 'bloque')
-  const done = projects.filter(p => p.statut === 'termine')
+  const blocked = projects.filter(p => p.statut === 'bloque').length
+  const done = projects.filter(p => p.statut === 'termine').length
   const pct = fin(g.cible) && g.cible > 0 && fin(g.atteint) ? Math.max(0, Math.min(1, g.atteint / g.cible)) : null
-  return `<div class="goal orgGoal">
-    <small>Objectif d’ensemble</small>
+  return `<button type="button" class="hudLink" data-open-organisation="goal:${esc(g.id)}">
     <b>${esc(dash(g.label))}</b>
-    <progress value="${fin(g.atteint) ? g.atteint : 0}" max="${fin(g.cible) && g.cible > 0 ? g.cible : 1}" aria-label="Avancement de l’objectif d’ensemble"></progress>
-    <small>${esc(numDash(g.atteint))} / ${esc(numDash(g.cible))} ${esc(dash(g.unite))}${rest != null ? ' · reste ' + esc(numDash(rest)) : ''}${pct != null ? ' · ' + esc(progressPct(pct)) : ''}</small>
-    <small>${projects.length} projet(s) · ${blocked.length} bloqué(s) · ${done.length} terminé(s)</small>
-    <div class="row wide">
-      <button type="button" data-open-organisation="goal:${esc(g.id)}">Explorer l’organisation</button>
-      ${blocked[0] ? `<button type="button" class="ghost" data-open-organisation="project:${esc(blocked[0].id)}">Projet bloqué · ${esc(blocked[0].label)}</button>` : ''}
-    </div></div>`
+    <small>${esc(numDash(g.atteint))} / ${esc(numDash(g.cible))} ${esc(dash(g.unite))}${rest != null ? ' · reste ' + esc(numDash(rest)) : ''}${pct != null ? ' · ' + esc(progressPct(pct)) : ''} · ${projects.length} projet(s)${blocked ? ' · ' + blocked + ' bloqué(s)' : ''}${done ? ' · ' + done + ' terminé(s)' : ''}</small>
+  </button>`
 }
 
 if (typeof document !== 'undefined') {

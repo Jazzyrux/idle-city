@@ -648,36 +648,27 @@ async function villeAutonomieZoneTravail(db, planned = null) {
   return sorted[0]
 }
 
-async function villeAutonomieMesureBureau(db, bureau, { zoneKey, members, catalogCount }) {
+async function villeAutonomieMesureBureau(db, bureau, { zoneKey, members = [], queue = [] }) {
+  // Mesure réelle du bureau : nombre d'exécutions autonomes déjà enregistrées pour ce bureau
+  // (outil « bureau:<id> »), relu dans la base à chaque cycle. L'unité vient du rôle réel de
+  // l'agent ou de la tâche réelle de la file du bureau, jamais d'un identifiant en dur.
   const nombre = async (query, ...params) => Number((await autonomieFirst(db, query, ...params))?.n || 0)
-  const [pays, type, code] = (() => {
-    try { return zoneKey ? zoneKey.split(':') : ['', '', ''] } catch { return ['', '', ''] }
-  })()
-  const zoneCount = zoneKey ? await nombre("SELECT COUNT(*) n FROM ville_livraisons WHERE COALESCE(json_extract(zone,'$.country'),'')=? AND COALESCE(json_extract(zone,'$.type'),json_extract(zone,'$.scope'),'zone')=? AND COALESCE(json_extract(zone,'$.code'),json_extract(zone,'$.region'),'')=?", pays, type, code) : 0
-  const baseSource = { name: 'Idle City', licence: 'interne', cycle: true }
-  switch (bureau.id) {
-    case 'mairie': {
-      const decisions = await nombre('SELECT COUNT(*) n FROM ville_autonomie_decisions')
-      const tachesOuvertes = await nombre("SELECT COUNT(*) n FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours')")
-      return { theme: 'ville', unit: 'décisions autonomes', value: decisions, source: { ...baseSource, dataset: 'ville_autonomie_decisions (city.sqlite)' }, contenu: { bureau: bureau.id, decisions, tachesOuvertes, membres: members.length } }
-    }
-    case 'source': {
-      return { theme: 'donnees', unit: 'zones au catalogue', value: catalogCount, source: { ...baseSource, dataset: 'catalogue ATLAS · zones et thèmes découverts', file: 'public/data/it-release.json' }, contenu: { bureau: bureau.id, zones: catalogCount, membres: members.length } }
-    }
-    case 'bases': {
-      const robots = await nombre("SELECT COUNT(*) n FROM ville_edict_robots WHERE statut!='retire'")
-      return { theme: 'numerique', unit: 'robots actifs', value: robots, source: { ...baseSource, dataset: 'ville_edict_robots (city.sqlite)' }, contenu: { bureau: bureau.id, robots, membres: members.length } }
-    }
-    case 'analyses': {
-      return { theme: 'atlas', unit: 'mesures de la zone', value: zoneCount, source: { ...baseSource, dataset: 'ville_livraisons (city.sqlite)' }, contenu: { bureau: bureau.id, zone: zoneKey, mesures: zoneCount, membres: members.length } }
-    }
-    case 'nuit': {
-      const executions = await nombre("SELECT COUNT(*) n FROM ville_executions WHERE kind='autonome'")
-      return { theme: 'ville', unit: 'exécutions autonomes', value: executions, source: { ...baseSource, dataset: 'ville_executions (city.sqlite)' }, contenu: { bureau: bureau.id, executions, membres: members.length } }
-    }
-    default: {
-      return { theme: 'ville', unit: 'agents du bureau', value: members.length, source: { ...baseSource, dataset: 'ville_personnages (city.sqlite)' }, contenu: { bureau: bureau.id, membres: members.length } }
-    }
+  const executions = await nombre('SELECT COUNT(*) n FROM ville_executions WHERE tool=?', 'bureau:' + bureau.id)
+  const tachesOuvertes = await nombre("SELECT COUNT(*) n FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours')")
+  const roles = [...new Set((members || []).map(m => String(m?.role || '').trim()).filter(Boolean))]
+  const tacheFile = (queue || []).map(q => String(q?.item || q?.titre || '').trim()).find(Boolean) || null
+  const unite = roles.length
+    ? 'exécutions · ' + roles[0]
+    : tacheFile ? 'tâches · ' + bureau.label : 'exécutions · ' + bureau.label
+  return {
+    theme: 'ville',
+    unit: unite,
+    value: executions,
+    source: { name: 'Idle City', licence: 'interne', cycle: true, dataset: 'ville_executions (city.sqlite)' },
+    contenu: {
+      bureau: bureau.id, executions, tachesOuvertes, membres: (members || []).length,
+      role: roles[0] || null, tache: tacheFile, zone: zoneKey || null,
+    },
   }
 }
 
@@ -691,7 +682,6 @@ async function villeAutonomieTravailBureaux(db, env, { cycleId = null, tacheId =
   const zoneKey = entry.key || villeAtlasZoneKey(entry.zone)
   const zoneTitle = villeAtlasZoneTitle(entry)
   const workZone = villeAtlasSlimZone(entry.zone)
-  const catalogCount = (() => { try { return villeAtlasZoneCatalog().length } catch { return 0 } })()
   // Comptes réels de livraisons par agent : le prochain livrable du bureau revient à l'agent
   // qui a le moins livré (puis au plus ancien), sans table de noms en dur.
   const deliveryStats = (await sql(db, 'SELECT agent,COUNT(*) n,MAX(at) lastAt FROM ville_livraisons GROUP BY agent').all()).results || []
@@ -719,7 +709,7 @@ async function villeAutonomieTravailBureaux(db, env, { cycleId = null, tacheId =
       return sa.n - sb.n || sa.lastAt - sb.lastAt || String(a.id).localeCompare(String(b.id))
     })
     const deliverer = ranked[0] || null
-    const mesure = await villeAutonomieMesureBureau(db, bureau, { zoneKey, members, catalogCount })
+    const mesure = await villeAutonomieMesureBureau(db, bureau, { zoneKey, members, queue })
     let delivered = null
     if (deliverer) {
       try {

@@ -1,10 +1,14 @@
-// Idle City · Grand écran flottant dans l'air de la ville et ses onglets.
-// Chaque onglet lit sa route réelle par l'API ; un champ absent s'affiche « — ».
-// Aucune liste de chiffres ni de libellés de données n'est écrite en dur ici.
+// Idle City · Grand écran flottant dans l'air de la ville : point d'entrée unique
+// de tout le travail de la ville (production, globe, objectifs, bureaux, décisions,
+// pièces et OUTBOX). Chaque onglet lit sa route réelle par l'API ; un champ absent
+// s'affiche « — ». Aucune liste de chiffres ni de libellés de données n'est écrite en dur.
 import {
   DASH, dash, numDash, countDash, valueDash, whenDash, clockDash,
   zoneName, zoneMeta, sourceName, deliveryView, hierarchyState, progressPct, budgetDash, remainingCount,
 } from './atelier-model.js'
+import { renderEcranFiche, ficheAtlasUrl } from './outputs.js'
+import { autonomieViewHtml } from './autonomie.js'
+import { piecesOverviewHtml, pieceDetailHtml, outboxFileHtml, setPiecesFocus } from './pieces.js'
 
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const fin = v => typeof v === 'number' && Number.isFinite(v)
@@ -33,13 +37,21 @@ export const ECRAN_ROUTES = {
   autonomie: '/api/ville/edict/autonomie',
   organisation: '/api/ville/organisation',
   personnages: '/api/ville/personnages',
+  droits: '/api/ville/droits',
+  outbox: '/api/ville/outbox',
   map: '/api/starnet/map',
   goal: '/api/starnet/goal',
   world: '/api/starnet/world',
   roadmap: '/api/starnet/roadmap',
 }
 
-const ecranState = { dlg: null, body: null, data: null, loading: false, error: '', tab: 'production', timer: null, spin: null, globeLon: 10, seq: 0 }
+const FICHE_LABELS = {
+  delivery: 'Livraison', measure: 'Livraison', agent: 'Agent', bureau: 'Bureau', zone: 'Zone', source: 'Source',
+  task: 'Tâche', goal: 'Objectif d’ensemble', project: 'Projet', subproject: 'Sous-projet', mission: 'Mission',
+  objective: 'Objectif', subtask: 'Sous-tâche', piece: 'Pièce', outbox: 'Fichier OUTBOX',
+}
+const detail = { stack: [], data: null, atlas: null, file: null, error: '', loading: false, seq: 0 }
+const ecranState = { dlg: null, body: null, data: null, loading: false, error: '', tab: 'production', filtre: 'toutes', timer: null, spin: null, globeLon: 10, seq: 0 }
 
 async function getJson(url) {
   const r = await fetch(url, { cache: 'no-store' })
@@ -100,6 +112,7 @@ function deliveryRow(x) {
   return `<button type="button" class="ecranRow" data-fiche="delivery:${esc(v.id)}">
     <span class="ecranNum"><b>${esc(v.value)}</b><small>${esc(v.theme)}</small></span>
     <span class="ecranTxt"><b>${esc(v.zone)}</b><small>${esc(v.agent)} · ${esc(v.bureau)} · ${esc(v.atText)}</small></span>
+    <span class="ecranArrow" aria-hidden="true">›</span>
   </button>`
 }
 function linkRow(kind, id, label, sub = '') {
@@ -108,15 +121,17 @@ function linkRow(kind, id, label, sub = '') {
     <span class="ecranArrow" aria-hidden="true">›</span>
   </button>`
 }
+function gotoCard(target, label, value) {
+  return `<button type="button" class="card" data-ecran-goto="${esc(target)}"><small>${esc(label)}</small><b>${esc(value)}</b></button>`
+}
 
-// ── Onglet Production : livraisons, zones, agents, dernières mesures ──
+// ── Onglet Production : livraisons, zones, agents, pièces et OUTBOX ──
 function productionView(d) {
   const city = d.city, prod = d.production
   const deliveries = fin(city?.deliveries) ? city.deliveries : (fin(prod?.total) ? prod.total : null)
   const zonesCount = fin(city?.counts?.zones) ? city.counts.zones : prod?.counts?.zones
   const agentsCount = fin(city?.counts?.agents) ? city.counts.agents : (prod?.counts?.agents ?? (workingAgents(d).length || null))
   const bureauxCount = fin(city?.counts?.bureaux) ? city.counts.bureaux : prod?.counts?.bureaux
-  const sourcesCount = fin(city?.counts?.sources) ? city.counts.sources : prod?.counts?.sources
   const tasksCount = fin(city?.counts?.tasks) ? city.counts.tasks : prod?.counts?.tasks
   const lastDeliveredAt = city?.lastDeliveredAt ?? prod?.lastDeliveredAt ?? null
   const deliveryList = mergedDeliveries(d)
@@ -128,21 +143,20 @@ function productionView(d) {
   const openTasks = Array.isArray(prod?.working?.openTasks) ? prod.working.openTasks : []
   return `
   <section class="ecranCards">
-    <div class="card"><small>Livraisons</small><b>${esc(countDash(deliveries))}</b></div>
-    <div class="card"><small>Zones livrées</small><b>${esc(countDash(zonesCount))}</b></div>
-    <div class="card"><small>Agents</small><b>${esc(countDash(agentsCount))}</b></div>
-    <div class="card"><small>Bureaux</small><b>${esc(countDash(bureauxCount))}</b></div>
-    <div class="card"><small>Sources</small><b>${esc(countDash(sourcesCount))}</b></div>
-    <div class="card"><small>Tâches</small><b>${esc(countDash(tasksCount))}</b></div>
+    ${gotoCard('#ecranDeliveries', 'Livraisons', countDash(deliveries))}
+    ${gotoCard('#ecranZones', 'Zones livrées', countDash(zonesCount))}
+    ${gotoCard('#ecranBureauxLink', 'Agents', countDash(agentsCount)).replace('data-ecran-goto="#ecranBureauxLink"', 'data-ecran-tab="bureaux"')}
+    ${gotoCard('#ecranBureauxLink', 'Bureaux', countDash(bureauxCount)).replace('data-ecran-goto="#ecranBureauxLink"', 'data-ecran-tab="bureaux"')}
+    ${gotoCard('#ecranObjectifsLink', 'Tâches', countDash(tasksCount)).replace('data-ecran-goto="#ecranObjectifsLink"', 'data-ecran-tab="objectifs"')}
   </section>
   <p class="ecranMeta">Dernière livraison : ${esc(lastDeliveredAt ? whenDash(lastDeliveredAt) : DASH)}${cycle ? ` · dernier cycle ${esc(dash(cycle.titre || (cycle.id != null ? 'n°' + cycle.id : null)))} · ${esc(clockDash(cycle.at))}` : ''}</p>
-  <h3>Dernières mesures · ${esc(countDash(deliveryList.length))}</h3>
+  <h3 id="ecranDeliveries">Dernières mesures</h3>
   <div class="ecranList">${deliveryList.slice(0, 12).map(deliveryRow).join('') || empty('Aucune livraison récente lue pour le moment.')}</div>
-  <h3>Zones livrées · ${esc(countDash(deliveredZones.length))}</h3>
+  <h3 id="ecranZones">Zones livrées</h3>
   <div class="ecranList">${deliveredZones.slice(0, 20).map(z => linkRow('zone', z.key, zoneName(z), `${zoneMeta(z)} · ${countDash(z.count)} mesure(s)${z.lastAt ? ' · ' + whenDash(z.lastAt) : ''}`)).join('') || empty('Aucune zone livrée pour le moment.')}</div>
   <h3>Thèmes livrés · ${esc(countDash(themes.length))}</h3>
   <div class="ecranTags">${themes.length ? themes.map(t => `<span class="ecranTag">${esc(dash(t.key))} · ${esc(countDash(t.count))}</span>`).join('') : `<span class="ecranEmpty">Aucun thème livré : ${DASH}</span>`}</div>
-  <h3>En ce moment · ${esc(countDash(working.length + openTasks.length))}</h3>
+  <h3>En ce moment</h3>
   <div class="ecranList">${working.slice(0, 8).map(a => `<article class="ecranItem">
       <div class="ecranItemTop"><button type="button" class="ecranChip" data-fiche="agent:${esc(dash(a.agent?.id))}">${esc(dash(a.agent?.name || a.agent?.id))}</button><span class="ecranTag">${esc(dash(a.status))}</span></div>
       <small>${esc(dash(a.bureau?.label))} · ${esc(dash(a.action))}${a.at ? ' · ' + esc(clockDash(a.at)) : ''}</small>
@@ -150,7 +164,9 @@ function productionView(d) {
       <div class="ecranTags">${a.task?.id != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(a.task.id)}">Tâche n°${esc(a.task.id)} · ${esc(dash(a.task.titre))}</button>` : ''}${a.zone?.key ? `<button type="button" class="ecranChip" data-fiche="zone:${esc(a.zone.key)}">${esc(zoneName(a.zone))}</button>` : ''}${a.lastDelivery?.id ? `<button type="button" class="ecranChip" data-fiche="delivery:${esc(a.lastDelivery.id)}">Dernière : ${esc(valueDash(a.lastDelivery.value, a.lastDelivery.unit))}</button>` : ''}</div>
     </article>`).join('') || (openTasks.length ? '' : empty('Aucun agent en action pour le moment.'))}
     ${openTasks.slice(0, 6).map(t => `<article class="ecranItem"><div class="ecranItemTop"><button type="button" class="ecranChip" data-fiche="task:${esc(dash(t.id))}">Tâche n°${esc(dash(t.id))} · ${esc(dash(t.titre))}</button><span class="ecranTag">${esc(dash(t.etat))}</span></div>${t.zone?.key ? `<div class="ecranTags"><button type="button" class="ecranChip" data-fiche="zone:${esc(t.zone.key)}">${esc(zoneName(t.zone))}</button></div>` : ''}</article>`).join('')}
-  </div>`
+  </div>
+  <h3>Droits, postes et OUTBOX</h3>
+  ${piecesOverviewHtml(d.droits, d.outbox)}`
 }
 
 // ── Onglet Globe ATLAS : production réelle posée sur le globe (points réels /api/starnet/map) ──
@@ -225,13 +241,13 @@ function globeView(d) {
   <div class="ecranGlobeWrap" id="ecranGlobe">${g.svg}</div>
   <p class="ecranMeta">Projection orthographique des points réels lus par <code>${esc(ECRAN_ROUTES.map)}</code> : ${esc(countDash(g.shown))} point(s) visible(s) sur ${esc(countDash(g.total))}. Les points dorés portent les livraisons réelles par pays.</p>
   <section class="ecranCards">
-    <div class="card"><small>Points sur le globe</small><b>${esc(countDash(d.map?.totals?.located))}</b></div>
-    <div class="card"><small>Pays livrés</small><b>${esc(countDash(counts.size))}</b></div>
+    ${gotoCard('#ecranGlobeList', 'Points sur le globe', countDash(d.map?.totals?.located))}
+    ${gotoCard('#ecranGlobeList', 'Pays livrés', countDash(counts.size))}
     <div class="card"><small>Monde WDI · pays</small><b>${esc(world.available ? numDash(world.countries) : DASH)}</b></div>
     <div class="card"><small>Objectif StarNet · observé</small><b>${esc(valueDash(goal.observedUsd, goal.currency || 'USD'))}</b></div>
   </section>
   ${world.available ? '' : `<p class="ecranMeta">Monde WDI : ${DASH} (${esc(dash(world.path))}) — source absente, aucun pays inventé.</p>`}
-  <h3>Production posée par pays · ${esc(countDash(zones.length))}</h3>
+  <h3 id="ecranGlobeList">Production posée par pays</h3>
   <div class="ecranList">${zones.slice(0, 24).map(z => linkRow('zone', z.key, zoneName(z), `${zoneMeta(z)} · ${countDash(z.count)} mesure(s)${z.lastAt ? ' · ' + whenDash(z.lastAt) : ''}`)).join('') || empty('Aucune livraison à poser sur le globe pour le moment.')}</div>
   <h3>Bureaux et points StarNet</h3>
   <div class="ecranList">${(Array.isArray(d.map?.points) ? d.map.points : []).filter(p => p.category === 'office').slice(0, 8).map(p => `<article class="ecranItem"><b>${esc(dash(p.name))}</b><small>${esc(dash(p.category))} · ${esc(dash(p.positionBasis))}</small><p>${esc(dash(p.description).slice(0, 180))}</p></article>`).join('') || empty('Aucun point StarNet localisé.')}</div>`
@@ -267,21 +283,21 @@ function objectifsView(d) {
     <p class="ecranMeta">${esc(dash(goal?.reason))}</p>
   </article>
   <section class="ecranCards">
-    <div class="card"><small>Projets</small><b>${esc(countDash(c.projets))}</b></div>
-    <div class="card"><small>Sous-projets</small><b>${esc(countDash(c.sousProjets))}</b></div>
-    <div class="card"><small>Missions</small><b>${esc(countDash(c.missions))}</b></div>
-    <div class="card"><small>Objectifs</small><b>${esc(countDash(c.objectifs))}</b></div>
-    <div class="card"><small>Tâches</small><b>${esc(countDash(c.taches))}</b></div>
-    <div class="card"><small>Sous-tâches</small><b>${esc(countDash(c.sousTaches))}</b></div>
+    ${gotoCard('#ecranProjects', 'Projets', countDash(c.projets))}
+    ${gotoCard('#ecranProjects', 'Sous-projets', countDash(c.sousProjets)).replace('data-ecran-goto="#ecranProjects"', 'data-ecran-goto="#ecranSubprojects"')}
+    ${gotoCard('#ecranMissions', 'Missions', countDash(c.missions))}
+    ${gotoCard('#ecranObjectives', 'Objectifs', countDash(c.objectifs))}
+    ${gotoCard('#ecranTaches', 'Tâches', countDash(c.taches))}
+    ${gotoCard('#ecranTaches', 'Sous-tâches', countDash(c.sousTaches))}
   </section>
-  <h3>Projets · ${esc(countDash(roots.length))}</h3>
+  <h3 id="ecranProjects">Projets</h3>
   <div class="ecranList">${roots.slice(0, 20).map(p => linkRow('project', p.id, p.label, `${hierarchyState(p.statut)} · ${progressPct(p.progression)} · budget ${budgetDash(p.budget)}${p.zone?.key ? ' · ' + zoneName(p.zone) : ''}`)).join('') || empty('Aucun projet réel.')}</div>
-  ${subs.length ? `<details class="ecranDetails"><summary>Sous-projets · ${esc(countDash(subs.length))}</summary><div class="ecranList">${subs.slice(0, 60).map(p => linkRow('subproject', p.id, p.label, `${hierarchyState(p.statut)} · ${progressPct(p.progression)}`)).join('')}</div></details>` : ''}
-  <h3>Missions · ${esc(countDash(missions.length))}</h3>
+  ${subs.length ? `<details class="ecranDetails" id="ecranSubprojects"><summary>Sous-projets · ${esc(countDash(subs.length))}</summary><div class="ecranList">${subs.slice(0, 60).map(p => linkRow('subproject', p.id, p.label, `${hierarchyState(p.statut)} · ${progressPct(p.progression)}`)).join('')}</div></details>` : ''}
+  <h3 id="ecranMissions">Missions</h3>
   <div class="ecranList">${missions.slice(0, 30).map(m => linkRow('mission', m.id, m.label, `${hierarchyState(m.statut)}${m.bureau ? ' · bureau ' + dash(m.bureau) : ''}${m.resultat ? ' · ' + String(m.resultat).slice(0, 90) : ''}`)).join('') || empty('Aucune mission réelle.')}</div>
-  <h3>Objectifs mesurés · ${esc(countDash(objectives.length))}</h3>
+  <h3 id="ecranObjectives">Objectifs mesurés</h3>
   <div class="ecranList">${objectives.slice(0, 24).map(o => linkRow('objective', o.id, o.label, `${numDash(o.atteint)} / ${numDash(o.cible)} ${dash(o.unite)} · ${dash(o.source)}`)).join('') || empty('Aucun objectif mesuré.')}</div>
-  <h3>Tâches et sous-tâches · ${esc(countDash(taches.length))}</h3>
+  <h3 id="ecranTaches">Tâches et sous-tâches</h3>
   <div class="ecranList">${taches.slice(0, 20).map(t => {
     const plan = Array.isArray(t.plan) ? t.plan : []
     return `<article class="ecranItem">
@@ -307,20 +323,20 @@ function bureauxView(d) {
   const working = workingAgents(d)
   const workingByAgent = new Map(working.map(w => [w.agent?.id, w]))
   return `
-  <h3>Bureaux · ${esc(countDash(hasBureaux ? bureaux.length : null))}</h3>
+  <h3 id="ecranBureaux">Bureaux · ${esc(countDash(hasBureaux ? bureaux.length : null))}</h3>
   <div class="ecranList">${bureaux.map(b => {
     const pb = prodBureaux.get(b.id)
     const n = fin(pb?.count) ? pb.count : people.filter(p => p.office === b.id).length
     return linkRow('bureau', b.id, b.label, `${[b.building, b.room].filter(Boolean).join(' · ') || DASH} · ${countDash(n)} agent(s)${b.mission ? ' · ' + String(b.mission).slice(0, 90) : ''}`)
   }).join('') || empty('Aucun bureau enregistré.')}</div>
-  <h3>Agents · ${esc(countDash(hasPeople ? people.length : null))}</h3>
+  <h3 id="ecranAgents">Agents · ${esc(countDash(hasPeople ? people.length : null))}</h3>
   <div class="ecranList">${people.map(p => {
     const pa = prodAgents.get(p.id), w = workingByAgent.get(p.id)
     const task = w?.task?.id != null ? `tâche n°${w.task.id}${w.task.titre ? ' · ' + w.task.titre : ''}` : DASH
     const zone = w?.zone?.key ? zoneName(w.zone) : DASH
     return linkRow('agent', p.id, `${p.glyph || '●'} ${p.name}`, `${dash(p.role)} · ${dash(labels.get(p.office) || p.bureau)} · ${dash(p.room)} · ${dash(pa?.status || p.status)} · ${task} · ${zone}`)
   }).join('') || empty('Aucun agent enregistré.')}</div>
-  <h3>Qui travaille sur quoi · ${esc(countDash(d.production ? working.length : null))}</h3>
+  <h3>Qui travaille sur quoi</h3>
   <div class="ecranList">${working.slice(0, 12).map(a => `<article class="ecranItem">
     <div class="ecranItemTop"><button type="button" class="ecranChip" data-fiche="agent:${esc(dash(a.agent?.id))}">${esc(dash(a.agent?.name || a.agent?.id))}</button>${a.bureau?.id ? `<button type="button" class="ecranChip" data-fiche="bureau:${esc(a.bureau.id)}">${esc(dash(a.bureau.label))}</button>` : ''}</div>
     <small>${esc(dash(a.action))}${a.at ? ' · ' + esc(clockDash(a.at)) : ''}</small>
@@ -329,40 +345,9 @@ function bureauxView(d) {
   </article>`).join('') || empty('Aucun agent en action pour le moment.')}</div>`
 }
 
-// ── Onglet Décisions autonomes ──
+// ── Onglet Décisions autonomes : vue réelle partagée (autonomie.js) ──
 function decisionsView(d) {
-  const auto = d.autonomie
-  const c = auto?.counts || {}
-  const actions = auto?.actions || {}
-  const decisions = Array.isArray(auto?.decisions) ? auto.decisions : []
-  const besoins = auto?.besoins || {}
-  const boucle = auto?.etat?.derniereBoucle
-  return `
-  <section class="ecranCards">
-    <div class="card"><small>Décisions</small><b>${esc(countDash(c.decisions))}</b></div>
-    <div class="card"><small>Cycles</small><b>${esc(countDash(c.cycles))}</b></div>
-    <div class="card"><small>Recrutements</small><b>${esc(countDash(c.recrutements))}</b></div>
-    <div class="card"><small>Promotions</small><b>${esc(countDash(c.promotions))}</b></div>
-    <div class="card"><small>Sanctions</small><b>${esc(countDash(c.sanctions))}</b></div>
-    <div class="card"><small>Affectations actives</small><b>${esc(countDash(c.affectationsActives))}</b></div>
-    <div class="card"><small>Escalades à Jules</small><b>${esc(countDash(c.escalades))}</b></div>
-    <div class="card"><small>Dernière boucle</small><b>${esc(boucle?.at ? whenDash(boucle.at) : DASH)}</b></div>
-  </section>
-  <p class="ecranMeta">Besoins réels : ${esc(countDash(besoins.mesuresEnAttente))} mesure(s) en attente · ${esc(countDash(besoins.zonesEnAttente))} zone(s) non couverte(s) · ${esc(countDash(besoins.missionsSansAgent))} mission(s) sans agent · ${esc(countDash(besoins.tachesBloquees))} tâche(s) bloquée(s) · ${esc(numDash(besoins.agents))} agent(s).</p>
-  <div class="ecranTags"><button type="button" class="ecranChip" data-open-autonomie="toutes">Ouvrir toutes les décisions autonomes</button></div>
-  <h3>Décisions · ${esc(countDash(decisions.length))}</h3>
-  <div class="ecranList">${decisions.slice(0, 20).map(x => `<article class="ecranItem">
-    <div class="ecranItemTop"><span class="ecranTag">${esc(dash(actions[x.action] || x.action))}</span><time>${esc(whenDash(x.at))}</time></div>
-    <b>${esc(dash(x.acteur_nom || x.acteur))}${x.bureau_label ? ' · ' + esc(x.bureau_label) : ''}</b>
-    <small>Cible : ${esc(dash(x.cible_label || x.cible))} · ${esc(dash(x.statut || 'appliquee'))}</small>
-    <p>${esc(dash(x.motif))}</p>
-    <div class="ecranTags">
-      <button type="button" class="ecranChip" data-open-autonomie="${esc(x.categorie || 'toutes')}">Voir la décision</button>
-      ${x.ref_mission ? `<button type="button" class="ecranChip" data-fiche="mission:${esc(x.ref_mission)}">Mission</button>` : ''}
-      ${x.ref_projet ? `<button type="button" class="ecranChip" data-fiche="project:${esc(x.ref_projet)}">Projet</button>` : ''}
-      ${x.ref_tache != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(x.ref_tache)}">Tâche n°${esc(x.ref_tache)}</button>` : ''}
-    </div>
-  </article>`).join('') || empty(auto ? 'Aucune décision autonome enregistrée pour le moment.' : 'Décisions autonomes indisponibles : ' + DASH)}</div>`
+  return autonomieViewHtml(d.autonomie, { filtre: ecranState.filtre, error: ecranState.error, loading: ecranState.loading })
 }
 
 // Rendu pur d'un onglet à partir des données d'API : testable sans navigateur.
@@ -373,6 +358,84 @@ export function ecranView(tab, data) {
   if (tab === 'bureaux') return bureauxView(d)
   if (tab === 'decisions') return decisionsView(d)
   return productionView(d)
+}
+
+// ── Fiche dans le même écran : chemin de retour lisible, jamais de JSON brut ──
+function resetDetail() {
+  detail.stack = []; detail.data = null; detail.atlas = null; detail.file = null; detail.error = ''; detail.loading = false; detail.seq++
+}
+async function openDetail(kind, id, push = true) {
+  if (!kind || id == null || id === '') return
+  if (!push) detail.stack = []
+  const top = detail.stack.at(-1)
+  if (!top || top.kind !== kind || String(top.id) !== String(id)) detail.stack.push({ kind, id: String(id) })
+  detail.data = null; detail.atlas = null; detail.file = null; detail.error = ''; detail.loading = true
+  if (kind === 'piece') setPiecesFocus(id); else setPiecesFocus('')
+  renderEcran()
+  loadDetail()
+}
+async function loadDetail() {
+  const top = detail.stack.at(-1)
+  if (!top) { renderEcran(); return }
+  const seq = ++detail.seq
+  detail.loading = true; detail.error = ''
+  renderEcran()
+  try {
+    if (top.kind === 'piece') {
+      const p = (ecranState.data?.droits?.pieces || []).find(x => String(x.id) === String(top.id))
+      if (!p) throw Error('Pièce introuvable')
+      detail.loading = false; renderEcran(); return
+    }
+    if (top.kind === 'outbox') {
+      const r = await fetch('/api/ville/outbox/fichier?id=' + encodeURIComponent(top.id), { cache: 'no-store' })
+      if (!r.ok) {
+        const ct = String(r.headers.get('content-type') || '').toLowerCase()
+        const j = ct.includes('json') ? await r.json().catch(() => ({})) : {}
+        throw Error(j.error || ('HTTP ' + r.status))
+      }
+      const content = await r.text()
+      if (seq !== detail.seq) return
+      const item = ((ecranState.data?.outbox?.items) || []).find(x => String(x.id) === String(top.id)) || null
+      detail.file = { id: top.id, content, item, contentType: r.headers.get('content-type') || '', sha: r.headers.get('x-outbox-sha256') || item?.empreinte || '' }
+      detail.loading = false; renderEcran(); return
+    }
+    const r = await fetch('/api/ville/edict/production?kind=' + encodeURIComponent(top.kind) + '&id=' + encodeURIComponent(top.id), { cache: 'no-store' })
+    const j = await r.json().catch(() => ({}))
+    if (seq !== detail.seq) return
+    if (!r.ok || j.ok === false) throw Error(j.error || ('HTTP ' + r.status))
+    detail.data = j
+    if (top.kind === 'delivery') {
+      const hasContour = Boolean(j.delivery?.zone?.hasContour)
+      try {
+        const ar = await fetch(ficheAtlasUrl(top.id, hasContour), { cache: 'no-store' })
+        const atlas = await ar.json().catch(() => ({}))
+        if (seq !== detail.seq) return
+        if (ar.ok && atlas.ok !== false) detail.atlas = atlas
+      } catch {}
+    }
+    detail.loading = false; renderEcran()
+  } catch (e) {
+    if (seq !== detail.seq) return
+    detail.loading = false; detail.error = String(e?.message || e)
+    renderEcran()
+  }
+}
+function detailView() {
+  const top = detail.stack.at(-1)
+  if (!top) return ''
+  const tabLabel = (ECRAN_TABS.find(([id]) => id === ecranState.tab) || ECRAN_TABS[0])[1]
+  const kindLabel = FICHE_LABELS[top.kind] || top.kind
+  const back = `<nav class="ecranCrumb" aria-label="Chemin de retour"><button type="button" class="ecranBack" data-fiche-back>← ${detail.stack.length > 1 ? 'Retour' : 'Retour à ' + esc(tabLabel)}</button><span>Écran de la ville › ${esc(tabLabel)} › ${esc(kindLabel)}</span></nav>`
+  if (detail.loading) return `${back}<p class="ecranEmpty">Lecture de la fiche réelle…</p>`
+  if (detail.error) return `${back}<p class="errline">${esc(detail.error)}</p>`
+  if (top.kind === 'piece') {
+    const dro = ecranState.data?.droits
+    const p = (dro?.pieces || []).find(x => String(x.id) === String(top.id))
+    if (!p) return `${back}<p class="errline">Pièce introuvable.</p>`
+    return `${back}${pieceDetailHtml(p, dro, ecranState.data?.outbox)}`
+  }
+  if (top.kind === 'outbox') return `${back}${outboxFileHtml(detail.file, detail.file?.item || ((ecranState.data?.outbox?.items) || []).find(x => String(x.id) === String(top.id)) || {}, detail.error)}`
+  return `${back}${renderEcranFiche(top.kind, detail.data, detail.atlas, detail.stack.length, true)}`
 }
 
 // ── Panneau 3D flottant : texte réel dessiné sur la texture de l'écran ──
@@ -401,18 +464,18 @@ export function drawEcranPanel(ctx, w, h) {
   ctx.fillStyle = g; ctx.fillRect(0, 0, w, h)
   ctx.strokeStyle = '#7be6c6'; ctx.lineWidth = Math.max(2, w / 180); ctx.strokeRect(4, 4, w - 8, h - 8)
   const lines = ecranPanelLines()
-  let y = 26
+  ctx.textBaseline = 'top'
+  let y = Math.round(h * .035)
   for (const l of lines) {
-    ctx.font = l.kind === 'title' ? `700 ${Math.round(h * .135)}px system-ui,sans-serif`
-      : l.kind === 'cta' ? `600 ${Math.round(h * .082)}px system-ui,sans-serif`
-        : `${Math.round(h * .092)}px ui-monospace,monospace`
+    const size = l.kind === 'title' ? Math.round(h * .125) : l.kind === 'cta' ? Math.round(h * .078) : Math.round(h * .084)
+    ctx.font = (l.kind === 'title' ? '700 ' : l.kind === 'cta' ? '600 ' : '') + size + 'px ' + (l.kind === 'line' ? 'ui-monospace,monospace' : 'system-ui,sans-serif')
     ctx.fillStyle = l.kind === 'title' ? '#9ef4ce' : l.kind === 'cta' ? '#ffd995' : '#e6f6f6'
-    ctx.fillText(l.text, 26, y, w - 52)
-    y += l.kind === 'title' ? h * .21 : l.kind === 'cta' ? h * .15 : h * .155
+    ctx.fillText(l.text, 22, y, w - 44)
+    y += Math.round(size * (l.kind === 'line' ? 1.85 : 1.7))
   }
 }
 
-// ── Dialogue plein écran : confortable sur téléphone, fermeture claire, zones 44 px ──
+// ── Dialogue plein écran unique : confortable sur téléphone, fermeture claire, zones 44 px ──
 function ensureEcran() {
   if (ecranState.dlg || typeof document === 'undefined') return
   const dlg = document.createElement('dialog')
@@ -422,14 +485,73 @@ function ensureEcran() {
   document.body.append(dlg)
   dlg.addEventListener('click', e => {
     if (e.target === dlg) { dlg.close(); return }
-    const tab = e.target.closest('[data-ecran-tab]')
-    if (tab) { ecranState.tab = tab.dataset.ecranTab; renderEcran(); return }
-    if (e.target.closest('[data-ecran-close]')) { dlg.close(); return }
-    if (e.target.closest('[data-ecran-refresh]')) { refreshEcran(); return }
+    const t = e.target
+    const tab = t.closest('[data-ecran-tab]')
+    if (tab) { ecranState.tab = tab.dataset.ecranTab; resetDetail(); renderEcran(); return }
+    if (t.closest('[data-ecran-close]')) { dlg.close(); return }
+    if (t.closest('[data-ecran-refresh]')) { refreshEcran(); if (detail.stack.length) loadDetail(); return }
+    const back = t.closest('[data-fiche-back]') || t.closest('[data-pieces-back]')
+    if (back) {
+      e.stopPropagation()
+      detail.stack.pop(); detail.data = null; detail.atlas = null; detail.file = null; detail.error = ''
+      if (detail.stack.length) loadDetail(); else { setPiecesFocus(''); renderEcran() }
+      return
+    }
+    if (t.closest('[data-fiche-close]')) { e.stopPropagation(); resetDetail(); setPiecesFocus(''); renderEcran(); return }
+    const fiche = t.closest('[data-fiche]')
+    if (fiche) {
+      e.stopPropagation()
+      const raw = fiche.dataset.fiche || ''
+      const i = raw.indexOf(':')
+      if (i > 0) openDetail(raw.slice(0, i), raw.slice(i + 1), true)
+      return
+    }
+    const autoF = t.closest('[data-auto-filter]')
+    if (autoF) { e.stopPropagation(); ecranState.filtre = autoF.dataset.autoFilter || 'toutes'; renderEcran(); return }
+    const auto = t.closest('[data-open-autonomie]')
+    if (auto) {
+      e.stopPropagation()
+      ecranState.filtre = auto.dataset.openAutonomie || 'toutes'; ecranState.tab = 'decisions'
+      resetDetail(); renderEcran(); return
+    }
+    const org = t.closest('[data-open-organisation]')
+    if (org) {
+      e.stopPropagation()
+      const raw = org.dataset.openOrganisation || ''
+      const i = raw.indexOf(':')
+      ecranState.tab = 'objectifs'; resetDetail()
+      if (i > 0) openDetail(raw.slice(0, i), raw.slice(i + 1), true); else renderEcran()
+      return
+    }
+    const piece = t.closest('[data-open-pieces]')
+    if (piece) {
+      e.stopPropagation()
+      const id = piece.dataset.openPieces || ''
+      ecranState.tab = 'production'; resetDetail()
+      if (id) openDetail('piece', id, true); else renderEcran()
+      return
+    }
+    const outbox = t.closest('[data-outbox-open]')
+    if (outbox) { e.stopPropagation(); ecranState.tab = 'production'; resetDetail(); openDetail('outbox', outbox.dataset.outboxOpen, true); return }
+    const goto = t.closest('[data-ecran-goto]')
+    if (goto) {
+      e.preventDefault()
+      const sel = goto.dataset.ecranGoto
+      const host = sel === '#ecranBureauxLink' ? null : ecranState.body?.querySelector(sel)
+      if (host) host.scrollIntoView({ block: 'start' }); else if (sel === '#ecranBureauxLink') { ecranState.tab = 'bureaux'; resetDetail(); renderEcran() } else if (sel === '#ecranObjectifsLink') { ecranState.tab = 'objectifs'; resetDetail(); renderEcran() }
+      return
+    }
+    const visit = t.closest('[data-visit-bureau]')
+    if (visit) { e.stopPropagation(); dlg.close(); window.dispatchEvent(new CustomEvent('visit-office', { detail: { bureauId: visit.dataset.visitBureau } })); return }
+    const fil = t.closest('[data-open-ville-agent]')
+    if (fil) { e.stopPropagation(); dlg.close(); window.dispatchEvent(new CustomEvent('open-ville', { detail: { personnage: fil.dataset.openVilleAgent } })); return }
+    const focusAgent = t.closest('[data-focus-agent]')
+    if (focusAgent) { e.stopPropagation(); dlg.close(); window.dispatchEvent(new CustomEvent('focus-agent', { detail: { id: focusAgent.dataset.focusAgent } })); return }
   })
   dlg.addEventListener('close', () => {
     clearInterval(ecranState.timer); ecranState.timer = null
     clearInterval(ecranState.spin); ecranState.spin = null
+    resetDetail(); setPiecesFocus('')
   })
   ecranState.dlg = dlg
   ecranState.body = dlg.querySelector('#ecranWrap')
@@ -457,7 +579,7 @@ function renderEcran() {
       ${ECRAN_TABS.map(([id, label]) => `<button type="button" role="tab" data-ecran-tab="${esc(id)}" aria-selected="${known === id}" aria-pressed="${known === id}">${esc(label)}</button>`).join('')}
     </nav>
     <p class="ecranStatus ${ecranState.error ? 'errline' : ''}" role="status">${esc(status)}</p>
-    <main class="ecranBody" id="ecranBody" aria-live="polite">${ecranView(known, d)}</main>`
+    <main class="ecranBody" id="ecranBody" aria-live="polite">${detail.stack.length ? detailView() : ecranView(known, d)}</main>`
   const nb = ecranState.body.querySelector('#ecranBody')
   if (nb) nb.scrollTop = keepTop
   startSpin()
@@ -465,21 +587,27 @@ function renderEcran() {
 
 function startSpin() {
   clearInterval(ecranState.spin); ecranState.spin = null
-  if (ecranState.tab !== 'globe' || !ecranState.dlg?.open || typeof window === 'undefined') return
+  if (ecranState.tab !== 'globe' || detail.stack.length || !ecranState.dlg?.open || typeof window === 'undefined') return
   ecranState.spin = setInterval(() => {
-    if (!ecranState.dlg?.open || ecranState.tab !== 'globe' || document.hidden) return
+    if (!ecranState.dlg?.open || ecranState.tab !== 'globe' || detail.stack.length || document.hidden) return
     ecranState.globeLon = (ecranState.globeLon + 4) % 360
     const host = ecranState.body?.querySelector('#ecranGlobe')
     if (host) host.innerHTML = globeSvg(ecranState.data || {}, ecranState.globeLon).svg
   }, 400)
 }
 
-export function openEcran(tab = null) {
+export function openEcran(tab = null, opts = {}) {
   ensureEcran()
   if (!ecranState.dlg) return
+  if (opts.filtre) ecranState.filtre = opts.filtre
   if (tab && ECRAN_TABS.some(([id]) => id === tab)) ecranState.tab = tab
   if (!ecranState.dlg.open) ecranState.dlg.showModal()
-  renderEcran()
+  resetDetail()
+  if (opts.fiche) {
+    const i = String(opts.fiche).indexOf(':')
+    if (i > 0) openDetail(String(opts.fiche).slice(0, i), String(opts.fiche).slice(i + 1), true)
+  } else if (opts.piece) openDetail('piece', String(opts.piece), true)
+  else renderEcran()
   refreshEcran()
   if (!ecranState.timer) ecranState.timer = setInterval(() => { if (ecranState.dlg?.open && !document.hidden) refreshEcran() }, 8000)
 }
@@ -487,5 +615,14 @@ export function openEcran(tab = null) {
 if (typeof window !== 'undefined') {
   window.addEventListener('city-production', () => { if (!ecranState.loading) refreshEcran() })
   window.addEventListener('autonomie-updated', () => { if (!ecranState.loading) refreshEcran() })
+  window.addEventListener('droits-updated', () => { if (!ecranState.loading) refreshEcran() })
+  window.addEventListener('ecran-open', e => { const o = e.detail || {}; openEcran(o.tab || null, o) })
+  window.addEventListener('ecran-fiche', e => {
+    const o = e.detail || {}
+    if (!o.kind || o.id == null || o.id === '') return
+    if (ecranState.dlg?.open) openDetail(String(o.kind), String(o.id), true)
+    else openEcran('production', { fiche: String(o.kind) + ':' + String(o.id) })
+  })
+  window.addEventListener('ecran-close', () => { ecranState.dlg?.close() })
   setInterval(() => { if (!document.hidden && !ecranState.loading) refreshEcran() }, 12000)
 }
