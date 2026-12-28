@@ -359,7 +359,7 @@ function villeOrchPlanPourZone(entry, eqMap, deliveredIds) {
       titre: `${zoneRef} · ${units.join(', ')}`,
       consigne: `Lire ${files || sourceKeys.join(' ; ')} pour ${zoneRef} et livrer ${units.join(', ')} à ATLAS (${list.length} mesure(s) manquante(s)).`,
       objectif: `Mesurer ${units.join(', ')} pour ${zoneRef} depuis ${sourceKeys.join(' ; ')} et livrer un fichier ATLAS daté.`,
-      zoneKey: entry.key, zone: entry.zone,
+      zoneKey: entry.key,
       mesures: units, sourceKeys, source: sourceKeys.join(' ; '),
       livrable: `${list.length} livraison(s) ATLAS neuve(s) dans data/atlas/idle-it (${units.join(', ')})`,
       outil: 'edict', nom: '', directive: '', parent: '', fonction: '',

@@ -246,7 +246,6 @@ test('Hiérarchie · interface unique par niveaux, fiches liées, récompenses e
   const get = p => worker.fetch(new Request('https://local' + p), { DB })
   const arch = await (await get('/src/archipelago.js')).text()
   assert.match(arch, /from '\.\/organisation\.js'/)
-  assert.match(arch, /hierarchieSummaryHtml/)
   assert.match(arch, /trackHierarchy/)
   assert.match(arch, /MISSION_BOUNTY/)
   assert.match(arch, /PROJECT_BOUNTY/)

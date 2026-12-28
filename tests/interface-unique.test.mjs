@@ -52,10 +52,10 @@ test('Interface unique · un seul point d’entrée vers l’écran, aucun menu 
   assert.doesNotMatch(ecran, /showModal\(\)/)
   assert.match(ecran, /data-ecran-tab/)
   assert.match(ecran, /data-fiche-back/)
-  // Les 6 onglets de l'écran unique restent atteignables, Activité en tête ; les 5 onglets du HUD sont conservés.
+  // Les 6 onglets de l'écran unique restent atteignables, Activité en tête ; l'ancien HUD (feuille + 5 onglets du bas) n'existe plus.
   assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions'])
-  for (const tab of ['city', 'people', 'buildings', 'data', 'settings']) {
-    assert.match(arch, new RegExp("\\['" + tab + "'"), 'onglet HUD conservé : ' + tab)
+  for (const gone of ['class="sheet"', 'class="sheethead"', 'class="peek"', 'class="tabs"', 'data-act="toggleSheet"', 'data-tab=', 'function cityTab', 'function peopleTab', 'function buildingsTab', 'function dataTab', 'function settingsTab', 'const TABS=']) {
+    assert.ok(!arch.includes(gone), 'ancien HUD retiré : ' + gone)
   }
 })
 
@@ -67,10 +67,6 @@ test('Interface unique · aucun compteur ni libellé de simulation en dur dans l
       assert.ok(!js.includes(label), `${file} ne doit plus afficher « ${label} »`)
     }
   }
-  const arch = read('src/archipelago.js')
-  const city = arch.slice(arch.indexOf('function cityTab'), arch.indexOf('function peopleTab'))
-  assert.doesNotMatch(city, /s\.cash|Life\.services|Life\.party|Life\.objectives|Life\.dailyIncome|île[s]? ·|bâtiments|étages/)
-  assert.doesNotMatch(city, /data-act="production"|data-open-pieces=""|data-open-autonomie|data-open-organisation/)
   // Les compteurs de l’écran ne sont jamais des nombres écrits en dur : ils passent par countDash/numDash.
   const ecran = read('src/ecran.js')
   assert.match(ecran, /countDash\(/)
@@ -114,6 +110,7 @@ test('Interface unique · chaque compteur affiché correspond à une route API r
   assert.match(prod, /<small>Livraisons<\/small><b>2<\/b>/, 'compteur Livraisons = valeur réelle de /api/ville/city')
   assert.match(prod, /<small>Zones livrées<\/small><b>1<\/b>/, 'compteur Zones = valeur réelle de la route')
   assert.ok(prod.includes('data-fiche="delivery:interface-liv-1"'))
+  assert.ok(prod.indexOf('Dernières livraisons utiles') < prod.indexOf('ecranCards'), 'les livraisons récentes précèdent les compteurs')
   assert.ok(prod.includes('data-open-pieces="'), 'les pièces réelles de /api/ville/droits sont dans le même écran')
   const dec = ecranView('decisions', data)
   assert.match(dec, /<small>Décisions<\/small><b>1<\/b>/, 'compteur Décisions = /api/ville/edict/autonomie')

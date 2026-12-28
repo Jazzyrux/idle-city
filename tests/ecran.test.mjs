@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDB } from '../scripts/db.mjs'
 import worker from '../dist/server/index.js'
-import { ECRAN_ATLAS_URL, ECRAN_TABS, ECRAN_ROUTES, ecranView, ecranPanelLines } from '../src/ecran.js'
+import { ECRAN_ATLAS_URL, ECRAN_TABS, ECRAN_ROUTES, ecranView } from '../src/ecran.js'
 
 const ROUTES = Object.values(ECRAN_ROUTES)
 
@@ -15,26 +15,21 @@ async function readRoute(db, path) {
   return r.json()
 }
 
-test('Écran flottant · présent dans la scène 3D, positionné dans l’air, cliquable pour ouvrir en grand', async () => {
+test('Écran flottant · aucun panneau 3D dans la ville ; l’écran unique s’ouvre seulement à la demande', async () => {
   const DB = openDB()
   const get = async p => { const r = await worker.fetch(new Request('https://local' + p), { DB }); assert.equal(r.status, 200, p); return r }
   const arch = await (await get('/src/archipelago.js')).text()
-  // Le panneau 3D vit dans la scène, au-dessus de la ville, et sa texture est peinte avec les données réelles.
+  // Plus de panneau 3D « Écran de la ville » dans la scène : rien entre la caméra et la ville.
   assert.match(arch, /from '\.\/ecran\.js'/)
-  assert.match(arch, /new T\.PlaneGeometry\(/)
-  assert.match(arch, /new T\.CanvasTexture\(/)
-  assert.match(arch, /airScreen\.position\.set\(13,6\.6,13\)/)
-  assert.match(arch, /scene\.add\(airScreen\)/)
-  assert.match(arch, /drawEcranPanel\(/)
-  assert.match(arch, /airScreen\.lookAt\(cam\.position\)/)
-  assert.match(arch, /airScreen\.visible=!building/)
-  // Un clic sur l'écran (lancer de rayon) ouvre le plein écran.
-  assert.match(arch, /ray\.intersectObject\(airScreen,false\)/)
+  assert.doesNotMatch(arch, /airScreen|paintAirScreen|drawEcranPanel|ecranAir'|airCanvas/)
+  assert.doesNotMatch(arch, /Écran de la ville · Idle City/)
   assert.match(arch, /openEcran\(\)/)
   assert.match(arch, /refreshEcran\(\)/)
-  assert.match(arch, /window\.addEventListener\('ecran-updated',paintAirScreen\)/)
   const js = await (await get('/src/ecran.js')).text()
+  assert.doesNotMatch(js, /airScreen|ecranPanelLines|drawEcranPanel|Écran de la ville · Idle City/)
   assert.match(js, /export function openEcran/)
+  // Le dialogue n'est créé qu'à l'ouverture : ensureEcran() n'est appelé que dans openEcran.
+  assert.equal((js.match(/(?<!function )ensureEcran\(\)/g) || []).length, 1, 'ensureEcran seulement dans openEcran')
   // Panneau non modal : show() et jamais showModal(), pas de fond assombri ni de page gelée.
   assert.match(js, /dlg\.show\(\)/)
   assert.doesNotMatch(js, /showModal\(\)/)
@@ -148,7 +143,7 @@ test('Écran flottant · chaque onglet lit les données réelles de l’API et r
   for (const [k, route] of Object.entries(ECRAN_ROUTES)) data[k] = await readRoute(DB, route)
   // Production : comptes réels et listes honnêtes quand il n'y a rien.
   const prod = ecranView('production', data)
-  assert.match(prod, /Dernières mesures/)
+  assert.match(prod, /Dernières livraisons utiles/)
   assert.match(prod, /Aucune livraison récente lue pour le moment\./)
   assert.match(prod, /Aucune zone livrée pour le moment\./)
   assert.match(prod, /Aucun agent en action pour le moment\./)
@@ -215,11 +210,8 @@ test('Écran flottant · reprise après redémarrage : les livraisons et décisi
     const dec = ecranView('decisions', first)
     assert.ok(dec.includes('Décision réelle de test pour la reprise de l’écran flottant.'))
     assert.ok(dec.includes('data-open-autonomie="delegation"'))
-    // Panneau 3D : dernières mesures réelles dessinées sur l'écran de l'air.
-    const lines = ecranPanelLines(first).map(l => l.text).join(' | ')
-    assert.match(lines, /Livraisons 1 · Zones 1/)
-    assert.match(lines, /Région 18 Calabre/)
-    assert.match(lines, /Cartographe|cartographe/)
+    // L'onglet Production ouvre sur les dernières livraisons, avant les compteurs.
+    assert.ok(prod.indexOf('Dernières livraisons utiles') < prod.indexOf('ecranCards'), 'livraisons avant compteurs')
     // Redémarrage : nouvelle connexion au même fichier, aucun état en mémoire, tout vient de la base.
     const DB2 = openDB(file)
     const after = {
@@ -239,10 +231,9 @@ test('Écran flottant · reprise après redémarrage : les livraisons et décisi
     assert.equal(after.autonomie.decisions.length, 1)
     assert.ok(ecranView('production', after).includes('data-fiche="delivery:ecran-liv-1"'))
     assert.ok(ecranView('decisions', after).includes('Décision réelle de test pour la reprise de l’écran flottant.'))
-    // Le panneau sans données affiche « — », jamais un chiffre inventé.
-    const empty = ecranPanelLines({}).map(l => l.text).join(' | ')
-    assert.match(empty, /Livraisons — · Zones — · Agents —/)
-    assert.match(empty, /Dernière mesure · —/)
-    assert.doesNotMatch(empty, /undefined|NaN|\b0\b/)
+    // Sans données : « — », jamais un chiffre inventé.
+    const empty = ecranView('production', {})
+    assert.match(empty, /<small>Livraisons<\/small><b>—<\/b>/)
+    assert.doesNotMatch(empty, /undefined|NaN/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

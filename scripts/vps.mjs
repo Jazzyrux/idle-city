@@ -84,7 +84,9 @@ setInterval(async()=>{
 },60000)
 // Cycle autonome Édict dans le processus de la ville : boucle unique et journalisée
 // (scripts/cycle-loop.mjs), intervalle court et reprise automatique après redémarrage.
-startEdictCycleLoop({request})
+// Le cycle autonome est coupé par défaut : aucun travail ne part tant que le
+// propriétaire ne l'a pas demandé explicitement (EDICT_CYCLE_ON=1).
+if (process.env.EDICT_CYCLE_ON === '1') startEdictCycleLoop({request})
 let running=false
 if(process.env.ATLAS_AUTO==='1')setInterval(async()=>{
  if(running)return

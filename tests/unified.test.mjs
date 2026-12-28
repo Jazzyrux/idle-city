@@ -38,6 +38,5 @@ test('Le compteur de la carte vient des personnages réels de ville_personnages'
  assert.match(feed,/base\.personnages=real/)
  assert.match(feed,/base\.agents=\[\]/)
  const arch=await (await get('/src/archipelago.js')).text()
- assert.match(arch,/\$\{citizens\.length-robots\} agents/)
  assert.match(arch,/Life\.population\(feed\.staff,rosterCache\)/)
 })

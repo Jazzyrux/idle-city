@@ -101,6 +101,18 @@ function hDeliveryCache(db) {
   if (!cache) { cache = new Map(); __hDeliveryCache.set(db, cache) }
   return cache
 }
+const __hExecCache = new WeakMap()
+function hExecCache(db) {
+  let cache = __hExecCache.get(db)
+  if (!cache) { cache = new Map(); __hExecCache.set(db, cache) }
+  return cache
+}
+const __hTaskCache = new WeakMap()
+function hTaskCache(db) {
+  let cache = __hTaskCache.get(db)
+  if (!cache) { cache = new Map(); __hTaskCache.set(db, cache) }
+  return cache
+}
 
 async function villeHierarchyCompute(db) {
   const now = Date.now()
@@ -167,13 +179,18 @@ async function villeHierarchyCompute(db) {
     if (!traceByTask.has(id)) traceByTask.set(id, [])
     traceByTask.get(id).push(tr)
   }
-  const execRows = (await sql(db, 'SELECT input,at FROM ville_executions ORDER BY id DESC LIMIT 400').all()).results
+  const execRows = (await sql(db, 'SELECT id,input,at FROM ville_executions ORDER BY id DESC LIMIT 400').all()).results
   const execZonesByTask = new Map()
+  const execCache = hExecCache(db)
   for (const e of execRows) {
-    const inp = hParse(e.input, {})
-    if (inp?.tache == null || !inp?.zone) continue
-    const id = Number(inp.tache)
-    if (!execZonesByTask.has(id)) execZonesByTask.set(id, inp.zone)
+    let proj = execCache.get(e.id)
+    if (proj === undefined) {
+      const inp = hParse(e.input, {})
+      proj = inp?.tache != null && inp?.zone ? { tache: Number(inp.tache), zone: inp.zone } : null
+      execCache.set(e.id, proj)
+    }
+    if (!proj) continue
+    if (!execZonesByTask.has(proj.tache)) execZonesByTask.set(proj.tache, proj.zone)
   }
   const zoneForTask = id => {
     const dl = deliveriesByTask.get(Number(id)) || []
@@ -321,9 +338,15 @@ async function villeHierarchyCompute(db) {
   const putObjective = o => { objectives.set(o.id, { ...o, maj: now }) }
   const putWork = w => { works.set(w.id, { ...w, maj: now }) }
 
+  const taskCache = hTaskCache(db)
   for (const t of taskRows) {
-    const plan = hParse(t.plan, [])
-    const resultats = hParse(t.resultats, [])
+    let parsed = taskCache.get(t.id)
+    if (!parsed || parsed.planRaw !== t.plan || parsed.resultatsRaw !== t.resultats) {
+      parsed = { planRaw: t.plan, resultatsRaw: t.resultats, plan: hParse(t.plan, []), resultats: hParse(t.resultats, []) }
+      taskCache.set(t.id, parsed)
+    }
+    const plan = parsed.plan
+    const resultats = parsed.resultats
     const trace = traceByTask.get(Number(t.id)) || []
     const zone = zoneForTask(t.id)
     const country = zone?.country || null
