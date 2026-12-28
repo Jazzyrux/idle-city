@@ -7,6 +7,7 @@ import {openOrganisation,hierarchieSummaryHtml} from './organisation.js'
 import {refreshAutonomie,autonomieSummaryHtml,officeAutonomieHtml} from './autonomie.js'
 import {refreshDroits,piecesSummaryHtml,officeDroitsHtml} from './pieces.js'
 import {DASH,dash,numDash,countDash,valueDash,clockDash,deliveryView,officeAgentView,zoneName,hierarchyState} from './atelier-model.js'
+import {openEcran,refreshEcran,drawEcranPanel} from './ecran.js'
 const $=id=>document.getElementById(id),C=document.querySelector('canvas'),rand=i=>Math.abs(Math.sin(i*736.11+2)*15467)%1
 const endpoint='/api/bay'
 let s={cash:18000,day:1},rev=0,ready=false,dirty=false,saving=false,night=false,err=''
@@ -288,6 +289,15 @@ const safe=str=>String(str).replaceAll('&','&amp;').replaceAll('<','&lt;').repla
 const seats=[[4,17,19,23],[0,1,15,24],[2,3,5,8,16,18],[7,12,20],[13,14,21,22,26],[6,9,10,11,25]]
 const screens=new T.Group()
 scene.add(screens)
+// ── Grand écran flottant dans l'air de la ville : panneau 3D lisible en tournant, clic → plein écran ──
+const airCanvas=document.createElement('canvas');airCanvas.width=1024;airCanvas.height=480
+const airTexture=new T.CanvasTexture(airCanvas)
+const airScreen=new T.Mesh(new T.PlaneGeometry(8.6,4.03),new T.MeshBasicMaterial({map:airTexture,transparent:true,side:T.DoubleSide}))
+airScreen.position.set(13,6.6,13);airScreen.name='ecranAir';airScreen.visible=false
+scene.add(airScreen)
+function paintAirScreen(){drawEcranPanel(airCanvas.getContext('2d'),airCanvas.width,airCanvas.height);airTexture.needsUpdate=true;stamp=''}
+paintAirScreen()
+window.addEventListener('ecran-updated',paintAirScreen)
 function membersAt(j){
  const s=feed.staff,live=s?.live?.expires>Date.now()?s.live.agents:[]
  return (s?.agents||[]).filter(a=>seats[j].includes(a.i)||(a.i>=27&&a.i%6===j))
@@ -1081,7 +1091,7 @@ function draw(now){
  if(!building&&innerWidth<700)cam.setViewOffset(innerWidth,innerHeight,0,Math.floor(innerHeight*(document.body.classList.contains('collapsed')?.085:.15)),innerWidth,innerHeight)
  else if(cam.view?.enabled)cam.clearViewOffset()
  cam.position.copy(target).add(new V(Math.sin(angle)*Math.cos(pitch),Math.sin(pitch),Math.cos(angle)*Math.cos(pitch)).multiplyScalar(radius))
- cam.lookAt(target);if(!building){move(clock);animatePeople()};renderer.render(scene,cam);placePins()
+ cam.lookAt(target);airScreen.visible=!building;if(!building){airScreen.lookAt(cam.position);move(clock);animatePeople()};renderer.render(scene,cam);placePins()
 }
 const points=new Map(),ray=new T.Raycaster()
 let moved=0,rotating=false
@@ -1110,6 +1120,8 @@ C.onpointerup=e=>{
  points.delete(e.pointerId);if(moved>6||e.button===2)return
  ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam)
  let hit=ray.intersectObjects(city.children,false)[0]
+ const airHit=!building&&ray.intersectObject(airScreen,false)[0]
+ if(airHit&&(!hit||airHit.distance<=hit.distance)){openEcran();return}
  const person=!building&&ray.intersectObject(peopleMesh,false)[0]
  if(person&&(!hit||person.distance<hit.distance)){
   const a=peopleMesh.userData.people[person.instanceId]
@@ -1188,6 +1200,7 @@ async function start(){
  refreshProduction(true)
  refreshAutonomie()
  refreshDroits()
+ refreshEcran()
  window.addEventListener('autonomie-updated',()=>{if(ready&&tab==='city')renderHud()})
  window.addEventListener('droits-updated',()=>{if(ready&&tab==='city')renderHud()})
  if(location.hash==='#italie')enter('Centre Data')

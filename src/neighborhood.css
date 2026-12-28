@@ -485,3 +485,73 @@ dialog#pieces::backdrop,dialog#piecesFichier::backdrop{background:#04121acc}
  #piecesBody,#piecesFichierBody{padding:0 10px calc(20px + env(safe-area-inset-bottom))}
  #piecesBody h1{font-size:16px}
 }
+
+/* ── Grand écran flottant dans l'air de la ville (ecran.js) ── */
+dialog#ecranAir{width:min(100vw,1080px);max-width:min(100vw,1080px);height:min(100dvh,880px);max-height:94dvh;margin:auto;padding:0;border:1px solid #2d6a6a;border-radius:18px;background:#081c28;color:#e6f3f0;overflow:hidden}
+dialog#ecranAir::backdrop{background:#04121ad9}
+dialog#ecranAir *{box-sizing:border-box}
+#ecranWrap{display:flex;flex-direction:column;height:100%;min-height:0}
+.ecranHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between;padding:max(10px,env(safe-area-inset-top)) 12px 8px;background:#0b2432;border-bottom:1px solid #234c59}
+.ecranTitle small{display:block;color:#8fc4bd;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+.ecranTitle h2{margin:0;font-size:18px;color:#9ef4ce}
+.ecranHeadActions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ecranAtlas,.ecranClose,.ecranIconBtn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 12px;border-radius:11px;border:1px solid #3c6270;background:#16394a;color:#eafaf7;font:600 12.5px system-ui;text-decoration:none;cursor:pointer}
+.ecranAtlas{background:#93f0cc;color:#0a2a35;border-color:#93f0cc}
+.ecranIconBtn{min-width:44px;padding:0;font-size:17px}
+.ecranAtlas:hover,.ecranClose:hover,.ecranIconBtn:hover{border-color:#8ff0cf}
+.ecranTabs{display:flex;gap:6px;overflow-x:auto;padding:8px 12px;background:#0b2432;border-bottom:1px solid #234c59;scrollbar-width:none}
+.ecranTabs::-webkit-scrollbar{display:none}
+.ecranTabs button{flex:0 0 auto;min-height:44px;padding:8px 14px;border-radius:22px;border:1px solid #335364;background:#12303f;color:#dff8f8;font:600 13px system-ui;cursor:pointer}
+.ecranTabs button[aria-selected=true]{background:#93f0cc;color:#0a2a35;border-color:#93f0cc}
+.ecranStatus{margin:0;padding:6px 14px;color:#8fc4bd;font-size:11.5px;background:#081c28}
+.ecranStatus.errline{color:#ffc08f}
+.ecranBody{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:4px 12px calc(22px + env(safe-area-inset-bottom));display:grid;gap:8px;align-content:start}
+.ecranBody h3{margin:8px 0 0;font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:#8fd9d0}
+.ecranBody small{display:block;color:#8fc4bd;font-size:11px;letter-spacing:.02em;overflow-wrap:anywhere}
+.ecranBody p{margin:0;font-size:12.5px;color:#cfeae4;overflow-wrap:anywhere}
+.ecranMeta{color:#9fc6c7!important;font-size:12px!important}
+.ecranCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(46%,120px),1fr));gap:6px}
+.ecranCards .card{background:#0c2431;border:1px solid #274653;border-radius:11px;padding:7px 9px;display:grid;gap:2px;min-width:0}
+.ecranCards .card small{color:#8fc4bd;font-size:10px;text-transform:uppercase;letter-spacing:.04em}
+.ecranCards .card b{display:block;font-size:17px;color:#b6f8e2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ecranCard{background:#0e2938;border:1px solid #2b5a66;border-radius:14px;padding:10px 12px;display:grid;gap:5px}
+.ecranCard h2{margin:0;font-size:16px;color:#eafaf7;overflow-wrap:anywhere}
+.ecranBig{margin:0;font-size:20px;font-weight:700;color:#b6f8e2;font-variant-numeric:tabular-nums}
+.ecranCard progress,.ecranBody progress{display:block;width:100%;height:8px;accent-color:#8cecc9}
+.ecranList{display:grid;gap:5px}
+.ecranRow{display:flex;align-items:center;gap:8px;width:100%;min-height:48px;padding:8px 10px!important;text-align:left;border-radius:12px!important;border:1px solid #2b5a66!important;background:#102a38!important;color:#eafaf7!important;cursor:pointer}
+.ecranRow:hover{border-color:#8ff0cf!important}
+.ecranNum{display:grid;gap:1px;min-width:74px;max-width:110px}
+.ecranNum b{font-size:14px;color:#b6f8e2;overflow-wrap:anywhere}
+.ecranNum small{font-size:10px}
+.ecranTxt{display:grid;gap:2px;min-width:0;flex:1}
+.ecranTxt b{font-size:13px;overflow-wrap:anywhere}
+.ecranTxt small{font-size:11px}
+.ecranArrow{color:#8ff0cf;font-size:18px}
+.ecranItem{display:grid;gap:4px;background:#102a38;border:1px solid #274653;border-radius:12px;padding:8px 10px;min-width:0}
+.ecranItemTop{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ecranItemTop time{margin-left:auto;color:#8fc4bd;font-size:11px}
+.ecranItem b{font-size:12.5px;color:#eafaf7;overflow-wrap:anywhere}
+.ecranTags{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.ecranTag{display:inline-block;padding:3px 8px;border-radius:999px;background:#173d4a;color:#a6efd8;font-size:11px;white-space:nowrap}
+.ecranChip{display:inline-flex;align-items:center;min-height:44px;padding:6px 11px;border-radius:22px;border:1px solid #335364;background:#12303f;color:#dff8f8;font:600 12px system-ui;cursor:pointer;text-align:left}
+.ecranChip:hover{border-color:#8ff0cf}
+.ecranEmpty{margin:0;padding:10px;border:1px dashed #2b5a66;border-radius:11px;color:#9fc6c7;font-size:12.5px;text-align:center}
+.ecranDetails{background:#0c2431;border:1px solid #274653;border-radius:12px;padding:6px 10px}
+.ecranDetails summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:12.5px;color:#b6f8e2}
+.ecranSubs{margin:4px 0 0;padding-left:18px;display:grid;gap:3px;font-size:12px;color:#cfeae4}
+.ecranSubs b{color:#eafaf7}
+.ecranGlobeWrap{display:flex;justify-content:center;padding:6px 0}
+.ecranGlobeSvg{width:min(100%,360px);height:auto;max-height:46dvh}
+.ecranGlobeSea{fill:#0d3247;stroke:#4ea9b4;stroke-width:1.5}
+.ecranGlobeGrid{fill:none;stroke:#2a5d6e;stroke-width:.7}
+.ecranDot{cursor:pointer}
+.ecranDot:hover{stroke:#fff;stroke-width:1.2}
+@media(max-width:600px){
+ dialog#ecranAir{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0;border:0}
+ .ecranHead{padding:max(8px,env(safe-area-inset-top)) 10px 8px}
+ .ecranTitle h2{font-size:16px}
+ .ecranAtlas{font-size:11.5px;padding:8px 10px}
+ .ecranBody{padding:4px 10px calc(20px + env(safe-area-inset-bottom))}
+ .ecranTabs{padding:6px 10px}
+}
