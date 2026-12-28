@@ -51,7 +51,7 @@ const FICHE_LABELS = {
   objective: 'Objectif', subtask: 'Sous-tâche', piece: 'Pièce', outbox: 'Fichier OUTBOX',
 }
 const detail = { stack: [], data: null, atlas: null, file: null, error: '', loading: false, seq: 0 }
-const ecranState = { dlg: null, body: null, data: null, loading: false, error: '', tab: 'production', filtre: 'toutes', timer: null, spin: null, globeLon: 10, seq: 0 }
+const ecranState = { dlg: null, body: null, data: null, loading: false, error: '', tab: 'production', filtre: 'toutes', timer: null, spin: null, globeLon: 10, seq: 0, agrandi: false }
 
 async function getJson(url) {
   const r = await fetch(url, { cache: 'no-store' })
@@ -481,13 +481,29 @@ function ensureEcran() {
   const dlg = document.createElement('dialog')
   dlg.id = 'ecranAir'
   dlg.setAttribute('aria-label', 'Écran de la ville')
-  dlg.innerHTML = '<div id="ecranWrap"></div>'
+  dlg.innerHTML = '<div class="ecranGrip" data-ecran-grip role="button" aria-label="Glisser vers le bas pour fermer l’écran"></div><div id="ecranWrap"></div>'
   document.body.append(dlg)
+  // Panneau non modal : la ville reste visible et cliquable au-dessus. Fermeture d'un geste
+  // (glisser la poignée vers le bas), par le bouton Fermer ou par Échap.
+  const grip = dlg.querySelector('[data-ecran-grip]')
+  if (grip) {
+    let startY = null
+    grip.addEventListener('pointerdown', e => { startY = e.clientY; try { grip.setPointerCapture(e.pointerId) } catch {} })
+    grip.addEventListener('pointermove', e => { if (startY != null && e.clientY - startY > 56) { startY = null; dlg.close() } })
+    const stop = () => { startY = null }
+    grip.addEventListener('pointerup', stop); grip.addEventListener('pointercancel', stop)
+  }
+  dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); dlg.close() } })
   dlg.addEventListener('click', e => {
-    if (e.target === dlg) { dlg.close(); return }
     const t = e.target
     const tab = t.closest('[data-ecran-tab]')
     if (tab) { ecranState.tab = tab.dataset.ecranTab; resetDetail(); renderEcran(); return }
+    if (t.closest('[data-ecran-toggle-size]')) {
+      ecranState.agrandi = !ecranState.agrandi
+      dlg.classList.toggle('ecranAgrandi', ecranState.agrandi)
+      renderEcran()
+      return
+    }
     if (t.closest('[data-ecran-close]')) { dlg.close(); return }
     if (t.closest('[data-ecran-refresh]')) { refreshEcran(); if (detail.stack.length) loadDetail(); return }
     const back = t.closest('[data-fiche-back]') || t.closest('[data-pieces-back]')
@@ -549,6 +565,7 @@ function ensureEcran() {
     if (focusAgent) { e.stopPropagation(); dlg.close(); window.dispatchEvent(new CustomEvent('focus-agent', { detail: { id: focusAgent.dataset.focusAgent } })); return }
   })
   dlg.addEventListener('close', () => {
+    ecranState.agrandi = false; dlg.classList.remove('ecranAgrandi')
     clearInterval(ecranState.timer); ecranState.timer = null
     clearInterval(ecranState.spin); ecranState.spin = null
     resetDetail(); setPiecesFocus('')
@@ -572,6 +589,7 @@ function renderEcran() {
       <div class="ecranHeadActions">
         <a class="ecranAtlas" href="${esc(ECRAN_ATLAS_URL)}" target="_blank" rel="noopener noreferrer" data-ecran-atlas>${esc(ECRAN_ATLAS_LABEL)} ↗</a>
         <button type="button" class="ecranIconBtn" data-ecran-refresh aria-label="Actualiser l’écran">⟳</button>
+        <button type="button" class="ecranIconBtn ecranSizeBtn" data-ecran-toggle-size aria-label="${ecranState.agrandi ? 'Réduire le panneau' : 'Agrandir le panneau'}" aria-expanded="${ecranState.agrandi}">${ecranState.agrandi ? '▾' : '▴'}</button>
         <button type="button" class="ecranClose" data-ecran-close aria-label="Fermer l’écran">Fermer ×</button>
       </div>
     </header>
@@ -601,7 +619,8 @@ export function openEcran(tab = null, opts = {}) {
   if (!ecranState.dlg) return
   if (opts.filtre) ecranState.filtre = opts.filtre
   if (tab && ECRAN_TABS.some(([id]) => id === tab)) ecranState.tab = tab
-  if (!ecranState.dlg.open) ecranState.dlg.showModal()
+  // show() non modal : pas de ::backdrop, la ville reste visible et cliquable derrière.
+  if (!ecranState.dlg.open) { ecranState.agrandi = false; ecranState.dlg.classList.remove('ecranAgrandi'); ecranState.dlg.show() }
   resetDetail()
   if (opts.fiche) {
     const i = String(opts.fiche).indexOf(':')

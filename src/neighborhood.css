@@ -492,11 +492,18 @@ dialog#pieces::backdrop,dialog#piecesFichier::backdrop{background:#04121acc}
  #piecesBody h1{font-size:16px}
 }
 
-/* ── Grand écran flottant dans l'air de la ville (ecran.js) ── */
-dialog#ecranAir{width:min(100vw,1080px);max-width:min(100vw,1080px);height:min(100dvh,880px);max-height:94dvh;margin:auto;padding:0;border:1px solid #2d6a6a;border-radius:18px;background:#081c28;color:#e6f3f0;overflow:hidden}
-dialog#ecranAir::backdrop{background:#04121ad9}
+/* ── Panneau flottant posé au-dessus de la ville (ecran.js) ──
+   Non modal : la ville et sa 3D restent visibles et cliquables. Sur téléphone,
+   le panneau occupe au plus la moitié haute ; sur grand écran, panneau latéral. */
+dialog#ecranAir{position:fixed;z-index:30;left:auto;right:16px;top:auto;bottom:16px;width:min(420px,42vw);max-width:calc(100vw - 32px);height:auto;max-height:min(78dvh,760px);margin:0;padding:0;border:1px solid #2d6a6a;border-radius:18px;background:#081c28f2;color:#e6f3f0;overflow:hidden;box-shadow:0 12px 34px #04182473}
+dialog#ecranAir:not([open]){display:none}
+dialog#ecranAir[open]{display:flex;flex-direction:column}
+dialog#ecranAir::backdrop{background:transparent}
+dialog#ecranAir.ecranAgrandi{width:min(760px,62vw);max-height:min(90dvh,900px)}
 dialog#ecranAir *{box-sizing:border-box}
-#ecranWrap{display:flex;flex-direction:column;height:100%;min-height:0}
+#ecranWrap{display:flex;flex-direction:column;height:100%;min-height:0;flex:1}
+.ecranGrip{display:flex;align-items:center;justify-content:center;min-height:22px;padding:4px 0 0;background:#0b2432;cursor:grab;touch-action:none;flex:0 0 auto}
+.ecranGrip::before{content:'';width:44px;height:5px;border-radius:99px;background:#5d8d96}
 .ecranHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between;padding:max(10px,env(safe-area-inset-top)) 12px 8px;background:#0b2432;border-bottom:1px solid #234c59}
 .ecranTitle small{display:block;color:#8fc4bd;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
 .ecranTitle h2{margin:0;font-size:18px;color:#9ef4ce}
@@ -561,11 +568,15 @@ dialog#ecranAir *{box-sizing:border-box}
 .ecranDot{cursor:pointer}
 .ecranDot:hover{stroke:#fff;stroke-width:1.2}
 @media(max-width:600px){
- dialog#ecranAir{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0;border:0}
- .ecranHead{padding:max(8px,env(safe-area-inset-top)) 10px 8px}
- .ecranTitle h2{font-size:16px}
- .ecranAtlas{font-size:11.5px;padding:8px 10px}
- .ecranBody{padding:4px 10px calc(20px + env(safe-area-inset-bottom))}
+ dialog#ecranAir{left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));width:auto;max-width:none;height:auto;max-height:50dvh;margin:0;border-radius:16px;border:1px solid #2d6a6a}
+ dialog#ecranAir.ecranAgrandi{left:8px;right:8px;width:auto;max-height:86dvh}
+ .ecranGrip::before{width:52px;height:6px}
+ .ecranHead{padding:6px 10px 6px;gap:6px;flex-wrap:nowrap}
+ .ecranTitle{display:none}
+ .ecranHeadActions{gap:4px;flex:1;min-width:0;flex-wrap:nowrap}
+ .ecranAtlas{padding:8px 9px;font-size:11px;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:28px}
+ .ecranClose{padding:8px 10px;font-size:11.5px}
+ .ecranBody{padding:4px 10px calc(16px + env(safe-area-inset-bottom))}
  .ecranTabs{padding:6px 10px}
 }
 

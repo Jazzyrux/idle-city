@@ -47,7 +47,9 @@ test('Interface unique · un seul point d’entrée vers l’écran, aucun menu 
   }
   const ecran = read('src/ecran.js')
   assert.match(ecran, /createElement\('dialog'\)/)
-  assert.match(ecran, /showModal\(\)/)
+  // Un panneau non modal posé sur la ville : jamais showModal().
+  assert.match(ecran, /dlg\.show\(\)/)
+  assert.doesNotMatch(ecran, /showModal\(\)/)
   assert.match(ecran, /data-ecran-tab/)
   assert.match(ecran, /data-fiche-back/)
   // Les 5 onglets existants restent atteignables, comme les 5 onglets du HUD.

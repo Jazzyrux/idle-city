@@ -35,19 +35,56 @@ test('Écran flottant · présent dans la scène 3D, positionné dans l’air, c
   assert.match(arch, /window\.addEventListener\('ecran-updated',paintAirScreen\)/)
   const js = await (await get('/src/ecran.js')).text()
   assert.match(js, /export function openEcran/)
-  assert.match(js, /showModal\(\)/)
+  // Panneau non modal : show() et jamais showModal(), pas de fond assombri ni de page gelée.
+  assert.match(js, /dlg\.show\(\)/)
+  assert.doesNotMatch(js, /showModal\(\)/)
   assert.match(js, /data-ecran-close/)
   assert.match(js, /aria-label="Fermer l’écran"/)
+  assert.match(js, /data-ecran-toggle-size/)
+  assert.match(js, /data-ecran-grip/)
   assert.match(js, /export async function refreshEcran/)
   assert.match(js, /setInterval\(/)
-  // L'écran plein écran est confortable sur téléphone et respecte 44 px.
+  // Le panneau flottant respecte 44 px et ne dépasse jamais la fenêtre.
   const css = await (await get('/src/neighborhood.css')).text()
-  assert.match(css, /dialog#ecranAir/)
-  assert.match(css, /@media\(max-width:600px\)[\s\S]*dialog#ecranAir\{width:100vw;max-width:100vw;height:100dvh/)
+  assert.match(css, /dialog#ecranAir\{position:fixed;/)
+  assert.match(css, /@media\(max-width:600px\)[\s\S]*dialog#ecranAir\{[^}]*max-height:50dvh/)
   for (const cls of ['ecranAtlas', 'ecranClose', 'ecranIconBtn', 'ecranTabs button', 'ecranChip']) {
     assert.match(css, new RegExp('\\.' + cls + '[^{]*\\{[^}]*min-height:44px|min-height:44px[^}]*\\}[\\s\\S]*\\.' + cls), cls + ' 44 px')
   }
   assert.match(css, /min-height:48px/)
+})
+
+test('Écran flottant · panneau au-dessus de la ville : moitié haute au plus sur téléphone, pas de backdrop opaque, page à 390 px', async () => {
+  const DB = openDB()
+  const css = await (await worker.fetch(new Request('https://local/src/neighborhood.css'), { DB })).text()
+  const js = await (await worker.fetch(new Request('https://local/src/ecran.js'), { DB })).text()
+  // Règles du panneau mobile : max 50dvh (≤ 60 %), ancré gauche/droite, largeur automatique.
+  const mobile = css.slice(css.indexOf('@media(max-width:600px){\n dialog#ecranAir'))
+  assert.ok(mobile, 'règle mobile du panneau présente')
+  const rule = mobile.slice(mobile.indexOf('dialog#ecranAir{'), mobile.indexOf('}', mobile.indexOf('dialog#ecranAir{')) + 1)
+  const maxH = /max-height:(\d+(?:\.\d+)?)dvh/.exec(rule)
+  assert.ok(maxH, 'hauteur maximale en dvh sur le panneau mobile')
+  assert.ok(Number(maxH[1]) <= 60, 'le panneau ouvert couvre au plus 60 % de la hauteur (mesuré : ' + maxH[1] + ' dvh)')
+  assert.match(rule, /left:8px;right:8px/)
+  assert.match(rule, /width:auto/)
+  assert.doesNotMatch(rule, /width:100vw|100dvh/, 'aucune largeur ni hauteur plein écran sur téléphone')
+  // Grand écran : panneau latéral flottant, jamais toute la fenêtre.
+  const base = css.slice(css.indexOf('dialog#ecranAir{position:fixed;'), css.indexOf('dialog#ecranAir:not([open])'))
+  assert.match(base, /right:16px/)
+  assert.match(base, /width:min\(420px,42vw\)/)
+  assert.match(base, /max-height:min\(78dvh,760px\)/)
+  const expanded = /dialog#ecranAir\.ecranAgrandi\{([^}]*)\}/.exec(css)
+  assert.ok(expanded && /max-height:min\(90dvh,900px\)/.test(expanded[1]), 'agrandissement borné sur grand écran')
+  // Aucun backdrop opaque : non modal, la ville reste visible et cliquable.
+  const backdrop = /dialog#ecranAir::backdrop\{([^}]*)\}/.exec(css)
+  assert.ok(backdrop, 'règle backdrop explicite')
+  assert.match(backdrop[1], /transparent|none/)
+  assert.doesNotMatch(backdrop[1], /#0[0-9a-f]{5}|rgba\(0,\s*0,\s*0,\s*0?\.\d+\)|#04121a/i, 'pas de fond assombri')
+  // La page reste à 390 px : aucun élément de l’écran ne force 100vw ou une largeur fixe > 390.
+  assert.doesNotMatch(css.slice(css.indexOf('/* ── Panneau flottant'), css.indexOf('/* ── Ordinateur')), /width:100vw|min-width:\s*(?:3[9][1-9]|[4-9]\d\d)px/)
+  assert.match(js, /ecranAgrandi/)
+  assert.match(js, /pointermove[^\n]*clientY - startY > 56[^\n]*close\(\)/, 'refermeture d’un geste vers le bas')
+  assert.doesNotMatch(js, /innerWidth\s*=/, 'aucune largeur d’écran forcée')
 })
 
 test('Écran flottant · barre d’onglets vivante : 5 onglets, sans chiffre ni libellé de données en dur', async () => {
