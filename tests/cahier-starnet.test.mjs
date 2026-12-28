@@ -63,7 +63,7 @@ test('Cahier · les lots 2 à 5 et leurs points existent ouverts dans la hiérar
     assert.ok(tasks.length >= 60, 'les points sont découpés en tâches réelles : ' + tasks.length)
     assert.ok(tasks.every(t => Number(t.lot) >= 2 && Number(t.lot) <= 5), 'chaque tâche porte son lot réel')
     assert.ok(subs.length === tasks.length * 2, 'chaque tâche a ses sous-tâches')
-    assert.equal(data.cahier.tachesExecutablesOuvertes, 10, 'dix tâches de la première tranche StarNet exécutables')
+    assert.equal(data.cahier.tachesExecutablesOuvertes, 72, 'les 72 tâches du cahier ont un vérificateur réel')
     assert.equal(data.cahier.fait, 0)
     // Les lignes existent bien en base, dans la table lue par la hiérarchie.
     const dbRows = f.DB.prepare("SELECT kind, COUNT(*) n FROM ville_backlog GROUP BY kind").all().results
@@ -71,10 +71,10 @@ test('Cahier · les lots 2 à 5 et leurs points existent ouverts dans la hiérar
     assert.ok(byKind.projet === 1 && byKind['sous-projet'] === 4 && byKind.mission === points.length)
     assert.equal(byKind.tache, tasks.length)
     assert.equal(byKind['sous-tache'], subs.length)
-    assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_backlog WHERE kind='tache' AND etat='ouverte' AND executable=1").first().n === 10)
+    assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_backlog WHERE kind='tache' AND etat='ouverte' AND executable=1").first().n === 72)
     // La hiérarchie est la source du besoin de la boucle : les tâches exécutables sont comptées.
     const auto = await f.get('/api/ville/edict/autonomie')
-    assert.equal(auto.json.cahier.tachesExecutablesOuvertes, 10)
+    assert.equal(auto.json.cahier.tachesExecutablesOuvertes, 72)
     // Une tâche du cahier a sa fiche réelle sans ligne Édict.
     const detail = await f.get('/api/ville/edict/production?kind=task&id=920101')
     assert.equal(detail.status, 200)
@@ -93,7 +93,7 @@ test('Cahier · une tâche ouverte exécutée produit une preuve OUTBOX réelle,
     const hooks = globalThis.__villeBacklogTestHooks
     assert.ok(hooks?.villeBacklogActionnables && hooks?.villeBacklogExecuterTache)
     const list = await hooks.villeBacklogActionnables(f.DB)
-    assert.equal(list.length, 10)
+    assert.equal(list.length, 72)
     for (const t of list.slice(0, 3)) {
       const r = await hooks.villeBacklogExecuterTache(f.DB, f.env, t, { at: Date.now() })
       assert.equal(r.ok, true, 'tâche exécutée : ' + t.id + ' ' + (r.motif || ''))
@@ -117,7 +117,7 @@ test('Cahier · une tâche ouverte exécutée produit une preuve OUTBOX réelle,
     }
     const h = await f.get('/api/ville/edict/hierarchie')
     assert.equal(h.json.cahier.fait, 3)
-    assert.equal(h.json.cahier.tachesExecutablesOuvertes, 7)
+    assert.equal(h.json.cahier.tachesExecutablesOuvertes, 69)
     assert.equal(h.json.projects.find(p => p.id === 'cahier:lot:2').etat, 'en_cours')
     assert.equal(h.json.projects.find(p => p.id === 'cahier:lot:3').etat, 'ouverte')
     // Le journal et le budget reflètent les trois exécutions facturées.

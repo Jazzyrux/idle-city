@@ -539,8 +539,8 @@ async function villeHierarchyCompute(db) {
         id: 'tache:' + row.tache, mission: row.parent, parent: null, kind: 'tache', tache: Number(row.tache), lot: row.lot ?? null, ordre: row.rang,
         label: row.label, etat: row.etat, agent: row.agent || null, bureau: row.bureau || null, zone: null, source: row.source,
         livraison: outId, livraisons: JSON.stringify(outId ? [outId] : []), debut: row.created, fin: row.fin,
-        resultat: pv ? `Vérificateur ${row.verif} vert · preuve OUTBOX ${pv.outbox?.nom || '—'} · exécution n°${pv.execution ?? '—'}` : (Number(row.executable) === 1 ? `Exécutable automatiquement · vérificateur ${row.verif}` : 'Tâche ouverte du cahier · réalisation manuelle'),
-        mesure: row.verif ? JSON.stringify({ verif: row.verif, outbox: pv?.outbox || null, cout: pv?.cout ?? null }) : null,
+        resultat: pv ? `Vérificateur ${row.verif} vert · preuve OUTBOX ${pv.outbox?.nom || '—'} · exécution n°${pv.execution ?? '—'}` : (row.raison ? `Tâche ouverte · ${row.raison}` : (Number(row.executable) === 1 ? `Exécutable automatiquement · vérificateur ${row.verif}` : 'Tâche ouverte · vérificateur réel absent')),
+        mesure: JSON.stringify({ verif: row.verif || null, outbox: pv?.outbox || null, cout: pv?.cout ?? null, executable: Number(row.executable) === 1, raison: row.raison || null }),
       })
     }
     for (const row of backlogRows.filter(r => r.kind === 'sous-tache')) {
@@ -552,8 +552,8 @@ async function villeHierarchyCompute(db) {
         tache: Number(row.tache), lot: row.lot ?? null, ordre: row.rang, label: row.label, etat: row.etat, agent: row.agent || null, bureau: row.bureau || null,
         zone: null, source: row.source, livraison: outId, livraisons: JSON.stringify(outId ? [outId] : []),
         debut: row.created, fin: row.fin,
-        resultat: pv ? `${row.verif} vérifié · preuve OUTBOX ${pv.outbox?.nom || '—'}` : (Number(row.executable) === 1 ? 'En attente de la passe de la boucle' : 'À réaliser'),
-        mesure: pv ? JSON.stringify({ verif: row.verif, outbox: pv.outbox }) : (row.verif ? JSON.stringify({ verif: row.verif }) : null),
+        resultat: pv ? `${row.verif} vérifié · preuve OUTBOX ${pv.outbox?.nom || '—'}` : (row.raison ? `Tâche ouverte · ${row.raison}` : (Number(row.executable) === 1 ? 'En attente de la passe de la boucle' : 'Tâche ouverte · vérificateur réel absent')),
+        mesure: JSON.stringify({ verif: row.verif || null, outbox: pv?.outbox || null, executable: Number(row.executable) === 1, raison: row.raison || null }),
       })
     }
   }

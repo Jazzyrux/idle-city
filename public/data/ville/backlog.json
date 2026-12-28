@@ -11,27 +11,93 @@
       "points": [
         {
           "label": "Pièce = équipe aux droits bornés ; couloir = passage autorisé ; objet posé = vrai droit (décor marqué sans outil).",
-          "verifs": { "0": "starnet_droits", "2": "starnet_objet" }
+          "verifs": {
+            "0": "starnet_droits",
+            "1": "starnet_couloir",
+            "2": "starnet_objet"
+          }
         },
         {
           "label": "Un poste par agent ; bureau partagé possible, équipements communs.",
-          "verifs": { "0": "starnet_postes", "1": "starnet_partage" }
+          "verifs": {
+            "0": "starnet_postes",
+            "1": "starnet_partage"
+          }
         },
         {
           "label": "Recrutement avec dossier et entrevue ; plusieurs agents en même temps, indicateur qui travaille.",
-          "verifs": { "0": "starnet_recrutement" }
+          "verifs": {
+            "0": "starnet_recrutement",
+            "1": "starnet_agents_simultanes"
+          }
         },
-        { "label": "Déléguer à un cadre ; importer un agent OpenClaw ou Hermes." },
-        { "label": "Clés par utilisateur (OpenRouter) ou compte (Anthropic, OpenAI, Google) ou Ollama local ; clés au coffre." },
+        {
+          "label": "Déléguer à un cadre ; importer un agent OpenClaw ou Hermes.",
+          "verifs": {
+            "0": "starnet_delegation",
+            "1": "starnet_import_agent"
+          }
+        },
+        {
+          "label": "Clés par utilisateur (OpenRouter) ou compte (Anthropic, OpenAI, Google) ou Ollama local ; clés au coffre.",
+          "verifs": {
+            "0": "starnet_cles",
+            "1": "starnet_coffre"
+          }
+        },
         {
           "label": "Dépenses, budgets et historique réels par agent et bureau ; coût par exécution ; plafond qui arrête l'agent ; journal des exécutions ; réessai propre.",
-          "verifs": { "0": "starnet_budget", "1": "starnet_cout_execution", "2": "starnet_plafond", "3": "starnet_journal_executions", "4": "starnet_reessai" }
+          "verifs": {
+            "0": "starnet_budget",
+            "1": "starnet_cout_execution",
+            "2": "starnet_plafond",
+            "3": "starnet_journal_executions",
+            "4": "starnet_reessai"
+          }
         },
-        { "label": "Outils avec provenance ; accès complet et profils d'exécution ; autorisation avant action sensible ; baie d'approbation dans la ville ; retirer un objet enlève l'outil ; sandbox ; contrôle d'applications ; vrai état de connexion." },
-        { "label": "Brief de tâche (question concrète avec options) ; OUTBOX des vrais fichiers ; recettes ; compétences ; routines ; tâches ; lignes de convoyage (aperçu et essai réel)." },
-        { "label": "Canaux : Telegram, Discord, Slack, Signal, Matrix, webhooks LINE, ACP, API OpenAI-compatible." },
-        { "label": "Quart de nuit : laisse réglable, actions journalisées." },
-        { "label": "MCP, connecteurs à clé et OAuth. Voix : dicter et entendre. Panneau de commande vivant. Flux d'événements." }
+        {
+          "label": "Outils avec provenance ; accès complet et profils d'exécution ; autorisation avant action sensible ; baie d'approbation dans la ville ; retirer un objet enlève l'outil ; sandbox ; contrôle d'applications ; vrai état de connexion.",
+          "verifs": {
+            "0": "starnet_provenance",
+            "1": "starnet_profils",
+            "2": "starnet_approbation",
+            "3": "starnet_baie_approbation",
+            "4": "starnet_objet_retrait",
+            "5": "starnet_sandbox",
+            "6": "starnet_applications",
+            "7": "starnet_connexions"
+          }
+        },
+        {
+          "label": "Brief de tâche (question concrète avec options) ; OUTBOX des vrais fichiers ; recettes ; compétences ; routines ; tâches ; lignes de convoyage (aperçu et essai réel).",
+          "verifs": {
+            "0": "starnet_brief",
+            "1": "starnet_outbox_ouvrable",
+            "2": "starnet_recettes",
+            "3": "starnet_competences",
+            "4": "starnet_routines",
+            "5": "starnet_taches",
+            "6": "starnet_convoyage"
+          }
+        },
+        {
+          "label": "Canaux : Telegram, Discord, Slack, Signal, Matrix, webhooks LINE, ACP, API OpenAI-compatible.",
+          "verifs": {
+            "0": "starnet_canaux"
+          }
+        },
+        {
+          "label": "Quart de nuit : laisse réglable, actions journalisées.",
+          "verifs": {
+            "0": "starnet_quart_nuit"
+          }
+        },
+        {
+          "label": "MCP, connecteurs à clé et OAuth. Voix : dicter et entendre. Panneau de commande vivant. Flux d'événements.",
+          "verifs": {
+            "0": "starnet_mcp_voix_panneau_flux"
+          }
+        }
       ]
     },
     {
@@ -40,16 +106,75 @@
       "bureau": "bases",
       "agent": "bingbu",
       "points": [
-        { "label": "Canaux cœur (WebChat, Telegram, A2A, Reef) et plugins (Discord, Feishu, Google Chat, iMessage, IRC, LINE, Matrix, Mattermost, Teams, Nextcloud Talk, Nostr, QQ Bot, Raft, Signal, Slack, SMS, Synology Chat, Tlon, Twitch, appel vocal, WhatsApp, Zalo)." },
-        { "label": "Mention dans les groupes, listes d'autorisation et appairage, groupes d'accès, diffusion, routage, anti-boucle, réactions, localisation." },
-        { "label": "Moteur d'agent avec outils en continu ; sessions isolées ; flux et découpage ; espace de travail, consignes, âme, fuseau." },
-        { "label": "Compaction, élagage, file d'attente, pilotage, réessai, bascule de modèle." },
-        { "label": "Mémoire active, recherche, provenance ; intentions durables ; brouillons ; présence ; sous-agents et délégation." },
-        { "label": "Fournisseurs et OAuth abonnement ; auto-hébergés (vLLM, SGLang, Ollama, llama.cpp, LM Studio, compatible OpenAI/Anthropic)." },
-        { "label": "Médias entrée/sortie, images et vidéos, musique, transcription vocale, synthèse vocale, PDF." },
-        { "label": "Outils : navigateur, commandes, sandbox, approbations, mode élevé, code, correctifs, diffs, capture ; question à l'utilisateur, carte de progression, widgets, slash, secrets." },
-        { "label": "Recherche web (Brave, DuckDuckGo, Exa, Firecrawl, Gemini, Grok, Kimi, MiniMax, Ollama, Perplexity, SearXNG, Tavily)." },
-        { "label": "Cron, heartbeat, hooks, workflows Lobster, compétences, plugins. Interfaces : WebChat, Control UI, barre de menu macOS, applications Windows, nœuds iOS et Android." }
+        {
+          "label": "Canaux cœur (WebChat, Telegram, A2A, Reef) et plugins (Discord, Feishu, Google Chat, iMessage, IRC, LINE, Matrix, Mattermost, Teams, Nextcloud Talk, Nostr, QQ Bot, Raft, Signal, Slack, SMS, Synology Chat, Tlon, Twitch, appel vocal, WhatsApp, Zalo).",
+          "verifs": {
+            "0": "openclaw_canaux"
+          }
+        },
+        {
+          "label": "Mention dans les groupes, listes d'autorisation et appairage, groupes d'accès, diffusion, routage, anti-boucle, réactions, localisation.",
+          "verifs": {
+            "0": "openclaw_groupes"
+          }
+        },
+        {
+          "label": "Moteur d'agent avec outils en continu ; sessions isolées ; flux et découpage ; espace de travail, consignes, âme, fuseau.",
+          "verifs": {
+            "0": "openclaw_moteur",
+            "1": "openclaw_sessions",
+            "2": "openclaw_flux",
+            "3": "openclaw_workspace"
+          }
+        },
+        {
+          "label": "Compaction, élagage, file d'attente, pilotage, réessai, bascule de modèle.",
+          "verifs": {
+            "0": "openclaw_compaction"
+          }
+        },
+        {
+          "label": "Mémoire active, recherche, provenance ; intentions durables ; brouillons ; présence ; sous-agents et délégation.",
+          "verifs": {
+            "0": "openclaw_memoire",
+            "1": "openclaw_intentions",
+            "2": "openclaw_brouillons",
+            "3": "openclaw_presence",
+            "4": "openclaw_sous_agents"
+          }
+        },
+        {
+          "label": "Fournisseurs et OAuth abonnement ; auto-hébergés (vLLM, SGLang, Ollama, llama.cpp, LM Studio, compatible OpenAI/Anthropic).",
+          "verifs": {
+            "0": "openclaw_fournisseurs",
+            "1": "openclaw_autoheberges"
+          }
+        },
+        {
+          "label": "Médias entrée/sortie, images et vidéos, musique, transcription vocale, synthèse vocale, PDF.",
+          "verifs": {
+            "0": "openclaw_medias"
+          }
+        },
+        {
+          "label": "Outils : navigateur, commandes, sandbox, approbations, mode élevé, code, correctifs, diffs, capture ; question à l'utilisateur, carte de progression, widgets, slash, secrets.",
+          "verifs": {
+            "0": "openclaw_outils",
+            "1": "openclaw_interactions"
+          }
+        },
+        {
+          "label": "Recherche web (Brave, DuckDuckGo, Exa, Firecrawl, Gemini, Grok, Kimi, MiniMax, Ollama, Perplexity, SearXNG, Tavily).",
+          "verifs": {
+            "0": "openclaw_recherche_web"
+          }
+        },
+        {
+          "label": "Cron, heartbeat, hooks, workflows Lobster, compétences, plugins. Interfaces : WebChat, Control UI, barre de menu macOS, applications Windows, nœuds iOS et Android.",
+          "verifs": {
+            "0": "openclaw_routines_interfaces"
+          }
+        }
       ]
     },
     {
@@ -58,10 +183,37 @@
       "bureau": "source",
       "agent": "libu",
       "points": [
-        { "label": "Bureau = room ; objet = droit réel ; personnage = agent complet ; ordre au maire = demande routée." },
-        { "label": "Autorisation = carte d'approbation ; livraison = fichier OUTBOX ouvrable ; tâche/mission/projet = tâche routée." },
-        { "label": "Budget en ₳ = vrai plafond ; quart de nuit = ce que font les agents quand Jules dort ; canal = parler aux agents hors de la ville." },
-        { "label": "Chaque fonctionnalité a un écran où on la voit marcher." }
+        {
+          "label": "Bureau = room ; objet = droit réel ; personnage = agent complet ; ordre au maire = demande routée.",
+          "verifs": {
+            "0": "ville_bureau_room",
+            "1": "ville_objet_droit",
+            "2": "ville_personnage_agent",
+            "3": "ville_ordre_route"
+          }
+        },
+        {
+          "label": "Autorisation = carte d'approbation ; livraison = fichier OUTBOX ouvrable ; tâche/mission/projet = tâche routée.",
+          "verifs": {
+            "0": "ville_carte_approbation",
+            "1": "ville_outbox_ouvrable",
+            "2": "ville_tache_routes"
+          }
+        },
+        {
+          "label": "Budget en ₳ = vrai plafond ; quart de nuit = ce que font les agents quand Jules dort ; canal = parler aux agents hors de la ville.",
+          "verifs": {
+            "0": "ville_budget_plafond",
+            "1": "ville_quart_nuit",
+            "2": "ville_canal"
+          }
+        },
+        {
+          "label": "Chaque fonctionnalité a un écran où on la voit marcher.",
+          "verifs": {
+            "0": "ville_ecran_fonctionnalites"
+          }
+        }
       ]
     },
     {
@@ -70,12 +222,44 @@
       "bureau": "nuit",
       "agent": "xingbu",
       "points": [
-        { "label": "Économie réelle, objectifs reliés aux missions, jour/nuit et bonheur reliés au travail, événements avec effet, déblocages, sauvegarde." },
-        { "label": "Zéro hardcode, zéro chiffre inventé, champ absent = « — »." },
-        { "label": "Tests à chaque pièce, 190 actuels verts ; une vérification en ligne par publication ; capture à chaque changement visible." },
-        { "label": "iPhone : zones 44 px, une seule vue, pas de JSON brut, pas de bouton mort." },
-        { "label": "Modèle branché en production (Token Harbor, DeepSeek V4.1 Flash gratuit) avec coût réel visible." },
-        { "label": "Blocages datés (modèle, clés, canal non branché, plafond)." }
+        {
+          "label": "Économie réelle, objectifs reliés aux missions, jour/nuit et bonheur reliés au travail, événements avec effet, déblocages, sauvegarde.",
+          "verifs": {
+            "0": "jeu_economie"
+          }
+        },
+        {
+          "label": "Zéro hardcode, zéro chiffre inventé, champ absent = « — ».",
+          "verifs": {
+            "0": "jeu_zero_hardcode"
+          }
+        },
+        {
+          "label": "Tests à chaque pièce, 190 actuels verts ; une vérification en ligne par publication ; capture à chaque changement visible.",
+          "verifs": {
+            "0": "jeu_tests",
+            "1": "jeu_verif_en_ligne",
+            "2": "jeu_capture"
+          }
+        },
+        {
+          "label": "iPhone : zones 44 px, une seule vue, pas de JSON brut, pas de bouton mort.",
+          "verifs": {
+            "0": "jeu_mobile_44"
+          }
+        },
+        {
+          "label": "Modèle branché en production (Token Harbor, DeepSeek V4.1 Flash gratuit) avec coût réel visible.",
+          "verifs": {
+            "0": "jeu_modele_cout"
+          }
+        },
+        {
+          "label": "Blocages datés (modèle, clés, canal non branché, plafond).",
+          "verifs": {
+            "0": "jeu_blocages_dates"
+          }
+        }
       ]
     }
   ]

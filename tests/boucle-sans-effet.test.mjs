@@ -41,7 +41,7 @@ function fixture() {
 
 // Couvre tout le catalogue réel avec des lignes de livraison factuelles de test :
 // plus aucune zone sans mesure ni source non intégrée, donc plus aucun besoin actionnable.
-async function seedFullCoverage(f) {
+async function seedFullCoverage(f, { finishBacklog = true } = {}) {
   const hooks = globalThis.__villeOrchTestHooks
   assert.ok(hooks?.villeAtlasZoneCatalog && hooks?.villeAtlasDeliveryId, 'hooks réels disponibles')
   const catalog = hooks.villeAtlasZoneCatalog()
@@ -76,8 +76,10 @@ async function seedFullCoverage(f) {
   const bg = globalThis.__villeBacklogTestHooks
   assert.ok(bg?.villeBacklogEnsure && bg?.villeBacklogRafraichirEtats, 'hooks réels du backlog disponibles')
   await bg.villeBacklogEnsure(f.DB)
-  f.DB.prepare("UPDATE ville_backlog SET etat='terminee', fin=? WHERE kind='tache' AND executable=1").bind(now).run()
-  await bg.villeBacklogRafraichirEtats(f.DB, now)
+  if (finishBacklog) {
+    f.DB.prepare("UPDATE ville_backlog SET etat='terminee', fin=? WHERE kind='tache' AND executable=1").bind(now).run()
+    await bg.villeBacklogRafraichirEtats(f.DB, now)
+  }
   return { catalogSize: catalog.length, measureIds }
 }
 
@@ -162,6 +164,29 @@ test('Boucle · sans besoin réel, aucune décision de remplissage ni notation ;
     assert.ok(apres.counts.passesUtiles >= 1)
     assert.equal(apres.etat.boucleArret.active, false, 'arrêt levé par un travail réel')
     assert.equal(apres.etat.compteursPasses.serieSansEffet, 0)
+  } finally { f.cleanup() }
+})
+
+test('Boucle · enchaîne plus de dix passes utiles sur le cahier sans jamais atteindre zéro besoin avant la fin', async () => {
+  const f = fixture()
+  try {
+    await seedFullCoverage(f, { finishBacklog: false })
+    const hooks = globalThis.__villeBacklogTestHooks
+    let last = null
+    for (let i = 1; i <= 12; i++) {
+      last = await f.cycle()
+      assert.equal(last.passe, 'utile', 'passe ' + i + ' utile')
+      assert.ok(last.tache != null, 'une tâche réelle du cahier exécutée à la passe ' + i)
+      assert.ok(last.outbox?.id, 'preuve OUTBOX à la passe ' + i)
+      assert.equal(last.compteurs.passesUtiles, i, 'compteur de passes utiles')
+      assert.equal(last.compteurs.serieSansEffet, 0, 'aucune série sans effet')
+      assert.ok(!last.arret || last.arret.active !== true, 'la boucle ne s’arrête pas')
+    }
+    const stats = await hooks.villeBacklogStats(f.DB)
+    assert.equal(stats.fait, 12)
+    assert.equal(stats.tachesExecutablesOuvertes, 60)
+    assert.ok(stats.tachesOuvertes > 0, 'le cahier n’est pas fini : il reste un besoin réel')
+    assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='executer_tache'").first().n === 12)
   } finally { f.cleanup() }
 })
 

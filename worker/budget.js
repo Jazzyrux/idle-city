@@ -105,7 +105,9 @@ async function villeBudgetEnregistrerExecution(db, {
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     personnage, kind, tool, JSON.stringify(input || {}).slice(0, 1000), String(output || '').slice(0, 900), ok ? 1 : 0,
     at, Math.max(0, Number(ms) || 0), b, c, tentative || 1, retry_de ?? null, budget_bloque ? 1 : 0).run()
-  return { id: ins.meta.last_row_id, depense_id: depenseId, bureau: b, cout: c, ok: Boolean(ok), budget_bloque: Boolean(budget_bloque) }
+  const id = ins.meta.last_row_id
+  if (ok && tool && typeof villeConnexionEnregistrerUsage === 'function') await villeConnexionEnregistrerUsage(db, tool, at, id).catch(() => {})
+  return { id, depense_id: depenseId, bureau: b, cout: c, ok: Boolean(ok), budget_bloque: Boolean(budget_bloque) }
 }
 
 async function villeBudgetVue(db) {
@@ -303,6 +305,10 @@ async function villeCallModelForRetry(db, env, ch, input, model) {
 
 
 async function villeStarnetGet(db, pathname) {
+  if (typeof villeStarnetTranche2Get === 'function') {
+    const t2 = await villeStarnetTranche2Get(db, pathname)
+    if (t2) return t2
+  }
   if (pathname === '/budget') return await villeBudgetVue(db)
   if (pathname === '/recrutements') return await villeRecrutementVue(db)
   if (pathname === '/executions') {
@@ -318,13 +324,17 @@ async function villeStarnetGet(db, pathname) {
 }
 
 async function villeStarnetPost(db, env, pathname, body = {}) {
+  if (typeof villeStarnetTranche2Post === 'function') {
+    const t2 = await villeStarnetTranche2Post(db, env, pathname, body)
+    if (t2) return t2
+  }
   if (pathname === '/executions/reessayer') {
     const r = await villeExecutionReessayer(db, env, { id: body.id, par: body.par || 'shangshu' })
     if (r.ok) return Response.json(r, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
     return Response.json({ ...r, message: r.error }, { status: r.status || 400, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
   }
   if (pathname === '/budget/regles') {
-    const allowed = ['coutExecution', 'plafondAgent', 'budgetParBureau', 'coutAgent', 'coutSousAgent', 'coutRobot', 'plafondAgents', 'plafondRobots']
+    const allowed = ['coutExecution', 'plafondAgent', 'budgetParBureau', 'coutAgent', 'coutSousAgent', 'coutRobot', 'plafondAgents', 'plafondRobots', 'seuilApprobation', 'laisseNuit']
     for (const cle of allowed) {
       if (body[cle] === undefined || body[cle] === null) continue
       const n = Number(body[cle])

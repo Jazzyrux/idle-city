@@ -45,12 +45,13 @@ async function villeDroitsJournaliser(db, entry = {}) {
 async function villeDroitsPieceCapacites(db, pieceId) {
   const catalog = villeDroitsCatalog()
   const rows = (await sql(db, `SELECT o.id,o.piece,o.type,o.actif,o.at,o.par,o.motif,o.retire_at,
-      t.label,t.outil,t.icone,t.description
+      t.label,t.outil,t.icone,t.description,t.fournisseur,t.version,t.touches
     FROM ville_objets o LEFT JOIN ville_objets_types t ON t.type=o.type
     WHERE o.piece=? AND o.actif=1 ORDER BY o.id`, pieceId).all()).results || []
   const objets = rows.map(r => ({
     id: r.id, piece: r.piece, type: r.type, label: r.label || r.type, outil: r.outil || null,
     outil_label: r.outil ? villeDroitsOutilLabel(r.outil, catalog) : null, icone: r.icone || null, description: r.description || null,
+    fournisseur: r.fournisseur || null, version: r.version || null, touches: r.touches || null,
     at: r.at, par: r.par || null, motif: r.motif || null,
   }))
   const byOutil = new Map()
@@ -108,9 +109,11 @@ async function villeDroitsEnsure(db) {
   const now = Date.now()
   if (!(await getPersonnages(db)).length) await ensureVille(db).catch(() => {})
   for (const o of catalog) {
-    await sql(db, `INSERT INTO ville_objets_types(type,label,outil,icone,description,maj) VALUES(?,?,?,?,?,?)
-      ON CONFLICT(type) DO UPDATE SET label=excluded.label,outil=excluded.outil,icone=excluded.icone,description=excluded.description,maj=excluded.maj`,
-      o.type, o.label || o.type, o.outil || '', o.icone || null, o.description || null, now).run()
+    await sql(db, `INSERT INTO ville_objets_types(type,label,outil,icone,description,fournisseur,version,touches,maj) VALUES(?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(type) DO UPDATE SET label=excluded.label,outil=excluded.outil,icone=excluded.icone,description=excluded.description,
+        fournisseur=excluded.fournisseur,version=excluded.version,touches=excluded.touches,maj=excluded.maj`,
+      o.type, o.label || o.type, o.outil || '', o.icone || null, o.description || null,
+      o.fournisseur || null, o.version || null, o.touches || null, now).run()
   }
   const org = villeOrg()
   const chars = await getPersonnages(db)
@@ -143,6 +146,7 @@ async function villeDroitsEnsure(db) {
   const charById = new Map(chars.map(c => [c.id, c]))
   const typeByOutil = new Map(catalog.map(o => [o.outil, o.type]))
   const pieces = (await sql(db, 'SELECT * FROM ville_pieces ORDER BY id').all()).results || []
+  let equipementNeuf = false
   for (const piece of pieces) {
     const key = 'equipement_initial:' + piece.id
     const seeded = await sql(db, 'SELECT valeur FROM ville_droits_etat WHERE cle=?', key).first()
@@ -164,6 +168,10 @@ async function villeDroitsEnsure(db) {
         piece.id, type, 1, now, 'systeme', `Équipement initial déduit des outils réels de l'équipe (${outil}).`, now).run()
     }
     await sql(db, 'INSERT OR REPLACE INTO ville_droits_etat(cle,valeur,maj) VALUES(?,?,?)', key, JSON.stringify({ at: now, outils: [...outils] }), now).run()
+    equipementNeuf = true
+  }
+  if (equipementNeuf && typeof villeConnexionSyncOutil === 'function') {
+    for (const outil of new Set(catalog.map(o => o.outil).filter(Boolean))) await villeConnexionSyncOutil(db, outil)
   }
 }
 
@@ -219,6 +227,7 @@ async function villeDroitsPoserObjet(db, { piece, type, par = 'proprietaire', mo
     pieceRow.id, typeRow.type, 1, now, par, m, now).run()
   const objet = { id: ins.meta.last_row_id, piece: pieceRow.id, type: typeRow.type, label: typeRow.label, outil: typeRow.outil, at: now, par, motif: m }
   await villeDroitsJournaliser(db, { at: now, action: 'poser', piece: pieceRow.id, agent: null, outil: typeRow.outil, objet: typeRow.type, motif: m, par })
+  if (typeRow.outil && typeof villeConnexionSyncOutil === 'function') await villeConnexionSyncOutil(db, typeRow.outil)
   const cap = await villeDroitsPieceCapacites(db, pieceRow.id)
   return { ok: true, objet, piece: { id: pieceRow.id, label: pieceRow.label }, outils: cap.outils, capacites: cap.capacites }
 }
@@ -235,6 +244,7 @@ async function villeDroitsRetirerObjet(db, { id = null, piece = null, type = nul
   await sql(db, 'UPDATE ville_objets SET actif=0,retire_at=?,maj=?,par=? WHERE id=?', now, now, par, row.id).run()
   const m = motif || `Objet ${typeRow?.label || row.type} retiré de ${pieceRow?.label || row.piece} : l'outil « ${typeRow?.outil || '—'} » n'est plus accordé.`
   await villeDroitsJournaliser(db, { at: now, action: 'retirer', piece: row.piece, agent: null, outil: typeRow?.outil || null, objet: row.type, motif: m, par })
+  if (typeRow?.outil && typeof villeConnexionSyncOutil === 'function') await villeConnexionSyncOutil(db, typeRow.outil)
   const cap = await villeDroitsPieceCapacites(db, row.piece)
   return { ok: true, objet: { id: row.id, piece: row.piece, type: row.type, outil: typeRow?.outil || null }, piece: { id: row.piece, label: pieceRow?.label || row.piece }, outils: cap.outils, capacites: cap.capacites }
 }
@@ -342,10 +352,28 @@ async function villeDroitsView(db) {
   const types = (await sql(db, 'SELECT * FROM ville_objets_types ORDER BY outil,label').all()).results || []
   const budget = await villeBudgetVue(db).catch(() => null)
   const recrutementVue = await villeRecrutementVue(db).catch(() => ({ recrutements: [], counts: {}, total: 0 }))
+  const call = async (fn, ...args) => typeof fn === 'function' ? fn(db, ...args).catch(() => null) : null
+  const approbations = await call(villeApprobationVue)
+  const briefs = await call(villeBriefVue)
+  const connexions = await call(villeConnexionsVue)
+  const capacites = await call(villeCapacitesVue)
+  const profils = typeof villeProfilsExecution === 'function' ? await villeProfilsExecution(db, { skipEnsure: true }).catch(() => null) : null
+  const travail = await call(villeTravailVue)
+  const delegations = await call(villeDelegationsVue)
+  const imports = await call(villeImportsVue)
+  const coffre = await call(villeCoffreVue)
+  const applications = typeof villeApplicationsVue === 'function' ? await villeApplicationsVue(db, { skipEnsure: true }).catch(() => null) : null
+  const couloirs = await call(villeCouloirsVue)
+  const quartNuit = await call(villeQuartNuitVue)
+  const outils = types.filter(t => t.outil).map(t => ({
+    type: t.type, label: t.label, outil: t.outil, fournisseur: t.fournisseur || null, version: t.version || null,
+    touches: t.touches || null, provenance_complete: Boolean(t.fournisseur && t.version && t.touches),
+  }))
   return {
     ok: true, at: Date.now(), org,
-    pieces, agents, sansPoste, types, journal, refus,
+    pieces, agents, sansPoste, types, journal, refus, outils,
     budget, recrutements: recrutementVue.recrutements, recrutementCounts: recrutementVue.counts, recrutementsTotal: recrutementVue.total,
+    approbations, briefs, connexions, capacites, profils, travail, delegations, imports, coffre, applications, couloirs, quartNuit,
     counts: {
       pieces: pieces.length, objetsActifs: activeObjectCount.n, postes: postes.length, agents: chars.length,
       sansPoste: sansPoste.length, refus: refus.length,

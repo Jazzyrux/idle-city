@@ -10,7 +10,7 @@ function villeBacklogLignes(data = villeBacklogSeed(), now = Date.now()) {
   const rows = []
   const push = r => rows.push({
     parent: null, lot: null, rang: 0, detail: null, bureau: null, agent: null, tache: null,
-    etat: 'ouverte', executable: 0, verif: null, preuve: null, source: null,
+    etat: 'ouverte', executable: 0, verif: null, preuve: null, raison: null, source: null,
     created: now, updated: now, fin: null, ...r,
   })
   push({ id: 'cahier:lots', kind: 'projet', label: data.title || 'Reste à faire du cahier', detail: data.source || null, source: data.source || null })
@@ -30,9 +30,10 @@ function villeBacklogLignes(data = villeBacklogSeed(), now = Date.now()) {
         const tacheId = missionId + `:tache:${i}`
         const verif = verifs[String(ii)] || null
         const num = 900000 + Number(lot.lot) * 10000 + p * 100 + i
-        push({ id: tacheId, parent: missionId, kind: 'tache', lot: lot.lot, rang: i, label: item, detail: `Point ${p} du lot ${lot.lot} · ${item}`, bureau: lot.bureau || null, agent: lot.agent || null, tache: num, executable: verif ? 1 : 0, verif, source: `cahier · lot ${lot.lot} · point ${p} · item ${i}` })
-        push({ id: tacheId + ':sous:1', parent: tacheId, kind: 'sous-tache', lot: lot.lot, rang: 1, label: `Implémenter — ${item}`, detail: null, bureau: lot.bureau || null, agent: lot.agent || null, tache: num, executable: verif ? 1 : 0, verif, source: `cahier · lot ${lot.lot} · point ${p} · item ${i} · implémentation` })
-        push({ id: tacheId + ':sous:2', parent: tacheId, kind: 'sous-tache', lot: lot.lot, rang: 2, label: `Prouver — ${item}`, detail: null, bureau: lot.bureau || null, agent: lot.agent || null, tache: num, executable: verif ? 1 : 0, verif, source: `cahier · lot ${lot.lot} · point ${p} · item ${i} · preuve` })
+        const raison = verif ? null : 'Aucun vérificateur réel branché pour cette tâche : elle reste ouverte et ne se ferme pas.'
+        push({ id: tacheId, parent: missionId, kind: 'tache', lot: lot.lot, rang: i, label: item, detail: `Point ${p} du lot ${lot.lot} · ${item}`, bureau: lot.bureau || null, agent: lot.agent || null, tache: num, executable: verif ? 1 : 0, verif, raison, source: `cahier · lot ${lot.lot} · point ${p} · item ${i}` })
+        push({ id: tacheId + ':sous:1', parent: tacheId, kind: 'sous-tache', lot: lot.lot, rang: 1, label: `Implémenter — ${item}`, detail: null, bureau: lot.bureau || null, agent: lot.agent || null, tache: num, executable: verif ? 1 : 0, verif, raison, source: `cahier · lot ${lot.lot} · point ${p} · item ${i} · implémentation` })
+        push({ id: tacheId + ':sous:2', parent: tacheId, kind: 'sous-tache', lot: lot.lot, rang: 2, label: `Prouver — ${item}`, detail: null, bureau: lot.bureau || null, agent: lot.agent || null, tache: num, executable: verif ? 1 : 0, verif, raison, source: `cahier · lot ${lot.lot} · point ${p} · item ${i} · preuve` })
       })
     })
   }
@@ -41,16 +42,22 @@ function villeBacklogLignes(data = villeBacklogSeed(), now = Date.now()) {
 
 async function villeBacklogEnsure(db, now = Date.now()) {
   const rows = villeBacklogLignes(villeBacklogSeed(), now)
+  const sig = await workHash(rows.map(r => [r.id, r.parent, r.kind, r.lot, r.rang, r.label, r.detail, r.bureau, r.agent, r.tache, r.executable, r.verif, r.raison, r.source].join('|')).join('\n'))
   const have = await (async () => { try { return await sql(db, 'SELECT COUNT(*) n FROM ville_backlog').first() } catch { return null } })()
-  if (have && Number(have.n) >= rows.length) return { ok: true, total: rows.length, deja: Number(have.n) }
-  const cols = 'id,parent,kind,lot,rang,label,detail,bureau,agent,tache,etat,executable,verif,preuve,source,created,updated,fin'
+  const memo = await (async () => { try { return await sql(db, "SELECT valeur FROM ville_droits_etat WHERE cle='backlog_meta'").first() } catch { return null } })()
+  if (have && Number(have.n) >= rows.length && memo?.valeur) {
+    try { if (JSON.parse(memo.valeur).sig === sig) return { ok: true, total: rows.length, deja: Number(have.n) } } catch {}
+  }
+  const cols = 'id,parent,kind,lot,rang,label,detail,bureau,agent,tache,etat,executable,verif,preuve,source,created,updated,fin,raison'
+  const update = 'parent=excluded.parent,kind=excluded.kind,lot=excluded.lot,rang=excluded.rang,label=excluded.label,detail=excluded.detail,bureau=excluded.bureau,agent=excluded.agent,tache=excluded.tache,executable=excluded.executable,verif=excluded.verif,raison=excluded.raison,source=excluded.source,updated=excluded.updated'
   for (let i = 0; i < rows.length; i += 24) {
     const chunk = rows.slice(i, i + 24)
-    const ph = chunk.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')
-    const params = chunk.flatMap(r => [r.id, r.parent, r.kind, r.lot, r.rang, r.label, r.detail, r.bureau, r.agent, r.tache, r.etat, r.executable, r.verif, r.preuve, r.source, r.created, r.updated, r.fin])
-    await sql(db, `INSERT OR IGNORE INTO ville_backlog(${cols}) VALUES ${ph}`, ...params).run()
+    const ph = chunk.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')
+    const params = chunk.flatMap(r => [r.id, r.parent, r.kind, r.lot, r.rang, r.label, r.detail, r.bureau, r.agent, r.tache, r.etat, r.executable, r.verif, r.preuve, r.source, r.created, r.updated, r.fin, r.raison])
+    await sql(db, `INSERT INTO ville_backlog(${cols}) VALUES ${ph} ON CONFLICT(id) DO UPDATE SET ${update}`, ...params).run()
   }
-  return { ok: true, total: rows.length }
+  try { await sql(db, 'INSERT OR REPLACE INTO ville_droits_etat(cle,valeur,maj) VALUES(?,?,?)', 'backlog_meta', JSON.stringify({ sig, total: rows.length, at: now }), now).run() } catch {}
+  return { ok: true, total: rows.length, deja: have ? Number(have.n) : 0 }
 }
 
 async function villeBacklogRows(db) {
@@ -73,6 +80,8 @@ function villeBacklogStatsDepuis(rows) {
     total: rows.length, taches: tasks.length, tachesOuvertes: tasks.filter(t => t.etat !== 'terminee').length,
     tachesTerminees: done, executableTotal: exec.length,
     tachesExecutablesOuvertes: exec.filter(t => t.etat !== 'terminee').length,
+    tachesNonExecutables: tasks.filter(t => t.etat !== 'terminee' && (Number(t.executable) !== 1 || !t.verif)).length,
+    tachesAvecRaison: tasks.filter(t => t.etat !== 'terminee' && Number(t.executable) !== 1 && t.raison).length,
     fait: done, progression: tasks.length ? done / tasks.length : 0,
     missionsOuvertes: rows.filter(r => r.kind === 'mission' && r.etat !== 'terminee').length,
     objectifsOuverts: rows.filter(r => r.kind === 'objectif' && r.etat !== 'terminee').length,
@@ -120,9 +129,9 @@ async function villeBacklogActionnables(db) {
     .map(r => {
       const mission = byId.get(r.parent) || null
       const lot = mission ? byId.get(mission.parent) : null
-      return { ...r, mission_id: mission?.id || r.parent, mission_label: mission?.label || null, lot_label: lot?.label || null }
+      return { ...r, mission_id: mission?.id || r.parent, mission_label: mission?.label || null, mission_rang: mission?.rang ?? 0, lot_label: lot?.label || null }
     })
-    .sort((a, b) => (a.lot - b.lot) || (a.rang - b.rang) || String(a.id).localeCompare(String(b.id)))
+    .sort((a, b) => (a.lot - b.lot) || (a.mission_rang - b.mission_rang) || (a.rang - b.rang) || String(a.id).localeCompare(String(b.id)))
 }
 
 async function villeBacklogVerifier(db, verif, ctx = {}) {
@@ -202,6 +211,8 @@ async function villeBacklogVerifier(db, verif, ctx = {}) {
       const ok = colonnes !== undefined && typeof villeExecutionReessayer === 'function'
       return { ok, preuve: { fonction: 'villeExecutionReessayer', colonne_retry_de: colonnes !== undefined, route: 'POST /api/ville/executions/reessayer' } }
     }
+    const tranche2 = typeof villeTranche2Verifier === 'function' ? await villeTranche2Verifier(db, verif, ctx) : null
+    if (tranche2) return tranche2
     return { ok: false, preuve: { erreur: 'Vérificateur inconnu : ' + (verif || '—') } }
   } catch (e) {
     return { ok: false, preuve: { erreur: String(e?.message || e).slice(0, 300) } }
@@ -230,20 +241,42 @@ async function villeBacklogExecuterTache(db, env, task, { cycle = null, at = nul
     })
     return { ok: false, bloque: Boolean(droit.budget_bloque), budget_bloque: Boolean(droit.budget_bloque), motif: droit.motif || 'Droit refusé', execution: ex }
   }
-  const check = await villeBacklogVerifier(db, row.verif, { task: row, agent, bureau, lot: row.lot })
+  let brief = null
+  if (typeof villeBriefOuvrir === 'function') {
+    const briefRow = await villeBriefOuvrir(db, { task: row, agent, bureau, at: now }).catch(() => null)
+    if (briefRow) {
+      const vue0 = villeBriefView(briefRow)
+      if (!vue0.reponse && typeof villeBriefRepondre === 'function') {
+        const rep = await villeBriefRepondre(db, { id: briefRow.id, reponse: 'executer_preuve', par: agent, at: now }).catch(() => null)
+        brief = rep?.ok ? rep.brief : vue0
+      } else brief = vue0
+    }
+  }
+  if (brief?.reponse === 'reporter') {
+    const ex = await villeBudgetEnregistrerExecution(db, {
+      personnage: agent, kind: 'cahier', tool: 'edict', input: { tache: row.id, verif: row.verif, brief: brief.id, reponse: brief.reponse },
+      output: 'Tâche reportée par le brief ' + brief.id + ' : elle reste ouverte.', ok: false, at: now, ms: Date.now() - t0,
+      bureau, facturer: false, tentative: 1, detail: 'brief reporté',
+    })
+    await sql(db, 'UPDATE ville_backlog SET raison=?,updated=? WHERE id=?', 'Report demandé par le brief ' + brief.id + ' : la tâche reste ouverte.', now, row.id).run()
+    return { ok: false, motif: 'Brief de tâche : report demandé (brief ' + brief.id + ')', preuve: { brief }, execution: ex, brief }
+  }
+  const check = await villeBacklogVerifier(db, row.verif, { task: row, agent, bureau, lot: row.lot, env, brief, at: now })
   if (!check.ok) {
     const ex = await villeBudgetEnregistrerExecution(db, {
-      personnage: agent, kind: 'cahier', tool: 'edict', input: { tache: row.id, verif: row.verif },
+      personnage: agent, kind: 'cahier', tool: 'edict', input: { tache: row.id, verif: row.verif, brief: brief?.id ?? null, reponse: brief?.reponse ?? null },
       output: 'Vérification échouée : ' + JSON.stringify(check.preuve).slice(0, 500), ok: false, at: now, ms: Date.now() - t0,
       bureau, facturer: true, tentative: 1, detail: 'vérificateur ' + row.verif,
     })
-    return { ok: false, motif: 'Vérification échouée pour ' + row.verif, preuve: check.preuve, execution: ex }
+    await sql(db, 'UPDATE ville_backlog SET raison=?,updated=? WHERE id=?', 'Vérificateur ' + row.verif + ' en échec : ' + JSON.stringify(check.preuve).slice(0, 240), now, row.id).run()
+    return { ok: false, motif: 'Vérification échouée pour ' + row.verif, preuve: check.preuve, execution: ex, brief }
   }
   const ch = await getPersonnage(db, agent).catch(() => null)
   const contenu = JSON.stringify({
     ok: true, tache: row.id, tache_numero: row.tache, lot: row.lot, mission: row.parent,
     label: row.label, verif: row.verif, preuve: check.preuve, agent, agent_nom: ch?.name || agent,
-    bureau, at: now, at_iso: new Date(now).toISOString(), source: 'cahier des charges · lots 2 à 5',
+    bureau, brief: brief ? { id: brief.id, question: brief.question, options: brief.options, reponse: brief.reponse, reponse_par: brief.reponse_par } : null,
+    at: now, at_iso: new Date(now).toISOString(), source: 'cahier des charges · lots 2 à 5',
   }, null, 2)
   let outbox
   try {
@@ -258,13 +291,14 @@ async function villeBacklogExecuterTache(db, env, task, { cycle = null, at = nul
     return { ok: false, motif: 'Dépôt OUTBOX impossible : ' + String(e?.message || e).slice(0, 200), preuve: check.preuve }
   }
   const ex = await villeBudgetEnregistrerExecution(db, {
-    personnage: agent, kind: 'cahier', tool: 'edict', input: { tache: row.id, verif: row.verif },
+    personnage: agent, kind: 'cahier', tool: 'edict', input: { tache: row.id, verif: row.verif, brief: brief?.id ?? null, reponse: brief?.reponse ?? null },
     output: `Tâche du cahier terminée : ${row.label} · preuve OUTBOX ${outbox.nom} · ${JSON.stringify(check.preuve).slice(0, 260)}`,
     ok: true, at: now, ms: Date.now() - t0, bureau, facturer: true, tentative: 1, detail: 'vérificateur ' + row.verif,
   })
-  const preuve = JSON.stringify({ tache: row.id, verif: row.verif, outbox: { id: outbox.id, nom: outbox.nom, url: outbox.url, empreinte: outbox.empreinte }, execution: ex.id, cout: ex.cout, checks: check.preuve, at: now })
-  await sql(db, "UPDATE ville_backlog SET etat='terminee',preuve=?,fin=?,updated=? WHERE parent=? AND kind='sous-tache'", preuve, now, now, row.id).run()
-  await sql(db, "UPDATE ville_backlog SET etat='terminee',preuve=?,fin=?,updated=? WHERE id=?", preuve, now, now, row.id).run()
+  if (brief?.id) await sql(db, 'UPDATE ville_briefs SET utilise=1,execution_id=?,maj=? WHERE id=?', ex.id, now, brief.id).run()
+  const preuve = JSON.stringify({ tache: row.id, verif: row.verif, outbox: { id: outbox.id, nom: outbox.nom, url: outbox.url, empreinte: outbox.empreinte }, execution: ex.id, cout: ex.cout, brief: brief ? { id: brief.id, reponse: brief.reponse, reponse_par: brief.reponse_par } : null, checks: check.preuve, at: now })
+  await sql(db, "UPDATE ville_backlog SET etat='terminee',preuve=?,fin=?,raison=NULL,updated=? WHERE parent=? AND kind='sous-tache'", preuve, now, now, row.id).run()
+  await sql(db, "UPDATE ville_backlog SET etat='terminee',preuve=?,fin=?,raison=NULL,updated=? WHERE id=?", preuve, now, now, row.id).run()
   await villeBacklogRafraichirEtats(db, now)
   const rows = await villeBacklogRows(db)
   const stats = villeBacklogStatsDepuis(rows)

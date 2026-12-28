@@ -341,11 +341,15 @@ function objectifsView(d) {
   <div class="ecranList">${objectivesShown.slice(0, 24).map(o => linkRow('objective', o.id, o.label, `${numDash(o.atteint)} / ${numDash(o.cible)} ${dash(o.unite)} · resp. ${dash(o.agent)}${o.zone?.key ? ' · ' + zoneName(o.zone) : ''} · ${dash(o.source)}`)).join('') || empty('Aucun objectif mesuré.')}</div>
   <h3 id="ecranTaches">Tâches et sous-tâches du cahier · lots 2 à 5</h3>
   <p class="ecranMeta">Tâches ouvertes ${esc(countDash(cahier?.tachesOuvertes ?? null))} · terminées ${esc(countDash(cahier?.fait ?? null))} / ${esc(countDash(cahier?.taches ?? null))} · exécutables en attente ${esc(countDash(cahier?.tachesExecutablesOuvertes ?? null))}.</p>
-  <div class="ecranList">${backlogOrdered.slice(0, 48).map(t => {
+  <div class="ecranList">${backlogOrdered.slice(0, 72).map(t => {
     const subs = allTasks.filter(w => w.kind === 'sous-tache' && w.parent === t.id)
+    const out = t.mesure?.outbox || null
+    const raison = t.mesure?.raison || null
     return `<article class="ecranItem">
       <div class="ecranItemTop"><button type="button" class="ecranChip" data-fiche="task:${esc(t.tache ?? '')}">Lot ${esc(dash(t.lot))} · ${esc(dash(t.label))}</button><span class="ecranTag">${esc(hierarchyState(t.etat))}</span></div>
       <small>${esc(dash(t.agent))}${t.bureau ? ' · bureau ' + esc(t.bureau) : ''} · ${esc(dash(t.resultat))}</small>
+      ${raison ? `<small>Raison : ${esc(raison)}</small>` : ''}
+      ${out?.id ? `<div class="ecranItemActions"><button type="button" class="ecranChip" data-outbox-open="${esc(out.id)}">Ouvrir la preuve OUTBOX${out.nom ? ' · ' + esc(out.nom) : ''}</button></div>` : ''}
       ${subs.length ? `<ul class="ecranSubs">${subs.map(st => `<li><b>${esc(dash(st.label))}</b> · ${esc(hierarchyState(st.etat))}</li>`).join('')}</ul>` : `<small>Sous-tâches : ${DASH}</small>`}
     </article>`
   }).join('') || empty('Aucune tâche du cahier enregistrée.')}</div>

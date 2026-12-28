@@ -150,13 +150,14 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
     tachesAgentsOuvertes: needs?.tachesOuvertes?.length || 0,
     sourcesNonIntegrees: needs?.sourcesNonIntegrees?.length || 0,
     tachesAReprendre: 0, tachesBloquees: 0, rhAffectationsPossibles: 0,
-    tachesBacklogOuvertes: 0, tachesBacklogExecutables: 0,
+    tachesBacklogOuvertes: 0, tachesBacklogExecutables: 0, tachesBacklogNonExecutables: 0,
     profilsInutilises: 0, missionsSansAgent: 0, total: 0,
   }
   try {
     const backlog = await villeBacklogStats(db)
     out.tachesBacklogOuvertes = backlog.tachesOuvertes
     out.tachesBacklogExecutables = backlog.tachesExecutablesOuvertes
+    out.tachesBacklogNonExecutables = backlog.tachesNonExecutables || 0
   } catch {}
   const runSet = running || globalThis.__villeEdictEnCours || new Set()
   const rules = await villeEdictRules(db).catch(() => ({}))
@@ -164,7 +165,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
   try {
     const stale = (await sql(db, "SELECT id,maj FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results || []
     for (const t of stale) {
-      if (runSet.has(t.id)) continue
+      if (runSet.has(villeEdictCle(db, t.id))) continue
       if (await villeAutonomieGetEtat(db, `reprise:${t.id}:${t.maj}`)) continue
       out.tachesAReprendre++
     }
@@ -194,7 +195,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
       out.rhAffectationsPossibles = out.profilsInutilises > 0 && out.missionsSansAgent > 0 ? Math.min(out.profilsInutilises, out.missionsSansAgent) : 0
     } catch {}
   }
-  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles + out.tachesBacklogExecutables
+  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles + out.tachesBacklogExecutables + out.tachesBacklogNonExecutables
   return out
 }
 
@@ -779,7 +780,7 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
   const runSet = running || (globalThis.__villeEdictEnCours ||= new Set())
   const stale = (await sql(db, "SELECT id,ordre,etat,maj,cree FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results
   for (const t of stale) {
-    if (runSet.has(t.id)) continue
+    if (runSet.has(villeEdictCle(db, t.id))) continue
     const key = `reprise:${t.id}:${t.maj}`
     const seen = await villeAutonomieGetEtat(db, key)
     if (seen) continue

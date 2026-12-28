@@ -3,22 +3,175 @@
   "title": "Objets et équipements réels des pièces de la ville",
   "rule": "Chaque type d'objet accorde un outil précis à la pièce où il est posé. Le décor de la scène n'accorde aucun droit.",
   "objets": [
-    { "type": "imprimante", "label": "Imprimante", "outil": "documents", "icone": "▤", "description": "Imprime et dépose les documents et registres de la pièce." },
-    { "type": "atelier", "label": "Atelier", "outil": "production", "icone": "⚒", "description": "Fabrique et assemble les livrables réels de la pièce." },
-    { "type": "tableau_factions", "label": "Tableau des factions", "outil": "factions", "icone": "▦", "description": "Suit les équipes, les rôles et l'avancement des factions." },
-    { "type": "serveur", "label": "Serveur", "outil": "runtime", "icone": "▥", "description": "Exécute les services et les diagnostics d'exécution." },
-    { "type": "poste_ville", "label": "Poste de pilotage de la ville", "outil": "ville", "icone": "⌂", "description": "Pilote l'état réel de la ville et ses habitants." },
-    { "type": "baie", "label": "Baie de connecteurs", "outil": "connectors", "icone": "▤", "description": "Qualifie et contrôle les connecteurs natifs." },
-    { "type": "tableau_chantier", "label": "Tableau de chantier", "outil": "chantier", "icone": "▧", "description": "Suit les chantiers et leurs livrables réels." },
-    { "type": "registre_sources", "label": "Registre des sources", "outil": "sources", "icone": "▥", "description": "Tient l'inventaire des sources publiques autorisées." },
-    { "type": "capteur_observations", "label": "Capteur d'observations", "outil": "observations", "icone": "◎", "description": "Relève et vérifie les observations datées." },
-    { "type": "sonde_mcp", "label": "Sonde MCP", "outil": "mcp", "icone": "⌘", "description": "Appelle les outils MCP autorisés de la ville." },
-    { "type": "poste_mesure", "label": "Poste de mesure", "outil": "istat", "icone": "◈", "description": "Lit et recoupe les mesures ISTAT réelles." },
-    { "type": "carte_roadmap", "label": "Carte de feuille de route", "outil": "roadmap", "icone": "◈", "description": "Affiche la feuille de route et les étapes réelles." },
-    { "type": "terminal_edict", "label": "Terminal Édict", "outil": "edict", "icone": "☰", "description": "Ouvre la chaîne Édict : plan, revue, distribution et rapport." },
-    { "type": "scanner_ckan", "label": "Scanner CKAN", "outil": "ckan", "icone": "◫", "description": "Interroge le catalogue CKAN dati.gov.it." },
-    { "type": "annuaire_entreprises", "label": "Annuaire des entreprises", "outil": "annuaire", "icone": "▤", "description": "Interroge l'annuaire réel des entreprises." },
-    { "type": "plante_bureau", "label": "Plante de bureau", "outil": "", "icone": "❦", "description": "Décor marqué sans outil : n'accorde aucun droit." },
-    { "type": "cadre_mur", "label": "Cadre au mur", "outil": "", "icone": "▢", "description": "Décor marqué sans outil : n'accorde aucun droit." }
+    {
+      "type": "imprimante",
+      "label": "Imprimante",
+      "outil": "documents",
+      "icone": "▤",
+      "description": "Imprime et dépose les documents et registres de la pièce.",
+      "fournisseur": "Idle City · atelier documentaire",
+      "version": "1.2.0",
+      "touches": "documents, registres, OUTBOX"
+    },
+    {
+      "type": "atelier",
+      "label": "Atelier",
+      "outil": "production",
+      "icone": "⚒",
+      "description": "Fabrique et assemble les livrables réels de la pièce.",
+      "fournisseur": "Idle City · atelier de production",
+      "version": "1.3.0",
+      "touches": "livrables, fichiers OUTBOX, fabrication"
+    },
+    {
+      "type": "tableau_factions",
+      "label": "Tableau des factions",
+      "outil": "factions",
+      "icone": "▦",
+      "description": "Suit les équipes, les rôles et l'avancement des factions.",
+      "fournisseur": "Idle City · conseil des factions",
+      "version": "1.1.0",
+      "touches": "équipes, rôles, avancement"
+    },
+    {
+      "type": "serveur",
+      "label": "Serveur",
+      "outil": "runtime",
+      "icone": "▥",
+      "description": "Exécute les services et les diagnostics d'exécution.",
+      "fournisseur": "Idle City · socle d’exécution",
+      "version": "2.0.0",
+      "touches": "services, diagnostics, processus"
+    },
+    {
+      "type": "poste_ville",
+      "label": "Poste de pilotage de la ville",
+      "outil": "ville",
+      "icone": "⌂",
+      "description": "Pilote l'état réel de la ville et ses habitants.",
+      "fournisseur": "Idle City · pilotage urbain",
+      "version": "1.2.0",
+      "touches": "ville, habitants, état réel"
+    },
+    {
+      "type": "baie",
+      "label": "Baie de connecteurs",
+      "outil": "connectors",
+      "icone": "▤",
+      "description": "Qualifie et contrôle les connecteurs natifs.",
+      "fournisseur": "Idle City · baie connecteurs",
+      "version": "1.4.0",
+      "touches": "connecteurs natifs, qualifications"
+    },
+    {
+      "type": "tableau_chantier",
+      "label": "Tableau de chantier",
+      "outil": "chantier",
+      "icone": "▧",
+      "description": "Suit les chantiers et leurs livrables réels.",
+      "fournisseur": "Idle City · chantier",
+      "version": "1.1.0",
+      "touches": "chantiers, livrables, planning"
+    },
+    {
+      "type": "registre_sources",
+      "label": "Registre des sources",
+      "outil": "sources",
+      "icone": "▥",
+      "description": "Tient l'inventaire des sources publiques autorisées.",
+      "fournisseur": "Idle City · registre public",
+      "version": "1.3.0",
+      "touches": "sources publiques, inventaire, provenance"
+    },
+    {
+      "type": "capteur_observations",
+      "label": "Capteur d'observations",
+      "outil": "observations",
+      "icone": "◎",
+      "description": "Relève et vérifie les observations datées.",
+      "fournisseur": "Idle City · observatoire",
+      "version": "1.2.0",
+      "touches": "observations datées, mesures"
+    },
+    {
+      "type": "sonde_mcp",
+      "label": "Sonde MCP",
+      "outil": "mcp",
+      "icone": "⌘",
+      "description": "Appelle les outils MCP autorisés de la ville.",
+      "fournisseur": "Idle City · passerelle MCP",
+      "version": "1.0.0",
+      "touches": "outils MCP, appels autorisés"
+    },
+    {
+      "type": "poste_mesure",
+      "label": "Poste de mesure",
+      "outil": "istat",
+      "icone": "◈",
+      "description": "Lit et recoupe les mesures ISTAT réelles.",
+      "fournisseur": "ISTAT · poste de mesure",
+      "version": "1.2.0",
+      "touches": "mesures ISTAT, recoupement"
+    },
+    {
+      "type": "carte_roadmap",
+      "label": "Carte de feuille de route",
+      "outil": "roadmap",
+      "icone": "◈",
+      "description": "Affiche la feuille de route et les étapes réelles.",
+      "fournisseur": "Idle City · feuille de route",
+      "version": "1.1.0",
+      "touches": "roadmap, jalons, statuts"
+    },
+    {
+      "type": "terminal_edict",
+      "label": "Terminal Édict",
+      "outil": "edict",
+      "icone": "☰",
+      "description": "Ouvre la chaîne Édict : plan, revue, distribution et rapport.",
+      "fournisseur": "Idle City · Édict",
+      "version": "1.2.0",
+      "touches": "ordres, plans, revues, rapports"
+    },
+    {
+      "type": "scanner_ckan",
+      "label": "Scanner CKAN",
+      "outil": "ckan",
+      "icone": "◫",
+      "description": "Interroge le catalogue CKAN dati.gov.it.",
+      "fournisseur": "dati.gov.it · CKAN",
+      "version": "1.0.0",
+      "touches": "catalogue CKAN, jeux de données"
+    },
+    {
+      "type": "annuaire_entreprises",
+      "label": "Annuaire des entreprises",
+      "outil": "annuaire",
+      "icone": "▤",
+      "description": "Interroge l'annuaire réel des entreprises.",
+      "fournisseur": "Idle City · annuaire",
+      "version": "1.1.0",
+      "touches": "entreprises, recherche, fiches"
+    },
+    {
+      "type": "plante_bureau",
+      "label": "Plante de bureau",
+      "outil": "",
+      "icone": "❦",
+      "description": "Décor marqué sans outil : n'accorde aucun droit.",
+      "fournisseur": "Idle City · décor",
+      "version": "1.0.0",
+      "touches": "aucun droit, décor de pièce"
+    },
+    {
+      "type": "cadre_mur",
+      "label": "Cadre au mur",
+      "outil": "",
+      "icone": "▢",
+      "description": "Décor marqué sans outil : n'accorde aucun droit.",
+      "fournisseur": "Idle City · décor",
+      "version": "1.0.0",
+      "touches": "aucun droit, décor de pièce"
+    }
   ]
 }

@@ -52,6 +52,7 @@ export function pieceDetailHtml(p, data = piecesState.data, outbox = piecesState
   const types = Array.isArray(data?.types) ? data.types : []
   const sansPoste = (data?.sansPoste || [])
   const out = outboxRowsForBureaux((p.bureaux || []).map(b => b.id), outbox)
+  const prov = types.filter(t => t.outil && (p.outils || []).includes(t.outil))
   return `<div class="pieceHeadLine"><h2>${esc(dash(p.label))}</h2></div>
     <article class="pieceCard">
       <small>Pièce réelle · ${esc(dash(p.building))} / ${esc(dash(p.room))}</small>
@@ -59,8 +60,11 @@ export function pieceDetailHtml(p, data = piecesState.data, outbox = piecesState
       <small>Postes occupés : ${esc(countDash((p.postes || []).length))} · objets actifs : ${esc(countDash(objects.length))}</small>
     </article>
     <section class="pieceSection"><h3>Droits de la pièce</h3>${droitsOfPiece(p)}</section>
+    <section class="pieceSection"><h3>Provenance des outils de la pièce</h3>
+      <div class="pieceList">${prov.map(t => `<article class="pieceCard"><b>${esc(dash(t.label || t.outil))} <span class="pieceTag">${esc(t.outil)}</span></b><small>Fourni par ${esc(dash(t.fournisseur))} · version ${esc(dash(t.version))}</small><small>Touche : ${esc(dash(t.touches))}</small></article>`).join('') || '<p class="muted">Aucun outil accordé par cette pièce.</p>'}</div>
+    </section>
     <section class="pieceSection"><h3>Objets qui portent ces droits</h3>
-      ${objects.length ? `<div class="pieceList">${objects.map(o => `<div class="pieceObjet"><div><b>${esc(o.icone || '▣')} ${esc(dash(o.label))}</b><small>accorde « ${esc(OUTIL_FALLBACK(o))} » · posé ${esc(whenDash(o.at))}${o.par ? ' par ' + esc(o.par) : ''}${o.motif ? ' · ' + esc(o.motif) : ''}</small></div><button type="button" class="btn small ghost" data-droits-retirer="${esc(o.id)}">Retirer l’objet</button></div>`).join('')}</div>` : '<p class="muted">Aucun objet posé : la pièce n’accorde aucun droit.</p>'}
+      ${objects.length ? `<div class="pieceList">${objects.map(o => `<div class="pieceObjet"><div><b>${esc(o.icone || '▣')} ${esc(dash(o.label))}</b><small>accorde « ${esc(OUTIL_FALLBACK(o))} » · posé ${esc(whenDash(o.at))}${o.par ? ' par ' + esc(o.par) : ''}${o.motif ? ' · ' + esc(o.motif) : ''}</small><small>Provenance : ${esc(dash(o.fournisseur))} · version ${esc(dash(o.version))} · touche ${esc(dash(o.touches))}</small></div><button type="button" class="btn small ghost" data-droits-retirer="${esc(o.id)}">Retirer l’objet</button></div>`).join('')}</div>` : '<p class="muted">Aucun objet posé : la pièce n’accorde aucun droit.</p>'}
     </section>
     <section class="pieceSection"><h3>Poser un objet dans cette pièce</h3>
       <div class="pieceTypes">${types.filter(t => !activeTypes.has(t.type)).map(t => `<button type="button" class="btn small ghost pieceTypeBtn" data-droits-poser="${esc(t.type)}" title="${esc(t.description || '')}"><b>${esc(t.icone || '▣')} ${esc(t.label)}</b><small>${esc(t.outil ? 'accorde ' + t.outil : 'aucun droit (décor)')}</small></button>`).join('') || '<p class="muted">Tous les types d’objets connus sont déjà posés dans cette pièce.</p>'}</div>
@@ -198,8 +202,152 @@ function recrutementsHtml(d) {
   </section>`
 }
 
+const ETAT_CONNEXION = { branche: 'branché', debranche: 'débranché', erreur: 'en erreur' }
+const STATUT_APPROB = { en_attente: 'en attente', executee: 'exécutée', refusee: 'refusée', echouee: 'échouée' }
+const ACTION_APPROB = [['depense', 'Dépense au-delà du seuil'], ['ecriture_hors_piece', 'Écriture hors de la pièce'], ['supprimer_poste', 'Suppression d’un poste'], ['supprimer_objet', 'Suppression d’un objet']]
+
+function outilsProvenanceHtml(d) {
+  const outils = Array.isArray(d.outils) ? d.outils : []
+  return `<section class="pieceSection" id="ecranOutilsProvenance">
+    <h3>Outils et provenance</h3>
+    <p class="muted">Qui fournit l’outil, sa version et ce qu’il touche. ${esc(countDash(outils.filter(o => o.provenance_complete).length))} / ${esc(countDash(outils.length))} outil(s) avec provenance complète.</p>
+    <div class="pieceList">${outils.map(o => `<article class="pieceCard" data-outil="${esc(o.outil)}">
+      <b>${esc(dash(o.label || o.outil))} <span class="pieceTag">${esc(dash(o.outil))}</span></b>
+      <small>Fourni par ${esc(dash(o.fournisseur))} · version ${esc(dash(o.version))}</small>
+      <small>Touche : ${esc(dash(o.touches))}</small>
+    </article>`).join('') || '<p class="muted">Aucun outil avec provenance.</p>'}</div>
+  </section>`
+}
+
+function connexionsHtml(d) {
+  const c = d.connexions || {}
+  const outils = Array.isArray(c.outils) ? c.outils : []
+  return `<section class="pieceSection" id="ecranConnexions">
+    <h3>Connexions des outils</h3>
+    <p class="muted">Branchés ${esc(countDash(c.counts?.branche))} · débranchés ${esc(countDash(c.counts?.debranche))} · en erreur ${esc(countDash(c.counts?.erreur))} · jamais utilisés ${esc(countDash(c.counts?.jamaisUtilise))}.</p>
+    <div class="pieceList">${outils.map(o => {
+      const etat = ETAT_CONNEXION[o.etat] || dash(o.etat)
+      const dernier = o.derniere_utilisation ? whenDash(o.derniere_utilisation) : DASH
+      return `<article class="pieceJournal" data-connexion="${esc(o.outil)}">
+        <b>${esc(dash(o.label || o.outil))} · <span class="pieceTag">${esc(etat)}</span></b>
+        <small>Dernière utilisation réelle : ${esc(dernier)}${o.dernier_agent ? ' · ' + esc(o.dernier_agent) : ''}${o.derniere_execution ? ' · exécution n°' + esc(o.derniere_execution) : ''}</small>
+        <small>${esc(dash(o.motif))}</small>
+        <div class="pieceFileActions">
+          ${o.etat === 'erreur'
+            ? `<button type="button" class="btn small" data-connexion-outil="${esc(o.outil)}" data-connexion-etat="branche">Rétablir le branchement</button>`
+            : `<button type="button" class="btn small ghost" data-connexion-outil="${esc(o.outil)}" data-connexion-etat="erreur">Signaler en erreur</button>`}
+        </div>
+      </article>`
+    }).join('') || '<p class="muted">Aucune connexion d’outil mesurée.</p>'}</div>
+  </section>`
+}
+
+function approbationsHtml(d) {
+  const a = d.approbations || {}
+  const liste = Array.isArray(a.approbations) ? a.approbations : []
+  const journal = Array.isArray(a.journal) ? a.journal : []
+  const pieces = Array.isArray(d.pieces) ? d.pieces : []
+  const agents = Array.isArray(d.agents) ? d.agents : []
+  const objets = pieces.flatMap(p => (p.objets || []).map(o => ({ ...o, piece_label: p.label })))
+  return `<section class="pieceSection" id="ecranBaieApprobation">
+    <h3>Baie d’approbation</h3>
+    <p class="muted">Seuil de dépense ${esc(coutDash(a.seuil))} · en attente ${esc(countDash(a.counts?.en_attente))} · exécutées ${esc(countDash(a.counts?.executee))} · refusées ${esc(countDash(a.counts?.refusee))} · échouées ${esc(countDash(a.counts?.echouee))}.</p>
+    <form class="pieceForm" data-approb-form>
+      <label>Action sensible<select class="pieceInput" name="action">${ACTION_APPROB.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>
+      <label>Agent demandeur<select class="pieceInput" name="agent">${agents.map(x => `<option value="${esc(x.id)}">${esc(x.name || x.id)}</option>`).join('') || '<option value="">—</option>'}</select></label>
+      <label>Agent cible (suppression de poste)<select class="pieceInput" name="agentCible"><option value="">—</option>${agents.map(x => `<option value="${esc(x.id)}">${esc(x.name || x.id)}</option>`).join('')}</select></label>
+      <label>Objet cible (suppression d’objet)<select class="pieceInput" name="objetId"><option value="">—</option>${objets.map(o => `<option value="${esc(o.id)}">${esc(o.label || o.type)} · ${esc(o.piece_label || o.piece)}</option>`).join('')}</select></label>
+      <label>Pièce d’écriture<select class="pieceInput" name="piece"><option value="">—</option>${pieces.map(p => `<option value="${esc(p.id)}">${esc(p.label || p.id)}</option>`).join('')}</select></label>
+      <label>Montant de la dépense (₳)<input class="pieceInput" name="montant" type="number" min="0" step="1" inputmode="decimal" placeholder="Montant au-delà du seuil"></label>
+      <label>Motif<input class="pieceInput" name="motif" type="text" maxlength="300" placeholder="Pourquoi cette action sensible"></label>
+      <button type="submit" class="btn small" data-approb-demander>Demander l’approbation</button>
+    </form>
+    <div class="pieceList">${liste.map(x => `<article class="pieceCard" data-approb="${esc(x.id)}">
+      <b>#${esc(x.id)} · ${esc(dash(x.action))} · <span class="pieceTag">${esc(STATUT_APPROB[x.statut] || dash(x.statut))}</span></b>
+      <small>${esc(whenDash(x.at))} · agent ${esc(dash(x.agent))}${x.montant != null ? ' · montant ' + esc(coutDash(x.montant)) : ''}${x.danger ? ' · danger ' + esc(x.danger) : ''}${x.decide_par ? ' · décidé par ' + esc(x.decide_par) : ''}</small>
+      <small>${esc(dash(x.motif))}</small>
+      ${x.resultat && typeof x.resultat === 'object' ? `<small>Résultat : ${esc(dash(x.resultat.erreur || x.resultat.type || x.resultat.message || JSON.stringify(x.resultat)))}${x.resultat.outbox_id ? ' · OUTBOX n°' + esc(x.resultat.outbox_id) : ''}</small>` : ''}
+      ${x.statut === 'en_attente' ? `<div class="pieceFileActions"><button type="button" class="btn small" data-approb-decider="${esc(x.id)}" data-decision="approuver">Approuver et exécuter</button><button type="button" class="btn small ghost" data-approb-decider="${esc(x.id)}" data-decision="refuser">Refuser et annuler</button></div>` : ''}
+    </article>`).join('') || '<p class="muted">Aucune action sensible en attente ni traitée.</p>'}</div>
+    <h4>Journal des approbations</h4>
+    <div class="pieceList">${journal.slice(0, 8).map(j => `<article class="pieceJournal"><b>${esc(dash(j.action))}</b><small>${esc(whenDash(j.at))} · ${esc(dash(j.agent))} · ${esc(dash(j.motif))}</small></article>`).join('') || '<p class="muted">Aucune trace d’approbation au journal.</p>'}</div>
+  </section>`
+}
+
+function briefsHtml(d) {
+  const b = d.briefs || {}
+  const liste = Array.isArray(b.briefs) ? b.briefs : []
+  return `<section class="pieceSection" id="ecranBriefs">
+    <h3>Briefs de tâche</h3>
+    <p class="muted">Questions ${esc(countDash(b.counts?.total))} · réponses enregistrées ${esc(countDash(b.counts?.repondus))} · utilisées dans une exécution ${esc(countDash(b.counts?.utilises))} · en attente ${esc(countDash(b.counts?.en_attente))}.</p>
+    <div class="pieceList">${liste.slice(0, 16).map(x => `<article class="pieceCard" data-brief="${esc(x.id)}">
+      <b>${esc(dash(x.question))}</b>
+      <small>Agent ${esc(dash(x.agent))} · ${esc(whenDash(x.at))} · tâche ${esc(dash(x.tache))} · ${x.utilise ? 'réponse utilisée' : (x.reponse ? 'réponse enregistrée' : 'sans réponse')}</small>
+      <small>Options : ${esc((x.options || []).map(o => o.label || o.id).join(' · ') || DASH)}</small>
+      <small>Réponse : ${esc(dash(x.reponse_label || x.reponse))}${x.reponse_par ? ' · par ' + esc(x.reponse_par) : ''}${x.reponse_at ? ' · ' + esc(whenDash(x.reponse_at)) : ''}${x.execution_id ? ' · exécution n°' + esc(x.execution_id) : ''}</small>
+      ${!x.utilise ? `<div class="pieceFileActions">${(x.options || []).map(o => `<button type="button" class="btn small ${x.reponse === o.id ? '' : 'ghost'}" data-brief-repondre="${esc(x.id)}" data-reponse="${esc(o.id)}">${esc(o.label || o.id)}</button>`).join('')}</div>` : ''}
+    </article>`).join('') || '<p class="muted">Aucun brief de tâche ouvert.</p>'}</div>
+  </section>`
+}
+
+function coffreHtml(d) {
+  const c = d.coffre || {}
+  const cles = Array.isArray(c.cles) ? c.cles : []
+  return `<section class="pieceSection" id="ecranCoffre">
+    <h3>Coffre à clés</h3>
+    <p class="muted">Fournisseurs ${esc(countDash(c.total))} · les clés sont stockées en empreinte seule, jamais en clair.</p>
+    <form class="pieceForm" data-coffre-form>
+      <label>Fournisseur<select class="pieceInput" name="fournisseur">${cles.map(x => `<option value="${esc(x.fournisseur)}">${esc(x.libelle || x.fournisseur)}</option>`).join('') || '<option value="">—</option>'}</select></label>
+      <label>Clé (jamais relue ni affichée)<input class="pieceInput" name="cle" type="password" autocomplete="off" minlength="6" placeholder="Saisir une clé réelle" required></label>
+      <button type="submit" class="btn small" data-coffre-enregistrer>Enregistrer au coffre</button>
+    </form>
+    <div class="pieceList">${cles.map(x => `<article class="pieceJournal"><b>${esc(dash(x.libelle || x.fournisseur))} · <span class="pieceTag">${esc(dash(x.statut))}</span></b><small>Portée ${esc(dash(x.portee))} · empreinte ${esc(dash(x.empreinte))}</small></article>`).join('') || '<p class="muted">Aucun fournisseur au coffre.</p>'}</div>
+  </section>`
+}
+
+function profilsHtml(d) {
+  const p = d.profils || {}
+  const liste = Array.isArray(p.profils) ? p.profils : []
+  const travail = d.travail || {}
+  const agents = Array.isArray(travail.agents) ? travail.agents : []
+  return `<section class="pieceSection" id="ecranProfils">
+    <h3>Profils d’exécution et qui travaille maintenant</h3>
+    <p class="muted">Profils ${esc(countDash(p.total))} · accès complets ${esc(countDash(p.accesComplets))} · agents en travail ${esc(countDash(travail.en_travail))} / ${esc(countDash(travail.total))}.</p>
+    <div class="pieceList">${liste.slice(0, 16).map(x => `<article class="pieceJournal"><b>${esc(dash(x.nom || x.agent))} · ${esc(dash(x.bureau))}${x.acces_complet ? ' · <span class="pieceTag">accès complet</span>' : ''}</b><small>Permissions ${esc((x.permissions || []).join(', ') || DASH)} · outils de la pièce ${esc((x.outils_piece || []).join(', ') || DASH)} · modèle ${esc(dash(x.modele))}</small></article>`).join('') || '<p class="muted">Aucun profil d’exécution.</p>'}</div>
+    <h4>Qui travaille</h4>
+    <div class="pieceList">${agents.slice(0, 12).map(x => `<article class="pieceJournal"><b>${esc(dash(x.name))} · ${x.en_travail ? 'en travail' : 'au repos'}</b><small>${esc(dash(x.bureau))} · ${esc(countDash(x.taches_ouvertes))} tâche(s) ouverte(s) · ${esc(countDash(x.executions))} exécution(s) · dernière ${esc(x.dernier_execution ? whenDash(x.dernier_execution) : DASH)}</small></article>`).join('') || '<p class="muted">Aucun agent réel.</p>'}</div>
+  </section>`
+}
+
+function starReseauHtml(d) {
+  const del = d.delegations || { delegations: [] }
+  const imp = d.imports || { imports: [] }
+  const app = d.applications || {}
+  const qn = d.quartNuit || {}
+  const cap = d.capacites || {}
+  const couloirs = d.couloirs || { couloirs: [] }
+  const caps = Array.isArray(cap.capacites) ? cap.capacites : []
+  const apps = Array.isArray(app.applications) ? app.applications : []
+  return `<section class="pieceSection" id="ecranStarReseau">
+    <h3>Capacités StarNet</h3>
+    <p class="muted">${esc(countDash(cap.total))} capacité(s) réelles en base, classées par domaine.</p>
+    <div class="pieceList">${caps.slice(0, 80).map(c => `<article class="pieceJournal" data-capacite="${esc(c.code)}"><b>${esc(dash(c.label))} · <span class="pieceTag">${esc(dash(c.categorie))}</span></b><small>${esc(dash(c.detail))} · état ${esc(dash(c.etat))}</small></article>`).join('') || '<p class="muted">Aucune capacité materialisée.</p>'}</div>
+    <h4>Contrôle d’applications</h4>
+    <p class="muted">${esc(countDash(app.counts?.total))} application(s) · ${esc(countDash(app.counts?.autorisees))} autorisée(s) · ${esc(countDash(app.counts?.decor))} décor(s).</p>
+    <div class="pieceList">${apps.slice(0, 16).map(a => `<article class="pieceJournal"><b>${esc(dash(a.label || a.type))} · <span class="pieceTag">${esc(dash(a.controle))}</span></b><small>Outil ${esc(dash(a.outil))} · fournisseur ${esc(dash(a.fournisseur))} · version ${esc(dash(a.version))} · ${esc(countDash(a.actifs))} objet(s) actif(s)</small></article>`).join('') || '<p class="muted">Aucune application contrôlée.</p>'}</div>
+    <h4>Quart de nuit</h4>
+    <p class="muted">Laisse de nuit réglable : ${esc(qn.laisse_reglable == null ? DASH : countDash(qn.laisse_reglable))} · ${esc(countDash((qn.agents_nuit || []).length))} agent(s) de nuit · ${esc(countDash((qn.actions_recentes || []).length))} action(s) récente(s).</p>
+    <div class="pieceList">${(qn.agents_nuit || []).map(x => `<article class="pieceJournal"><b>${esc(dash(x.name || x.id))}</b><small>${esc(dash(x.role))} · ${esc(dash(x.bureau))}</small></article>`).join('') || '<p class="muted">Aucun agent de nuit.</p>'}</div>
+    <h4>Couloirs et pièces</h4>
+    <p class="muted">${esc(countDash(couloirs.total))} couloir(s) réel(s) entre pièces d’un même bâtiment.</p>
+    <div class="pieceList">${(couloirs.couloirs || []).slice(0, 10).map(c => `<article class="pieceJournal"><b>${esc(dash(c.label_a || c.piece_a))} ↔ ${esc(dash(c.label_b || c.piece_b))}</b><small>${esc(dash(c.batiment))} · passage ${c.autorise ? 'autorisé' : 'refusé'}</small></article>`).join('') || '<p class="muted">Aucun couloir.</p>'}</div>
+    <h4>Délégations et agents importés</h4>
+    <div class="pieceList">${(del.delegations || []).slice(0, 8).map(x => `<article class="pieceJournal"><b>Délégation ${esc(dash(x.cadre))} → ${esc(dash(x.agent))} · ${esc(dash(x.statut))}</b><small>${esc(whenDash(x.at))} · ${esc(dash(x.motif))}</small></article>`).join('')}${(imp.imports || []).slice(0, 8).map(x => `<article class="pieceJournal"><b>Import ${esc(dash(x.source))} · ${esc(dash(x.nom))}</b><small>${esc(whenDash(x.at))} · ${esc(dash(x.role))} · ${esc(dash(x.statut))}</small></article>`).join('') || ''}</div>
+  </section>`
+}
+
 function starnetSectionsHtml(d) {
-  return budgetHtml(d.budget) + recrutementsHtml(d)
+  return budgetHtml(d.budget) + recrutementsHtml(d) + outilsProvenanceHtml(d) + connexionsHtml(d) + approbationsHtml(d) + briefsHtml(d) + coffreHtml(d) + profilsHtml(d) + starReseauHtml(d)
 }
 
 // Vue compacte de l'onglet Production : pièces, postes et OUTBOX réels, sans menu séparé.
@@ -288,6 +436,8 @@ export function officeDroitsHtml(bureaux) {
   const budgetAgents = Array.isArray(d.budget?.agents) ? d.budget.agents.filter(a => ids.includes(a.office)) : []
   return `<section class="officeDroits">
     ${budgets.length ? `<article class="pieceOfficeCard"><b>Budget réel du bureau</b>${budgets.map(b => `<small>${esc(dash(b.label))} · dépense ${esc(coutDash(b.depense))} / ${esc(coutDash(b.budget))} · reste ${esc(coutDash(b.restant))}${b.agentsBloques ? ' · ' + esc(countDash(b.agentsBloques)) + ' agent(s) arrêté(s) par le plafond' : ''}</small>`).join('')}${budgetAgents.map(a => `<small>${esc(dash(a.name))} : ${esc(coutDash(a.depense))} / ${esc(coutDash(a.plafond))}${a.bloque ? ' · plafond atteint' : ''}</small>`).join('')}</article>` : ''}
+    <h3>Baie d’approbation</h3>
+    <article class="pieceOfficeCard"><b>Actions sensibles</b><small>En attente ${esc(countDash(d.approbations?.counts?.en_attente))} · exécutées ${esc(countDash(d.approbations?.counts?.executee))} · refusées ${esc(countDash(d.approbations?.counts?.refusee))} · seuil ${esc(coutDash(d.approbations?.seuil))}</small><small>Connexions des outils : ${(d.connexions?.outils || []).map(o => `${o.label || o.outil} ${ETAT_CONNEXION[o.etat] || o.etat}`).join(' · ') || DASH}</small></article>
     <h3>Droits de la pièce</h3>
     ${pieces.length ? pieces.map(p => `<article class="pieceOfficeCard">
       <div class="pieceOfficeHead"><b>${esc(dash(p.label))}</b><button type="button" class="btn small ghost" data-open-pieces="${esc(p.id)}">Ouvrir la pièce</button></div>
@@ -336,6 +486,35 @@ if (typeof document !== 'undefined') {
       const form = dossier.closest('form')
       const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
       await postDroits('/recrutements/dossier', { candidat: value('candidat'), role: value('role'), bureau: value('bureau'), motif: value('motif') })
+      if (form) form.reset()
+      return
+    }
+    const approbDecider = e.target.closest('[data-approb-decider]')
+    if (approbDecider) { e.preventDefault(); await postDroits('/approbations/decider', { id: Number(approbDecider.dataset.approbDecider), decision: approbDecider.dataset.decision }); return }
+    const approbDemander = e.target.closest('[data-approb-demander]')
+    if (approbDemander) {
+      e.preventDefault()
+      const form = approbDemander.closest('form')
+      const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
+      const body = { action: value('action'), agent: value('agent') || 'gongbu', motif: value('motif') }
+      if (value('piece')) body.piece = value('piece')
+      if (value('agentCible')) body.agentCible = value('agentCible')
+      if (value('objetId')) body.objetId = Number(value('objetId'))
+      if (value('montant')) body.montant = Number(value('montant'))
+      await postDroits('/approbations/demander', body)
+      if (form) form.reset()
+      return
+    }
+    const briefRepondre = e.target.closest('[data-brief-repondre]')
+    if (briefRepondre) { e.preventDefault(); await postDroits('/briefs/repondre', { id: Number(briefRepondre.dataset.briefRepondre), reponse: briefRepondre.dataset.reponse }); return }
+    const connexion = e.target.closest('[data-connexion-outil]')
+    if (connexion) { e.preventDefault(); await postDroits('/connexions/etat', { outil: connexion.dataset.connexionOutil, etat: connexion.dataset.connexionEtat }); return }
+    const coffre = e.target.closest('[data-coffre-enregistrer]')
+    if (coffre) {
+      e.preventDefault()
+      const form = coffre.closest('form')
+      const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
+      await postDroits('/coffre/cles', { fournisseur: value('fournisseur'), cle: value('cle') })
       if (form) form.reset()
       return
     }

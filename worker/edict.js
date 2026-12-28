@@ -260,6 +260,18 @@ const EDICT_LOT_SEUIL_MS = 15 * 60 * 1000
 const EDICT_LOT_UNITE = 'dossier de lot (OUTBOX)'
 const villeEdictLotsRunning = globalThis.__villeEdictLotsEnCours ||= new Set()
 const villeEdictLotsReprise = globalThis.__villeEdictLotsReprises ||= new Set()
+// Les verrous sont propres à chaque base : deux bases ouvertes en parallèle (tests, workers)
+// ne doivent jamais se bloquer sur le même numéro de tâche.
+const villeEdictDbKeys = globalThis.__villeEdictDbKeys ||= new WeakMap()
+const villeEdictDbSeq = globalThis.__villeEdictDbSeq ||= { n: 0 }
+function villeEdictCle(db, id) {
+  if (db && typeof db === 'object') {
+    let k = villeEdictDbKeys.get(db)
+    if (!k) { k = ++villeEdictDbSeq.n; villeEdictDbKeys.set(db, k) }
+    return k + ':' + id
+  }
+  return ':' + id
+}
 
 function villeEdictLotSeuilMs() {
   const v = Number(globalThis.process?.env?.EDICT_LOT_SEUIL_MS)
@@ -399,8 +411,9 @@ async function villeEdictLotPersist(db, tacheId, lots, { etat, baseRapport, now 
 async function villeEdictLotsExecuter(db, env, tacheId, { now = Date.now() } = {}) {
   const id = Number(tacheId)
   if (!Number.isFinite(id)) return { ok: false, raison: 'tâche inconnue' }
-  if (villeEdictLotsRunning.has(id)) return { ok: false, deja: true, raison: 'exécution des lots déjà en cours' }
-  villeEdictLotsRunning.add(id)
+  const cleVerrou = villeEdictCle(db, id)
+  if (villeEdictLotsRunning.has(cleVerrou)) return { ok: false, deja: true, raison: 'exécution des lots déjà en cours' }
+  villeEdictLotsRunning.add(cleVerrou)
   try {
     const row = await sql(db, 'SELECT * FROM ville_edict_taches WHERE id=?', id).first()
     if (!row) return { ok: false, raison: 'tâche inconnue' }
@@ -519,7 +532,7 @@ async function villeEdictLotsExecuter(db, env, tacheId, { now = Date.now() } = {
     await villeHierarchyEnsure(db, { force: true }).catch(() => {})
     return { ok: true, id, etat: parentEtat, plan: lots, resultats, rapport }
   } finally {
-    villeEdictLotsRunning.delete(id)
+    villeEdictLotsRunning.delete(cleVerrou)
   }
 }
 
@@ -529,9 +542,16 @@ async function villeEdictLotsExecuterSafe(db, env, tacheId) {
 
 function villeEdictLotsPlanifier(db, env, tacheId) {
   const id = Number(tacheId)
-  if (!Number.isFinite(id) || villeEdictLotsRunning.has(id) || villeEdictLotsReprise.has(id)) return false
-  villeEdictLotsReprise.add(id)
-  setTimeout(async () => { try { await villeEdictLotsExecuter(db, env, id) } catch {} finally { villeEdictLotsReprise.delete(id) } }, 0)
+  const cle = villeEdictCle(db, id)
+  if (!Number.isFinite(id) || villeEdictLotsReprise.has(cle)) return false
+  villeEdictLotsReprise.add(cle)
+  // Une exécution précédente peut encore finir ses écritures après avoir marqué la tâche
+  // terminée : on attend qu'elle libère son verrou au lieu de perdre la reprise.
+  const tenter = n => setTimeout(async () => {
+    if (villeEdictLotsRunning.has(cle) && n < 400) { tenter(n + 1); return }
+    try { await villeEdictLotsExecuter(db, env, id) } catch {} finally { villeEdictLotsReprise.delete(cle) }
+  }, n ? 25 : 0)
+  setTimeout(() => tenter(0), 0)
   return true
 }
 
@@ -603,10 +623,11 @@ async function villeEdictRunCahier(db, env, tacheId, texte) {
 const villeEdictRunning = globalThis.__villeEdictEnCours ||= new Set()
 
 async function villeEdictRunSafe(db, env, tacheId, texte) {
-  if (villeEdictRunning.has(tacheId)) return null
-  villeEdictRunning.add(tacheId)
+  const cle = villeEdictCle(db, tacheId)
+  if (villeEdictRunning.has(cle)) return null
+  villeEdictRunning.add(cle)
   try { return await villeEdictRun(db, env, tacheId, texte) }
-  finally { villeEdictRunning.delete(tacheId) }
+  finally { villeEdictRunning.delete(cle) }
 }
 
 async function villeEdictJsonModel(env, ch, question, context) {
