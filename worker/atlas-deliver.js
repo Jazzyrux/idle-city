@@ -88,11 +88,15 @@ function villeAtlasCheckZoneGeometry(zone) {
   }
 }
 
-async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredAt, source, bureau, agentId, tache = null, tacheTitre = '', extra = {} }) {
+async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredAt, source, bureau, agentId, tache = null, tacheTitre = '', extra = {}, slim = false, contenu = null }) {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw Error('valeur non numérique : aucune livraison inventée')
   if (!theme || !unit || !measuredAt || !source?.name || !agentId) throw Error('livraison incomplète')
   if (!zone || (!zone.country && !zone.lat && !zone.lon && !zone.geometry)) throw Error('zone absente')
-  villeAtlasCheckZoneGeometry(zone)
+  // Une livraison de travail des bureaux porte une zone réelle allégée (sans contour complet) :
+  // la mesure de source garde, elle, le contrôle strict de géométrie.
+  if (!slim) villeAtlasCheckZoneGeometry(zone)
+  const storedZone = villeAtlasSlimZone(zone)
+  const recordZone = slim ? storedZone : zone
   const org = villeOrg()
   const agent = await getPersonnage(db, agentId)
   if (!agent) throw Error('agent inconnu : ' + agentId)
@@ -100,22 +104,23 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
   const now = new Date().toISOString()
   const id = villeAtlasDeliveryId(agent.office, unit, zone, measuredAt)
   const record = {
-    schema: ATLAS_DELIVERY_SCHEMA, id, theme, zone, value, unit, measuredAt, writtenAt: now,
-    source: { name: source.name, ...(source.dataset ? { dataset: source.dataset } : {}), ...(villeAtlasSourceUrl(source) ? { url: villeAtlasSourceUrl(source) } : {}), ...(source.file ? { file: source.file } : {}), ...(source.licence ? { licence: source.licence } : {}), ...(source.releve ? { releve: source.releve } : {}) },
+    schema: ATLAS_DELIVERY_SCHEMA, id, theme, zone: recordZone, value, unit, measuredAt, writtenAt: now,
+    source: { name: source.name, ...(source.dataset ? { dataset: source.dataset } : {}), ...(villeAtlasSourceUrl(source) ? { url: villeAtlasSourceUrl(source) } : {}), ...(source.file ? { file: source.file } : {}), ...(source.licence ? { licence: source.licence } : {}), ...(source.releve ? { releve: source.releve } : {}), ...(source.cycle ? { cycle: true } : {}) },
     bureau: { id: b?.id || agent.office, label: b?.label || agent.office },
     agent: { id: agent.id, name: agent.name, role: agent.role },
     task: tache ? { id: tache, titre: tacheTitre } : null,
+    ...(contenu != null ? { contenu } : {}),
     ...extra,
   }
   const path = await import('node:path')
   const file = path.join(await villeAtlasDir(), id + '.json')
   await villeWriteJson(file, JSON.stringify(record))
-  await sql(db, `INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET theme=excluded.theme,zone=excluded.zone,
+  await sql(db, `INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at,contenu)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET theme=excluded.theme,zone=excluded.zone,
     valeur=excluded.valeur,unite=excluded.unite,mesure_le=excluded.mesure_le,source=excluded.source,
-    bureau=excluded.bureau,agent=excluded.agent,tache=excluded.tache,fichier=excluded.fichier,at=excluded.at`,
-    id, theme, JSON.stringify(villeAtlasSlimZone(zone)), value, unit, measuredAt, JSON.stringify(record.source),
-    record.bureau.id, agent.id, tache, file, Date.now()).run()
+    bureau=excluded.bureau,agent=excluded.agent,tache=excluded.tache,fichier=excluded.fichier,at=excluded.at,contenu=excluded.contenu`,
+    id, theme, JSON.stringify(storedZone), value, unit, measuredAt, JSON.stringify(record.source),
+    record.bureau.id, agent.id, tache, file, Date.now(), contenu != null ? JSON.stringify(contenu) : null).run()
   const outbox = await villeOutboxDeposer(db, {
     bureau: record.bureau.id, nom: id + '.json', contenu: JSON.stringify(record), type: 'application/json',
     agent: agent.id, agentNom: agent.name, tache, zone: villeAtlasSlimZone(zone),
@@ -198,7 +203,7 @@ async function villeAtlasMigrateTypedIds(db) {
   const path = await import('node:path')
   const dir = await villeAtlasDir()
   if (!fs.existsSync(dir)) return { renamed: 0, backup: null, skipped: [] }
-  const rows = (await sql(db, 'SELECT id, zone, unite, mesure_le, agent FROM ville_livraisons').all()).results
+  const rows = (await sql(db, 'SELECT id, zone, unite, mesure_le, agent, source FROM ville_livraisons').all()).results
   const known = new Set(rows.map(r => r.id))
   const officeById = new Map((await getPersonnages(db).catch(() => [])).map(p => [p.id, p.office]))
   const plan = []
@@ -207,6 +212,7 @@ async function villeAtlasMigrateTypedIds(db) {
   // sont examinées ; l'identifiant attendu se calcule depuis la ligne légère de la base.
   // Seules les fiches réellement antérieures à la règle typée sont ouvertes.
   for (const row of rows) {
+    try { if (JSON.parse(row.source || '{}').cycle) continue } catch {}
     let z = null
     try { z = JSON.parse(row.zone || '{}') } catch { continue }
     const kind = villeAtlasZoneKind(z)
@@ -259,9 +265,12 @@ async function villeAtlasRegenZoneContours(db) {
   const path = await import('node:path')
   const dir = await villeAtlasDir()
   const catalog = villeAtlasZoneCatalog()
-  const rows = (await sql(db, 'SELECT id, zone FROM ville_livraisons').all()).results
+  const rows = (await sql(db, 'SELECT id, zone, source FROM ville_livraisons').all()).results
   const legacy = new Map()
   for (const row of rows) {
+    // Les livraisons de travail des bureaux portent volontairement une zone allégée :
+    // elles ne sont pas des anciennes fiches à régénérer avec leur contour complet.
+    try { if (JSON.parse(row.source || '{}').cycle) continue } catch {}
     let z = {}
     try { z = JSON.parse(row.zone || '{}') } catch {}
     const zone = villeAtlasZoneWithContour(catalog, z)
@@ -872,7 +881,7 @@ function villeEdictDeliveryItems(texte) {
 // ── Liens réels : livraison ↔ agent ↔ bureau ↔ tâche ↔ zone ↔ source ↔ carte ATLAS ──
 // Tout est calculé depuis la base (ville_livraisons, ville_edict_taches, ville_personnages)
 // et le catalogue des zones ; aucun libellé n'est deviné et aucun chiffre n'est inventé.
-const ATLAS_DELIVERY_COLS = 'id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at'
+const ATLAS_DELIVERY_COLS = 'id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at,contenu'
 
 function villeAtlasZoneKey(zone) {
   const type = String(zone?.type || zone?.scope || 'zone')
@@ -941,6 +950,8 @@ function villeAtlasLinkedDelivery(row, ctx) {
   try { z = JSON.parse(row.zone || '{}') } catch {}
   let rawSource = {}
   try { rawSource = JSON.parse(row.source || '{}') } catch {}
+  let contenu = null
+  try { contenu = row.contenu ? JSON.parse(row.contenu) : null } catch {}
   const agent = ctx.agents.get(row.agent) || null
   const officeId = row.bureau || agent?.office || ''
   const bureau = ctx.bureaux.get(officeId) || (agent?.office ? ctx.bureaux.get(agent.office) : null)
@@ -976,7 +987,7 @@ function villeAtlasLinkedDelivery(row, ctx) {
       : { id: row.agent, name: row.agent, role: '', bureau: officeId },
     bureau: bureau ? { id: bureau.id, label: bureau.label } : { id: officeId, label: officeId },
     task: row.tache != null ? { id: Number(row.tache), titre: task?.titre || '', etat: task?.etat || '', exists: Boolean(task) } : null,
-    fichier: row.fichier || '',
+    fichier: row.fichier || '', contenu,
     atlas: {
       layerUrl: base + '/api/pipeline/deliveries/layer',
       geometryUrl: base + '/api/pipeline/deliveries/geometry?zone=' + encodeURIComponent(label),
@@ -1174,11 +1185,16 @@ async function villeAtlasProductionOverview(db, env, requestUrl, headers) {
       missing: pendingList[0].missing.map(m => m.unit),
     } : null,
   }
-      const outbox = await villeOutboxView(db, { limit: 24 }).catch(() => null)
+  const outbox = await villeOutboxView(db, { limit: 24 }).catch(() => null)
+  const responseAt = Date.now()
+  const lastDeliveredAt = deliveries[0]?.writtenAt || null
+  const lastDeliveredMs = lastDeliveredAt ? Date.parse(lastDeliveredAt) : NaN
   return {
-    ok: true, at: Date.now(), pipeline: ctx.pipeline || '', discovery, outbox,
+    ok: true, at: responseAt, pipeline: ctx.pipeline || '', discovery, outbox,
     total: deliveries.length,
-    lastDeliveredAt: deliveries[0]?.writtenAt || null,
+    lastDeliveredAt,
+    // Âge réel recalculé à chaque réponse depuis writtenAt, jamais un texte figé.
+    lastDeliveryAgeMs: Number.isFinite(lastDeliveredMs) ? Math.max(0, responseAt - lastDeliveredMs) : null,
     counts: {
       deliveries: deliveries.length,
       agents: agentCount.size,
@@ -1252,7 +1268,22 @@ async function villeAtlasProductionDetail(db, env, requestUrl, kind, id, headers
     let contourSource = list.find(d => d.zone.contourSource)?.zone.contourSource || null
     if (!contourSource) { try { contourSource = villeAtlasZoneCatalog().find(x => villeAtlasZoneKey(x.zone) === cleanId)?.zone?.contourSource || null } catch {} }
     const zone = { ...meta, contourSource, hasContour: Boolean(contourSource), geometryPoints: list.find(d => d.zone.geometryPoints)?.zone.geometryPoints || meta?.geometryPoints || null }
-    return { ok: true, kind, count: list.length, zone, deliveries: list, message: list.length ? '' : 'Aucune mesure pour le moment.' }
+    // Liens réciproques depuis la zone : agents, bureaux et mesures qui la concernent.
+    const agentsMap = new Map(), bureauxMap = new Map()
+    for (const d of list) {
+      const a = agentsMap.get(d.agent.id) || { id: d.agent.id, name: d.agent.name, role: d.agent.role || '', bureau: d.bureau, count: 0, lastAt: null }
+      a.count++; a.lastAt = a.lastAt || d.writtenAt; agentsMap.set(d.agent.id, a)
+      const b = bureauxMap.get(d.bureau.id) || { id: d.bureau.id, label: d.bureau.label, count: 0, agents: new Set() }
+      b.count++; b.agents.add(d.agent.id); bureauxMap.set(d.bureau.id, b)
+    }
+    const measures = list.map(d => ({ id: d.id, theme: d.theme, unit: d.unit, value: d.value, measuredAt: d.measuredAt, writtenAt: d.writtenAt, agent: d.agent, bureau: d.bureau, source: d.source }))
+    return {
+      ok: true, kind, count: list.length, zone, deliveries: list,
+      agents: [...agentsMap.values()].sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name))),
+      bureaux: [...bureauxMap.values()].map(b => ({ id: b.id, label: b.label, count: b.count, agents: [...b.agents] })),
+      measures,
+      message: list.length ? '' : 'Aucune mesure pour le moment.',
+    }
   }
   if (kind === 'source') {
     const list = deliveries.filter(d => d.source.key === cleanId)

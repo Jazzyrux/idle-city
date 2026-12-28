@@ -58,4 +58,4 @@ export async function refreshProduction(force=false){
 }
 window.addEventListener('italia',()=>refreshProduction())
 refreshProduction(true)
-setInterval(()=>refreshProduction(),10000)
+setInterval(()=>refreshProduction(true),5000)

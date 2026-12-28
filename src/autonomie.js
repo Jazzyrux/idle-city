@@ -166,7 +166,7 @@ export function openAutonomie(target = 'toutes') {
   renderAuto()
   refreshAutonomie().finally(() => { autoState.loading = false; if (autoState.dlg?.open) renderAuto() })
   clearInterval(autoState.timer)
-  autoState.timer = setInterval(() => { if (autoState.dlg?.open && !document.hidden) refreshAutonomie() }, 8000)
+  autoState.timer = setInterval(() => { if (autoState.dlg?.open && !document.hidden) refreshAutonomie() }, 5000)
 }
 
 export function autonomieSummaryHtml() {

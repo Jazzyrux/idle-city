@@ -1,6 +1,7 @@
 import {publicDecision} from './public-model.mjs'
 import {localModel} from './brain.mjs'
 import http from 'node:http'
+import {startEdictCycleLoop} from './cycle-loop.mjs'
 const sextant=process.argv.includes('--sextant')||Boolean(process.env.SEXTANT_TOKEN||process.env.IDLE_BRAIN||process.env.IDLE_CHAT_URL||process.env.IDLE_MODEL)
 const {default:worker}=await import(sextant?'../dist/server/sextant.js':'../dist/server/index.js')
 import {openDB} from './db.mjs'
@@ -15,12 +16,15 @@ if(GATEWAY&&sextant)throw Error('OpenClaw exige le mode écosystème')
 import {sessionPool,chatService} from './desk.mjs'
 const DESK_WEB=sextant?null:sessionPool(process.env),DESK_CHAT=sextant?null:chatService(process.env,GATEWAY)
 const DB=openDB(sextant?'.idle.sqlite':'.idle.sqlite.ecosystem')
+const services={DB,AGENTS,GATEWAY,DESK_CHAT,DESK_WEB}
 http.createServer(async(req,res)=>{
  try{
   if(!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host))return res.writeHead(403).end()
   const request=new Request('http://'+req.headers.host+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:req,duplex:'half'})
-  const result=await worker.fetch(request,{DB,AGENTS,GATEWAY,DESK_CHAT,DESK_WEB})
+  const result=await worker.fetch(request,services)
   res.writeHead(result.status,Object.fromEntries(result.headers))
   res.end(Buffer.from(await result.arrayBuffer()))
  }catch{res.writeHead(500);res.end()}
 }).listen(Number(process.env.PORT)||3000,'127.0.0.1')
+// Le cycle autonome tourne à intervalle court, journalisé, et reprend seul après redémarrage.
+startEdictCycleLoop({request:(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)})

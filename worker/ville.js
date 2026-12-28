@@ -29,6 +29,7 @@ function villeSlug(text) {
 // Faits réels de la ville pour le jeu : livraisons, thèmes datés, zones, sources, dernier cycle.
 // Lus dans la base ville (ville_livraisons, ville_edict_taches), jamais inventés.
 async function villeCityFacts(db) {
+  const now = Date.now()
   const head = await sql(db, 'SELECT COUNT(*) n, MAX(at) lastAt FROM ville_livraisons').first()
   const counts = await sql(db, 'SELECT COUNT(DISTINCT zone) zones, COUNT(DISTINCT source) sources, COUNT(DISTINCT tache) tasks, COUNT(DISTINCT bureau) bureaux, COUNT(DISTINCT agent) agents FROM ville_livraisons').first()
   const themeRows = (await sql(db, 'SELECT theme, COUNT(*) n, MIN(at) firstAt, MAX(at) lastAt FROM ville_livraisons GROUP BY theme ORDER BY n DESC, theme').all()).results
@@ -57,9 +58,12 @@ async function villeCityFacts(db) {
       }
     }
   } catch {}
+  const lastAt = Number.isFinite(Number(head?.lastAt)) && Number(head?.lastAt) > 0 ? Number(head.lastAt) : null
   return {
-    ok: true, at: Date.now(),
-    deliveries: Number(head?.n || 0), lastDeliveredAt: head?.lastAt || null,
+    ok: true, at: now,
+    deliveries: Number(head?.n || 0), lastDeliveredAt: lastAt,
+    // Âge calculé à l'instant de la réponse depuis la date réelle en base : jamais mis en cache.
+    lastDeliveryAgeMs: lastAt ? Math.max(0, now - lastAt) : null,
     counts: {
       zones: Number(counts?.zones || 0), sources: Number(counts?.sources || 0),
       tasks: Number(counts?.tasks || 0), bureaux: Number(counts?.bureaux || 0), agents: Number(counts?.agents || 0),

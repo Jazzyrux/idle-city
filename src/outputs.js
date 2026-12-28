@@ -390,6 +390,7 @@ function ficheDelivery(d, atlasData) {
       <div><small>Destination</small><b>${esc(v.zone)}</b><span>${esc(zoneMeta(z))} · fichier ${esc(dash(x.fichier))}</span></div>
     </div>
     <article><small>Source · URL</small><p>${sourceLinks(s.url)}</p><small>${esc([s.file, s.licence, s.releve ? 'relevé ' + s.releve : ''].filter(Boolean).join(' · ') || DASH)}</small></article>
+    ${x.contenu ? `<article><small>Contenu enregistré</small><p class="mono">${esc(Object.entries(x.contenu).map(([k, val]) => k.replaceAll('_', ' ') + ' : ' + (val && typeof val === 'object' ? JSON.stringify(val) : String(val))).join(' · '))}</p></article>` : ''}
     <div class="bar">
       ${x.agent?.id ? `<button type="button" class="btn small" data-open-ville-agent="${esc(x.agent.id)}">Ouvrir le fil de ${esc(x.agent.name || x.agent.id)}</button>` : ''}
       ${x.bureau?.id ? `<button type="button" class="btn small ghost" data-visit-bureau="${esc(x.bureau.id)}">Visiter le bureau en ville</button>` : ''}
@@ -433,7 +434,11 @@ function ficheZone(d) {
   const z = d.zone || {}
   return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Zone · ${esc(zoneName(z))}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
     <article class="fact"><small>Zone</small><b>${esc(zoneName(z))}</b><span>${esc(zoneMeta(z))}</span><small>Contour : ${z.hasContour ? esc(numDash(z.geometryPoints)) + ' points' : 'aucun contour livré'}</small>${z.contourSource?.url ? `<small><a href="${esc(z.contourSource.url)}" target="_blank" rel="noopener noreferrer">source du contour ↗</a> · ${esc(dash(z.contourSource.dataset))} ${esc(dash(z.contourSource.level))}</small>` : ''}</article>
-    <h3>Mesures livrées pour cette zone · ${esc(countDash(d.count))}</h3>
+    <h3>Agents de cette zone · ${esc(countDash((d.agents || []).length))}</h3>
+    <div class="prodChips">${(d.agents || []).map(a => `<button type="button" class="chip prodCount" data-fiche="agent:${esc(a.id)}"><b>${esc(countDash(a.count))}</b> ${esc(dash(a.name))}<small>${esc(dash(a.role))}${a.bureau?.label ? ' · ' + esc(a.bureau.label) : ''}</small></button>`).join('') || '<span class="muted">Aucun agent lié pour le moment.</span>'}</div>
+    <h3>Bureaux de cette zone · ${esc(countDash((d.bureaux || []).length))}</h3>
+    <div class="prodChips">${(d.bureaux || []).map(b => `<button type="button" class="chip prodCount" data-fiche="bureau:${esc(b.id)}"><b>${esc(countDash(b.count))}</b> ${esc(dash(b.label))}<small>${esc(countDash((b.agents || []).length))} agent(s)</small></button>`).join('') || '<span class="muted">Aucun bureau lié pour le moment.</span>'}</div>
+    <h3>Mesures de cette zone · ${esc(countDash((d.measures || []).length))}</h3>
     <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : `<p class="muted">${esc(d.message || 'Aucune mesure pour le moment.')}</p>`}</div>`
 }
 
@@ -495,7 +500,7 @@ function renderFiche() {
 
 // ── Atelier de production intégré (dialogue dans le jeu, pas une page séparée) ──
 const prodState = { dlg: null, body: null, prod: null, error: '', loading: false, lastOk: 0, snaps: [], timer: null, ageTimer: null }
-const REFRESH_MS = 8000
+const REFRESH_MS = 5000
 
 function clientRate() {
   const now = Date.now()

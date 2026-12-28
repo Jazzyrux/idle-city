@@ -631,6 +631,9 @@ const asDate=t=>{if(t==null)return null;const d=new Date(t);return Number.isFini
 const logDate=t=>{const d=asDate(t);return d?d.toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—'}
 const logDay=t=>{const d=asDate(t);return d?d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}):'—'}
 function whenAgo(t){const d=asDate(t);return d?ageText(Date.now()-d.getTime())||'—':'—'}
+// Âge calculé à l'instant du rendu depuis la date réelle (at/writtenAt) et rafraîchi chaque seconde.
+function ageSpan(t){const d=asDate(t);if(!d)return esc('—');return `<span data-age="${esc(d.toISOString())}">${esc(ageText(Date.now()-d.getTime())||'—')}</span>`}
+function tickAges(root){if(typeof document==='undefined'||!root)return;root.querySelectorAll('[data-age]').forEach(node=>{const d=asDate(node.dataset.age);const text=d?ageText(Date.now()-d.getTime()):null;if(text&&node.textContent!==text)node.textContent=text})}
 const LOG_TAGS={city:'Ville',theme:'Quartier',building:'Bâtiment',floor:'Étage',island:'Île',resident:'Habitant'}
 const saveLabel=()=>saving?'Enregistrement…':err?'Hors ligne · '+err:dirty?'Modifications en attente':'Sauvegardé en base'
 
@@ -751,13 +754,13 @@ function cityTab(c,happy){
   <div class="card"><small>Bonheur</small><b>${happy} %</b></div>
   <div class="card"><small>Revenu / jour</small><b>${signed(net)} ₳</b></div>
  </div>
- <p><b>${g.land||c.land||1} île${(g.land||c.land||1)>1?'s':''} · ${fmt(g.buildings||0)} bâtiments · Centre de données ${g.floors||1} étage${(g.floors||1)>1?'s':''}</b><br><span class="muted">Dernière livraison réelle : ${whenAgo(facts?.lastDeliveredAt)} · ${fmt(facts?.deliveries)} livraisons</span></p>
+ <p><b>${g.land||c.land||1} île${(g.land||c.land||1)>1?'s':''} · ${fmt(g.buildings||0)} bâtiments · Centre de données ${g.floors||1} étage${(g.floors||1)>1?'s':''}</b><br><span class="muted">Dernière livraison réelle : ${ageSpan(facts?.lastDeliveredAt)} · ${fmt(facts?.deliveries)} livraisons</span></p>
  ${current?`<div class="goal"><small>Objectif ${done+1} sur ${objs.length}</small><b>${esc(current.label)}</b><progress value="${current.value}" max="${current.target}" aria-label="Progression de l’objectif"></progress><small>${fmt(current.value)} / ${fmt(current.target)} · récompense ${current.reward} ₳</small></div>`:`<div class="goal"><b>Tous les objectifs sont atteints</b><small>La ville continue de grandir avec chaque livraison réelle.</small></div>`}
  <div class="event"><b>${esc(Life.event(s.day))}</b><small>Aujourd'hui : réunir les habitants autour d'un espace « ${esc(goalName)} ». ${partyNote}</small><div class="row"><button class="warm" data-act="party" ${partyDone||!hasGoalZone||s.cash<Life.PARTY_COST?'disabled':''}>${partyDone?'Fête faite':'Organiser la fête · +180 ₳'}</button></div></div>
  <h3>Îles · ${g.land||c.land||1}</h3>
  <div class="chips">${Array.from({length:c.land||1},(_,i)=>`<button data-island="${i}" aria-pressed="${district===i}">${esc(Life.islandName(i))} · ${citizens.filter(x=>x.zone===i).length} hab.</button>`).join('')}</div>
  <h3>Production en direct · ${esc(liveTotal!=null?fmt(liveTotal):fmt(facts?.deliveries??null))}</h3>
- <p class="muted">Dernière livraison réelle ${whenAgo(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
+ <p class="muted">Dernière livraison réelle ${ageSpan(facts?.lastDeliveredAt)} · ${esc(liveErrorText())}</p>
  <div class="stack">${liveRows(5).map(liveDeliveryButton).join('')||'<p class="empty">Aucune livraison récente lue pour le moment.</p>'}</div>
  ${hierarchieSummaryHtml(getProduction()?.hierarchie)}
  ${autonomieSummaryHtml()}
@@ -844,7 +847,7 @@ function dataTab(c){
   <div class="card"><small>Bâtiments</small><b>${fmt(g.buildings||0)}</b></div>
   <div class="card"><small>Étages de données</small><b>${g.floors||1}</b></div>
  </div>
- <p><span class="muted">Dernière livraison : ${whenAgo(f?.lastDeliveredAt)} · ${fmt(f?.counts?.tasks??p?.counts?.tasks)} tâches</span></p>
+ <p><span class="muted">Dernière livraison : ${ageSpan(f?.lastDeliveredAt)} · ${fmt(f?.counts?.tasks??p?.counts?.tasks)} tâches</span></p>
  ${cyc?`<div class="goal"><small>ATLAS · ${cyc.id!=null?'Cycle n°'+cyc.id:'Production'}${cyc.time?' · '+esc(cyc.time):''}${cyc.incidents?' · '+cyc.incidents+' incident'+(cyc.incidents>1?'s':'')+' réel'+(cyc.incidents>1?'s':''):''}</small><b title="${esc(cyc.utcTitle)}">${esc(cyc.metric)}</b>${cyc.at?`<small>Heure locale ${esc(cyc.full)} · UTC ${esc(cyc.utc)}</small>`:''}</div>`:productionDown()?'<p class="bad">Production momentanément indisponible.</p>':'<p class="muted">Lecture du dernier cycle…</p>'}
  <h3>Quartiers de données · ${themes.length} thèmes</h3>
  <div class="stack">${themes.map((t,k)=>`<button data-theme="${esc(t.key)}"><span>${esc(t.label)} · ${fmt(t.count)} mesure${t.count>1?'s':''}</span><small>${esc(Life.islandName(k%land))}${t.firstAt?' · depuis le '+esc(logDay(t.firstAt)):''}</small></button>`).join('')||'<p class="empty">Aucun thème livré pour le moment.</p>'}</div>
@@ -1233,6 +1236,7 @@ function tick(){
  const won=checkObjectives()
  if(s.day!==lastDay){lastDay=s.day;renderHud()}
  else if(won)renderHud()
+ tickAges(document)
  paintTop()
  if(dirty)save()
 }
@@ -1276,10 +1280,10 @@ async function start(){
  else if(location.hash==='#italie'){history.replaceState(null,'',location.pathname+location.search);enter('Centre Data')}
  else if(parseInteriorHash(location.hash))syncFromLocation()
  setInterval(tick,1000)
- setInterval(()=>{refreshFacts()},15000)
- setInterval(()=>{refreshAutonomie()},15000)
+ setInterval(()=>{refreshFacts()},5000)
+ setInterval(()=>{refreshAutonomie()},5000)
  setInterval(()=>{refreshDroits()},15000)
- setInterval(()=>{if(building&&OFFICE_BUILDINGS.has(building))refreshOffice()},8000)
+ setInterval(()=>{if(building&&OFFICE_BUILDINGS.has(building))refreshOffice(true)},5000)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})
  addEventListener('pagehide',save)
  requestAnimationFrame(draw)
