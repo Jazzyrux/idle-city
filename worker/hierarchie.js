@@ -95,6 +95,13 @@ async function villeHierarchySignature(db) {
   return [t?.n || 0, t?.m || 0, l?.n || 0, l?.m || 0, l?.i || '', c?.n || 0, c?.s || 0].join('|')
 }
 
+const __hDeliveryCache = new WeakMap()
+function hDeliveryCache(db) {
+  let cache = __hDeliveryCache.get(db)
+  if (!cache) { cache = new Map(); __hDeliveryCache.set(db, cache) }
+  return cache
+}
+
 async function villeHierarchyCompute(db) {
   const now = Date.now()
   const org = villeOrg()
@@ -116,18 +123,26 @@ async function villeHierarchyCompute(db) {
   }
   const deliveryRows = (await sql(db, 'SELECT id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at FROM ville_livraisons ORDER BY at DESC, id DESC').all()).results
   const deliveredIds = new Set(deliveryRows.map(r => r.id))
+  // Projection mémorisée par livraison : zone et source JSON ne sont dépliées qu'une fois
+  // par livraison immuable, pas à chaque recalcul de la hiérarchie.
+  const cache = hDeliveryCache(db)
   const deliveriesByTask = new Map()
   const deliveriesByTaskAgent = new Map()
   const deliveriesByCountry = new Map()
   const deliveriesByCountryOffice = new Map()
   for (const row of deliveryRows) {
-    const z = hStoredZone(row.zone)
-    const source = hParse(row.source, {})
-    const d = {
-      id: row.id, theme: row.theme, value: row.valeur, unit: row.unite, measuredAt: row.mesure_le,
-      at: Number(row.at) || null, zone: z, sourceKey: hSourceKey(source), source,
-      bureau: row.bureau || '', agent: row.agent || '', tache: row.tache != null ? Number(row.tache) : null,
+    let d = cache.get(row.id)
+    if (!d) {
+      const z = hStoredZone(row.zone)
+      const source = hParse(row.source, {})
+      d = {
+        id: row.id, theme: row.theme, value: row.valeur, unit: row.unite, measuredAt: row.mesure_le,
+        at: Number(row.at) || null, zone: z, sourceKey: hSourceKey(source), source,
+        bureau: row.bureau || '', agent: row.agent || '', tache: row.tache != null ? Number(row.tache) : null,
+      }
+      cache.set(row.id, d)
     }
+    const z = d.zone
     if (d.tache != null) {
       if (!deliveriesByTask.has(d.tache)) deliveriesByTask.set(d.tache, [])
       deliveriesByTask.get(d.tache).push(d)

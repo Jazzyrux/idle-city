@@ -50,9 +50,24 @@ async function villeOutboxDeposer(db, data = {}) {
   const dir = path.join(root, villeDroitsSlug(bureau))
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, nom)
-  const tmp = file + '.tmp-' + Math.random().toString(36).slice(2)
-  fs.writeFileSync(tmp, contenu)
-  fs.renameSync(tmp, file)
+  // Anti-doublon disque : quand le fichier source est déjà écrit sur le même volume
+  // (livraison ATLAS), l'OUTBOX en partage l'inode au lieu d'en recopier tout le contenu.
+  // La réécriture atomique d'une livraison remplace son inode sans toucher celui de l'OUTBOX.
+  let lie = false
+  if (typeof data.lien === 'string' && data.lien && path.resolve(data.lien) !== path.resolve(file)) {
+    try {
+      const tmp = file + '.tmp-' + Math.random().toString(36).slice(2)
+      try { fs.unlinkSync(file) } catch {}
+      fs.linkSync(data.lien, tmp)
+      fs.renameSync(tmp, file)
+      lie = true
+    } catch { lie = false }
+  }
+  if (!lie) {
+    const tmp = file + '.tmp-' + Math.random().toString(36).slice(2)
+    fs.writeFileSync(tmp, contenu)
+    fs.renameSync(tmp, file)
+  }
   const bytes = Buffer.byteLength(contenu, 'utf8')
   const empreinte = await workHash(contenu)
   const type = villeOutboxType(nom, data.type)

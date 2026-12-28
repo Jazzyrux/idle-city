@@ -129,11 +129,12 @@ test('Production · une livraison relie agent, bureau, tâche, zone, source et m
     const pers = await getJson('/personnages?id=hubu')
     assert.ok(pers.livraisons.count >= 3)
     assert.ok(pers.livraisons.items.some(x => x.id === id))
-    // Sources internes : URL réelle vers l'API qui expose la mesure.
-    const agentsDel = await getJson('/edict/production?kind=delivery&id=' + encodeURIComponent(DB.prepare("SELECT id FROM ville_livraisons WHERE unite='agents' LIMIT 1").first().id))
-    assert.equal(agentsDel.delivery.source.url, '/api/ville/personnages')
-    const robotsDel = await getJson('/edict/production?kind=delivery&id=' + encodeURIComponent(DB.prepare("SELECT id FROM ville_livraisons WHERE unite='robots' LIMIT 1").first().id))
-    assert.equal(robotsDel.delivery.source.url, '/api/ville/edict')
+    // Compteurs internes interdits : aucune livraison d'agents ou de robots sur une zone.
+    assert.equal(DB.prepare("SELECT COUNT(*) n FROM ville_livraisons WHERE unite IN ('agents','robots','exécutions autonomes')").first().n, 0, 'aucun compteur interne livré')
+    // Chaque livraison réelle porte sa provenance : source, URL ou fichier, et date de relevé.
+    for (const row of (await getJson('/edict/livraisons')).livraisons) {
+      assert.ok(row.source?.name && (row.source.url || row.source.file || row.source.dataset) && row.measuredAt, 'provenance réelle : ' + row.id)
+    }
     // Fiche inconnue : 404 réel.
     const missing = await request('/edict/production?kind=agent&id=inconnu')
     assert.equal(missing.status, 404)
@@ -238,7 +239,7 @@ test('Écran production en direct · branché sur les données réelles Édict, 
 })
 
 test('ATLAS · le calque et la géométrie servie à la demande confirment ce que la carte reçoit', async () => {
-  const { request, getJson, cleanup } = await runAtlasOrder()
+  const { DB, request, getJson, cleanup } = await runAtlasOrder()
   const realFetch = globalThis.fetch
   try {
     const italy = JSON.parse(readFileSync('public/data/italy-zones.json', 'utf8'))
@@ -292,10 +293,13 @@ test('ATLAS · le calque et la géométrie servie à la demande confirment ce qu
     assert.equal(missing.ok, true)
     assert.equal(missing.same, false)
     assert.ok(missing.checks.some(c => c.field === 'feature' && c.ok === false))
-    // Zone sans contour livré : message honnête, aucune géométrie inventée.
-    const list = (await (await request('/edict/livraisons')).json()).livraisons
-    const villeRow = list.find(x => x.unit === 'agents' && x.zone?.scope === 'ville')
-    assert.ok(villeRow, 'livraison de la ville présente')
+    // Zone sans contour livré (position seule) : message honnête, aucune géométrie inventée.
+    const nowVille = Date.now()
+    const villeId = 'idle-analyses-pharmacies-ville-it-20261227'
+    DB.prepare('INSERT INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,fichier,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(villeId, 'sante', JSON.stringify({ country: 'IT', scope: 'ville', label: 'Idle City' }), 12, 'pharmacies', new Date(nowVille).toISOString(), JSON.stringify({ name: 'Idle City', dataset: 'Relevé ATLAS · it-health.json', file: 'public/data/it-health.json', releve: '2026-12-16' }), 'analyses', 'hubu', null, '', nowVille).run()
+    const villeRow = DB.prepare('SELECT id FROM ville_livraisons WHERE id=?').bind(villeId).first()
+    assert.ok(villeRow, 'livraison sans contour présente en base')
     const g = await getJson('/edict/atlas?id=' + encodeURIComponent(villeRow.id) + '&geometry=1')
     assert.equal(g.geometry.available, false)
     assert.match(g.geometry.message, /Aucun contour/)

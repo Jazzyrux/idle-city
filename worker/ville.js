@@ -1,7 +1,8 @@
 // Idle City · OpenClaw — personnages, état projeté dans le volume, missions réelles.
 // Les lectures distantes appellent les vraies sources ; aucun chiffre n'est inventé.
 
-const villeOrg = () => JSON.parse(files['/data/ville/organisation.json'])
+let __villeOrgCache = null
+const villeOrg = () => (__villeOrgCache ||= JSON.parse(files['/data/ville/organisation.json']))
 let villeSyncMemo = new Map()
 
 async function villeRoot() {
@@ -30,13 +31,29 @@ function villeSlug(text) {
 // Lus dans la base ville (ville_livraisons, ville_edict_taches), jamais inventés.
 async function villeCityFacts(db) {
   const now = Date.now()
-  const head = await sql(db, 'SELECT COUNT(*) n, MAX(at) lastAt FROM ville_livraisons').first()
-  const counts = await sql(db, 'SELECT COUNT(DISTINCT zone) zones, COUNT(DISTINCT source) sources, COUNT(DISTINCT tache) tasks, COUNT(DISTINCT bureau) bureaux, COUNT(DISTINCT agent) agents FROM ville_livraisons').first()
-  const themeRows = (await sql(db, 'SELECT theme, COUNT(*) n, MIN(at) firstAt, MAX(at) lastAt FROM ville_livraisons GROUP BY theme ORDER BY n DESC, theme').all()).results
-  const recentRows = (await sql(db, 'SELECT id,theme,zone,valeur,unite,mesure_le,source,agent,bureau,tache,at FROM ville_livraisons ORDER BY at DESC, id DESC LIMIT 6').all()).results
+  const allRows = (await sql(db, 'SELECT id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,at FROM ville_livraisons ORDER BY at DESC, id DESC').all()).results
+  // Les compteurs internes historiques ne sont ni comptés ni affichés comme livraisons.
+  const rows = allRows.filter(r => !villeAtlasEstCompteurInterne({ id: r.id, unite: r.unite }).compteur)
+  const counters = allRows.length - rows.length
+  const lastAtRaw = rows.reduce((n, r) => Math.max(n, Number(r.at) || 0), 0)
+  const lastAt = lastAtRaw > 0 ? lastAtRaw : null
+  const zoneKeySet = new Set(), sourceSet = new Set(), taskSet = new Set(), bureauSet = new Set(), agentSet = new Set()
+  const themeMap = new Map()
+  for (const r of rows) {
+    let z = {}; try { z = JSON.parse(r.zone || '{}') } catch {}
+    zoneKeySet.add([z.country || 'ZZ', z.type || z.scope || 'zone', z.code ?? z.region ?? ''].join(':'))
+    sourceSet.add(villeAtlasSourceKey((() => { try { return JSON.parse(r.source || '{}') } catch { return {} } })()))
+    if (r.tache != null) taskSet.add(String(r.tache))
+    if (r.bureau) bureauSet.add(String(r.bureau))
+    if (r.agent) agentSet.add(String(r.agent))
+    const t = themeMap.get(r.theme) || { key: r.theme, count: 0, firstAt: r.at ?? null, lastAt: r.at ?? null }
+    t.count++; t.lastAt = Math.max(Number(t.lastAt) || 0, Number(r.at) || 0)
+    t.firstAt = Math.min(Number(t.firstAt) || Number(r.at) || now, Number(r.at) || now)
+    themeMap.set(r.theme, t)
+  }
   const names = new Map()
   try { for (const row of (await sql(db, 'SELECT id,data FROM ville_personnages').all()).results) { try { names.set(row.id, JSON.parse(row.data || '{}').name || row.id) } catch {} } } catch {}
-  const recent = recentRows.map(r => {
+  const recent = rows.slice(0, 6).map(r => {
     let z = {}; try { z = JSON.parse(r.zone || '{}') } catch {}
     return {
       id: r.id, theme: r.theme, value: r.valeur, unit: r.unite, measuredAt: r.mesure_le,
@@ -50,27 +67,40 @@ async function villeCityFacts(db) {
     if (t) {
       let res = []; try { res = JSON.parse(t.resultats || '[]') } catch {}
       const failed = Array.isArray(res) ? res.filter(r => r && r.ok === false).length : 0
-      const del = await sql(db, 'SELECT COUNT(*) n FROM ville_livraisons WHERE tache=?', t.id).first()
+      const del = rows.filter(r => Number(r.tache) === Number(t.id)).length
       cycle = {
         id: t.id, titre: t.titre || '', etat: t.etat || '', at: t.maj || t.cree || null,
-        deliveries: Number(del?.n || 0),
+        deliveries: del,
         incidents: Math.max(failed, ['bloquee', 'rejetee'].includes(t.etat) ? 1 : 0),
       }
     }
   } catch {}
-  const lastAt = Number.isFinite(Number(head?.lastAt)) && Number(head?.lastAt) > 0 ? Number(head.lastAt) : null
+  const orch = await villeOrchestrationVue(db).catch(() => null)
+  const livraisonsNeufs24h = orch?.livraisonsNeufs24h || []
   return {
     ok: true, at: now,
-    deliveries: Number(head?.n || 0), lastDeliveredAt: lastAt,
+    deliveries: rows.length, lastDeliveredAt: lastAt,
     // Âge calculé à l'instant de la réponse depuis la date réelle en base : jamais mis en cache.
     lastDeliveryAgeMs: lastAt ? Math.max(0, now - lastAt) : null,
     counts: {
-      zones: Number(counts?.zones || 0), sources: Number(counts?.sources || 0),
-      tasks: Number(counts?.tasks || 0), bureaux: Number(counts?.bureaux || 0), agents: Number(counts?.agents || 0),
+      zones: zoneKeySet.size, sources: sourceSet.size,
+      tasks: taskSet.size, bureaux: bureauSet.size, agents: agentSet.size,
+      livraisonsNeufs24h: livraisonsNeufs24h.length,
+      tachesAgentsActives: (orch?.tachesAgents || []).filter(t => t.actif).length,
+      agentsActifs: orch?.equipe?.counts?.actifs ?? null,
+      compteursInternes: counters,
     },
-    themes: themeRows.map(t => ({ key: t.theme, count: Number(t.n || 0), firstAt: t.firstAt || null, lastAt: t.lastAt || null })),
+    themes: [...themeMap.values()].sort((a, b) => b.count - a.count || String(a.key).localeCompare(String(b.key)))
+      .map(t => ({ ...t, firstAt: t.firstAt == null ? null : Number(t.firstAt), lastAt: t.lastAt == null ? null : Number(t.lastAt) })),
     recent,
     cycle,
+    equipe: orch?.equipe || null,
+    tachesAgents: orch?.tachesAgents || [],
+    travail: orch?.travail || { enCours: [], parAgent: [] },
+    hierarchieTravail: orch?.hierarchieTravail || [],
+    livraisonsNeufs24h,
+    compteursInternes: orch?.compteursInternes || { total: counters, recentes24h: 0, unites: [] },
+    besoins: orch?.besoins || null,
   }
 }
 
@@ -87,7 +117,7 @@ async function ensureVille(db) {
       const old = JSON.parse(existing.data || '{}')
       // La définition de l'organisation fait foi ; l'état (statut, modèle choisi, historique)
       // et les décisions RH persistantes (mutation de bureau, grade, XP) restent.
-      const merged = { ...old, ...base, model: existing.model || base.model || 'auto', history: old.history || [], lastAt: old.lastAt || null }
+      const merged = { ...old, ...base, ...(old.directive ? { directive: old.directive, instruction: old.directive } : {}), model: existing.model || base.model || 'auto', history: old.history || [], lastAt: old.lastAt || null }
       const hrOffice = old.hr?.office
       const hrBureau = org.bureaux.find(b => b.id === hrOffice)
       if (hrBureau) {
@@ -107,6 +137,8 @@ async function ensureVille(db) {
   const all = org.personnages.map(p => p.id)
   await sql(db, 'INSERT OR IGNORE INTO ville_canaux(id,label,members,created) VALUES(?,?,?,?)',
     'place:conseil', 'Conseil de ville', JSON.stringify(all), now).run()
+  // Revue de l'équipe : une seule mission par agent actif, les doublons restent en base retirés.
+  await villeEquipeSync(db).catch(() => null)
   return org
 }
 

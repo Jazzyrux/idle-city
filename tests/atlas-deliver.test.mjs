@@ -51,10 +51,11 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
     const edict = await (await request('/edict')).json()
     assert.equal(t.etat, 'terminee')
     assert.equal(t.revue, 'approuve')
-    for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu', 'libu_hr', 'gongbu']) {
+    for (const role of ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'bingbu', 'libu']) {
       assert.ok(t.trace.some(x => x.role === role), 'trace de ' + role)
     }
-    assert.match(t.rapport, /Bilan shangshu : 5\/5 sous-tâche\(s\) réussie\(s\)/)
+    assert.match(t.rapport, /Bilan shangshu : 3\/3 sous-tâche\(s\) réussie\(s\)/)
+    assert.ok(!t.trace.some(x => ['libu_hr', 'gongbu'].includes(x.role)), 'aucun compteur interne livré par le personnel ou les outils')
     const files = readdirSync(dir).filter(n => n.endsWith('.json')).sort()
     assert.ok(files.length >= 6, 'livraisons écrites : ' + files.length)
     const deliveries = files.map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
@@ -77,8 +78,8 @@ test('ATLAS · un ordre réel à Taizi écrit les livraisons mesurées et laisse
     assert.equal(deliveries.find(d => d.unit === 'pharmacies').value, 1680)
     assert.equal(deliveries.find(d => d.unit === 'parapharmacies').value, 379)
     assert.ok(deliveries.some(d => d.unit === 'communes sans pharmacie' && d.agent.id === 'bingbu' && d.value > 0))
-    assert.ok(deliveries.some(d => d.unit === 'agents' && d.agent.id === 'libu_hr' && d.value > 0))
-    assert.ok(deliveries.some(d => d.unit === 'robots' && d.agent.id === 'gongbu' && d.value >= 0))
+    assert.ok(!deliveries.some(d => ['agents', 'robots'].includes(d.unit) || ['libu_hr', 'gongbu'].includes(d.agent.id)), 'aucun compteur interne livré sur une zone')
+    assert.ok(deliveries.filter(d => d.agent.id === 'libu').length >= 1, 'le bureau des sources livre ses mesures réelles')
     assert.ok(t.trace.some(x => x.action === 'livraison' && x.ok === 1 && x.role === 'hubu'))
     assert.equal(edict.livraisons.length, files.length)
     const read = await (await request('/edict/livraisons')).json()

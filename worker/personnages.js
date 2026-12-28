@@ -396,7 +396,8 @@ async function villeApi(req, env, url) {
       const personnages = chars.map(c => ({ ...(known.get(c.id) || {}), ...c, id: c.id, name: c.name, role: c.role, office: c.office, chef: Boolean(c.chef) }))
       const counts = {}
       for (const b of org.bureaux) counts[b.id] = personnages.filter(p => p.office === b.id).length
-      return VILLE_JSON({ ...org, personnages, counts })
+      const equipe = await villeEquipeVue(db)
+      return VILLE_JSON({ ...org, personnages, counts, equipe })
     }
     if (pathname === '/personnages') {
       await ensureVille(db)
@@ -419,6 +420,7 @@ async function villeApi(req, env, url) {
       }
       const chars = await getPersonnages(db)
       const org = villeOrg()
+      const equipe = await villeEquipeVue(db)
       return VILLE_JSON({
         personnages: chars.map(c => ({
           id: c.id, name: c.name, role: c.role, office: c.office, chef: Boolean(c.chef), status: c.status, model: c.model,
@@ -429,8 +431,11 @@ async function villeApi(req, env, url) {
           lastAction: c.lastAction || null, lastExecutionAt: c.lastExecutionAt || c.lastAt || null,
           lastOk: c.lastOk ?? null, lastResult: c.lastResult || null, updated: c.updated || null,
           hr: c.hr || null, grade: Number(c.hr?.grade) || null, xp: Number.isFinite(Number(c.hr?.xp)) ? Number(c.hr.xp) : null,
+          actif: c.actif === true, retire: c.retire === true, mission: c.mission || null, missionLabel: c.missionLabel || null,
+          objectifMission: c.objectifMission || null, retireMotif: c.retireMotif || null, remplacant: c.remplacant || null,
         })),
-        bureaux: org.bureaux,
+        bureaux: org.bureaux, equipe,
+        counts: { total: chars.length, actifs: chars.filter(c => c.actif === true).length, retires: chars.filter(c => c.retire === true).length },
       })
     }
     if (pathname === '/canaux') {
