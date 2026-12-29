@@ -1085,6 +1085,10 @@ async function villeTranche2Verifier(db, verif, ctx = {}) {
 }
 
 async function villeStarnetTranche2Get(db, pathname, env = null) {
+  if (typeof villeOrganisationEtendueGet === 'function') {
+    const oe = await villeOrganisationEtendueGet(db, pathname, env)
+    if (oe) return oe
+  }
   if (typeof villeOpenClawGet === 'function') {
     const oc = await villeOpenClawGet(db, pathname, env)
     if (oc) return oc
@@ -1111,6 +1115,10 @@ function villeTranche2Json(body, status = 200) {
 }
 
 async function villeStarnetTranche2Post(db, env, pathname, body = {}) {
+  if (typeof villeOrganisationEtenduePost === 'function') {
+    const oe = await villeOrganisationEtenduePost(db, env, pathname, body)
+    if (oe) return oe
+  }
   if (typeof villeOpenClawPost === 'function') {
     const oc = await villeOpenClawPost(db, env, pathname, body)
     if (oc) return oc

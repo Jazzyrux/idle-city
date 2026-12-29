@@ -522,6 +522,8 @@ async function villeWake(db, env) {
     await villeAddMessage(db, { channel: 'person:' + ch.id, personnage: ch.id, sender: ch.id, role: 'assistant', body: `Réveil planifié · ${task.title} : ${resultText}`, kind: 'tache', meta: { task: task.id, ok: mission.ok } })
     results.push({ id: task.id, personnage: ch.id, title: task.title, ok: mission.ok, summary: String(resultText).slice(0, 300), nextDue })
   }
+  // Phase 3 §20.4 : les missions autonomes dues s'exécutent à chaque réveil réel (toutes les 60 s en production).
+  try { if (typeof villeOrgEtendueTick === 'function') await villeOrgEtendueTick(db, Date.now(), { env }) } catch {}
   return results
 }
 

@@ -192,9 +192,9 @@ document.addEventListener('visibilitychange', () => {
 })
 
 // ── Actions ─────────────────────────────────────────────────────────────────
-async function poster(action) {
+async function poster(action, extra = {}) {
   try {
-    const r = await fetch('/api/truman/action', { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify({ action }) })
+    const r = await fetch('/api/truman/action', { method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify({ action, ...extra }) })
     const data = await r.json().catch(() => ({}))
     if (!r.ok) { toast(data.error || ('Action refusée (HTTP ' + r.status + ')'), true); return null }
     if (data.etat) appliquer(data.etat)
@@ -242,6 +242,7 @@ async function agir(action, data = {}) {
     else etat.panneau = { ...(etat.panneau || { type: 'journal' }), type: 'journal', filtre: data.filtre || 'tout' }
     etat.interaction = 0; clearTimeout(etat.renduTimer); rendrePanneau(); return
   }
+  if (action === 'org-approuver' || action === 'org-refuser') { await poster(action === 'org-approuver' ? 'org.approuver' : 'org.refuser', { id: data.id }); return }
   if (['cafe.commander', 'reseau.etendre', 'chantier.lancer'].includes(action)) { await poster(action); return }
 }
 

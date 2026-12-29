@@ -1649,6 +1649,14 @@ async function villeTrumanAction(db, body, { now = Date.now() } = {}) {
       })
       resultat = { ok: true, message: 'Chantier lancé · terrassement en cours (4 phases, 30 s simulées chacune)' }
     }
+  } else if (action === 'org.approuver' || action === 'org.refuser') {
+    if (typeof villeOrgEtendueDecider !== 'function') resultat = { ok: false, message: 'Organisation étendue indisponible' }
+    else {
+      const r = await villeOrgEtendueDecider(db, { id: body.id, decision: action === 'org.approuver' ? 'approuver' : 'refuser', par: body.par || 'proprietaire', at: now })
+      resultat = r.ok
+        ? { ok: true, message: r.approbation.statut === 'approuvee' ? `Approbation n°${r.approbation.id} approuvée · budget de la mission étendu de ${r.extension} ₳` : `Approbation n°${r.approbation.id} refusée · mission suspendue` }
+        : { ok: false, message: r.error || 'Décision impossible' }
+    }
   }
   await trumanEcrireMonde(db, monde, now)
   const etat = await villeTrumanEtat(db, { now })
@@ -1686,6 +1694,7 @@ async function villeTrumanEtat(db, { now = Date.now() } = {}) {
     }
   } catch {}
   const eco = await trumanEconomieVue(db, monde, now)
+  try { if (typeof villeOrgEtendueVue === 'function') reel.organisation = await villeOrgEtendueVue(db, now) } catch {}
   const journalRows = (await sql(db, 'SELECT id,at,sim_secondes,type,nature,acteur,texte,ref,meta FROM truman_evenements ORDER BY id DESC LIMIT 60').all()).results
   const curseur = Number((await sql(db, 'SELECT MAX(id) m FROM truman_evenements').first())?.m || 0)
   // Purge douce : on garde les 2500 derniers événements.

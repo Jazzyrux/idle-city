@@ -341,6 +341,43 @@ function kpi(label, valeur, note = '') {
   return `<div class="trKpi"><b>${valeur}</b><span>${esc(label)}</span>${note ? `<small>${esc(note)}</small>` : ''}</div>`
 }
 
+function organisationHtml(o) {
+  if (!o || !o.ok) return ''
+  const c = o.comptes || {}
+  const missions = o.missions || []
+  const equipes = o.equipes || []
+  const bilans = o.bilans || []
+  const apps = o.approbations || []
+  const inv = o.inventaire || []
+  const budgetTotal = Number(c.budget_total) || 0
+  const depenseTotale = Number(c.depense_totale) || 0
+  return `<section class="trBloc" data-organisation-etendue>
+      <h3>Organisation étendue · équipes et missions autonomes</h3>
+      <p class="trMuted">Inventaire réel de ${fmtNb(c.agents_inventories)} agent(s) actif(s) et de leurs accès (droits, outils, connecteurs) · ${fmtNb(c.equipes)} équipe(s) · ${fmtNb(c.missions)} mission(s) dont ${fmtNb(c.actives)} active(s) · ${fmtNb(c.bilans)} bilan(s) d’exploitation dont ${fmtNb(c.bilans_ok)} réussi(s) · ${fmtNb(c.approbations_en_attente)} approbation(s) en attente. Source : <code>${esc(o.source || 'inconnue')}</code> · relevé ${esc(fmtDate(o.at))}.</p>
+      <div class="trKpis">
+        ${kpi('budget des missions', fmtPrix(budgetTotal), 'enveloppes distinctes par mission')}
+        ${kpi('dépensé', fmtPrix(depenseTotale), 'coûts réels facturés aux missions')}
+        ${kpi('reste', fmtPrix(Math.round((budgetTotal - depenseTotale) * 100) / 100), 'budget total − dépensé')}
+        ${kpi('agents inventoriés', fmtNb(c.agents_inventories), 'actifs, accès lus en base')}
+      </div>
+      <h4>Équipes (${equipes.length})</h4>
+      <ul class="trListe">${equipes.map(e => `<li data-equipe="${esc(e.code)}"><strong>${esc(e.nom || e.code)}</strong> <small>chef ${esc(e.chef_nom || '—')} · bureau ${esc(e.bureau || '—')} · membres ${esc((e.membres_noms || []).join(', ') || '—')} · outils ${esc((e.outils || []).join(', ') || '—')}</small></li>`).join('')}</ul>
+      <h4>Missions autonomes (${missions.length})</h4>
+      <ul class="trListe">${missions.map(m => `<li data-mission-etendue="${esc(m.code)}">
+        <strong>${esc(m.titre || m.code)}</strong> <small>${esc(m.type || '—')} · ${esc(m.equipe_nom || '—')} · ${esc(m.statut || 'inconnu')}${m.autonomie ? ' · sans intervention' : ''} · cadence ${m.cadence_ms ? fmtNb(Math.round(m.cadence_ms / 1000)) + ' s' : '—'}${Number.isFinite(m.prochaine) ? ' · prochaine ' + esc(fmtDate(m.prochaine)) : ''}</small>
+        <br><small>budget ${esc(fmtPrix(m.budget))} − dépensé ${esc(fmtPrix(m.depense))} = reste ${esc(fmtPrix(m.reste))} · ${fmtNb(m.executions)} exécution(s) · permissions ${esc((m.permissions || []).join(', ') || '—')} · agents ${esc((m.agents_noms || []).join(', ') || '—')}</small>
+        ${m.dernier_bilan ? `<br><small class="trMuted">Dernier bilan ${esc(fmtDate(m.dernier_bilan.at))} · ${m.dernier_bilan.ok ? 'réussi' : esc(m.dernier_bilan.statut || 'échec')} · ${esc(m.dernier_bilan.agent_nom || '—')} · ${esc(fmtPrix(m.dernier_bilan.cout))} · ${esc(m.dernier_bilan.resume || '')}</small>` : ''}
+      </li>`).join('')}</ul>
+      <h4>Règles d’approbation</h4>
+      <p class="trMuted">Tout dépassement du budget d’une mission (seuil ${fmtNb(o.regles?.seuil_depassement ?? 0)} ₳) crée une demande datée lisible ; l’approbation étend le budget de ${esc(fmtPrix(o.regles?.extension_approbation))}, le refus suspend la mission. Chaque mission vérifie aussi que l’agent détient toutes ses permissions (issues de l’inventaire réel) et que son budget réel n’est pas bloqué (blocage daté).</p>
+      <h4>Approbations (${apps.length})</h4>
+      ${apps.length ? `<ul class="trListe">${apps.slice(0, 8).map(a => `<li data-approbation="${esc(a.id)}"><strong>${esc(a.mission_titre || a.mission || 'Mission')}</strong> · ${esc(a.action || '—')} · ${esc(a.statut || 'inconnu')}${Number.isFinite(a.montant) ? ' · ' + esc(fmtPrix(a.montant)) : ''} · ${esc(fmtDate(a.at))}${a.decide_at ? ' · décidé ' + esc(fmtDate(a.decide_at)) + ' par ' + esc(a.decide_par || '—') : ''}<br><small class="trMuted">${esc(a.motif || '—')}</small>${a.statut === 'en_attente' ? `<div class="trFicheActions"><button type="button" class="trBtn trBtnPrim" data-agir="org-approuver" data-id="${esc(a.id)}">Approuver (+${esc(fmtPrix(o.regles?.extension_approbation))})</button><button type="button" class="trBtn" data-agir="org-refuser" data-id="${esc(a.id)}">Refuser</button></div>` : ''}</li>`).join('')}</ul>` : '<p class="trMuted">Aucune approbation enregistrée.</p>'}
+      <h4>Bilans d’exploitation (${bilans.length} derniers)</h4>
+      ${bilans.length ? `<ul class="trListe trExecs">${bilans.slice(0, 8).map(b => `<li data-bilan="${esc(b.id)}"><span class="${b.ok ? 'ok' : 'ko'}">${b.ok ? 'réussi' : esc(b.statut || 'échec')}</span> · <strong>${esc(b.mission_titre || b.mission || '—')}</strong> · ${esc(b.agent_nom || '—')} · ${esc(fmtDate(b.at))} · ${esc(fmtPrix(b.cout))}${b.objet_table ? ' · objet ' + esc(b.objet_table) + ' n°' + esc(b.objet_id ?? '—') : ''}<br><small class="trMuted">${esc(b.resume || '—')}</small></li>`).join('')}</ul>` : '<p class="trMuted">Aucun bilan d’exploitation enregistré : état inconnu.</p>'}
+      <p class="trMuted">Inventaire des accès : ${inv.slice(0, 8).map(a => `${esc(a.nom || a.id)} (${esc((a.acces || []).join(', ') || '—')})`).join(' · ') || '—'}${inv.length > 8 ? ' · +' + fmtNb(inv.length - 8) + ' autre(s)' : ''}.</p>
+    </section>`
+}
+
 export function panneauReel(snap) {
   const r = snap?.reel
   if (!r) return '<p class="trMuted">Données réelles indisponibles : état inconnu.</p>'
@@ -389,7 +426,8 @@ export function panneauReel(snap) {
       </div>
       ${(r.pont?.derniers || []).length ? `<ul class="trListe trExecs">${r.pont.derniers.slice(0, 8).map(p => `<li><strong>${esc(nomDe(p.agent))}</strong> · ${esc(fmtPrix(p.montant))} · exécution n°${esc(p.execution_id ?? '—')} · modèle ${esc(p.modele || 'non tracé')} · <small>${esc(fmtDate(p.at))}</small></li>`).join('')}</ul>` : '<p class="trMuted">Aucun salaire simulé versé pour l’instant : les prochaines exécutions réussies seront payées.</p>'}
     </section>
-    ${r.outbox?.dernier ? `<section class="trBloc"><h3>Dernier fichier outbox</h3><p>${esc(r.outbox.dernier.nom)} · agent ${esc(r.outbox.dernier.nomAgent || r.outbox.dernier.agent || 'inconnu')} · ${esc(fmtDate(r.outbox.dernier.at))}</p></section>` : ''}`
+    ${r.outbox?.dernier ? `<section class="trBloc"><h3>Dernier fichier outbox</h3><p>${esc(r.outbox.dernier.nom)} · agent ${esc(r.outbox.dernier.nomAgent || r.outbox.dernier.agent || 'inconnu')} · ${esc(fmtDate(r.outbox.dernier.at))}</p></section>` : ''}
+    ${organisationHtml(r.organisation)}`
 }
 
 export function panneauSimule(snap) {
