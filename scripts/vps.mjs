@@ -117,6 +117,8 @@ setInterval(async()=>{
 // Le cycle autonome est coupé par défaut : aucun travail ne part tant que le
 // propriétaire ne l'a pas demandé explicitement (EDICT_CYCLE_ON=1).
 if (process.env.EDICT_CYCLE_ON === '1') startEdictCycleLoop({request})
+// La ville STARNET avance côté serveur même sans navigateur ouvert (simulation déterministe, aucun appel d'IA).
+if (typeof worker.trumanTick === 'function') setInterval(() => { worker.trumanTick(DB).catch(() => {}) }, 15000)
 let running=false
 if(process.env.ATLAS_AUTO==='1')setInterval(async()=>{
  if(running)return

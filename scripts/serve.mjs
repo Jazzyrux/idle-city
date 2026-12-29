@@ -32,3 +32,5 @@ http.createServer(async(req,res)=>{
 // Sans cette variable, le serveur démarre normalement et ne planifie aucune passe.
 if(process.env.EDICT_CYCLE_ON==='1')startEdictCycleLoop({request:(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)})
 else console.log('[cycle] désactivé : EDICT_CYCLE_ON=1 requis, aucune passe planifiée')
+// La ville STARNET avance côté serveur même sans navigateur ouvert (simulation déterministe, aucun appel d'IA).
+if(typeof worker.trumanTick==='function')setInterval(()=>{worker.trumanTick(DB).catch(()=>{})},15000)

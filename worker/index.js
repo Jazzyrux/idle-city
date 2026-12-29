@@ -34,9 +34,10 @@ async function ensureSchema(db){
  }
  await ready
 }
-export default {workTick,atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(...args),atlasMigrateTypedIds:(...args)=>villeAtlasMigrateTypedIds(...args),atlasDeliveryId:(...args)=>villeAtlasDeliveryId(...args),atlasRegenZoneContours:(...args)=>villeAtlasRegenZoneContours(...args),atlasPendingZones:(...args)=>villeAtlasPendingZones(...args),atlasProductionOverview:(...args)=>villeAtlasProductionOverview(...args),atlasProductionDetail:(...args)=>villeAtlasProductionDetail(...args),atlasAtlasView:(...args)=>villeAtlasAtlasView(...args),async fetch(req,env,ctx){
+export default {workTick,trumanTick:(db,now)=>villeTrumanTick(db,now),trumanTramEtat:(sec)=>trumanTramEtat(sec),atlasWriteDelivery:(...args)=>villeAtlasWriteDelivery(...args),atlasMigrateTypedIds:(...args)=>villeAtlasMigrateTypedIds(...args),atlasDeliveryId:(...args)=>villeAtlasDeliveryId(...args),atlasRegenZoneContours:(...args)=>villeAtlasRegenZoneContours(...args),atlasPendingZones:(...args)=>villeAtlasPendingZones(...args),atlasProductionOverview:(...args)=>villeAtlasProductionOverview(...args),atlasProductionDetail:(...args)=>villeAtlasProductionDetail(...args),atlasAtlasView:(...args)=>villeAtlasAtlasView(...args),async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname
  await ensureSchema(env.DB)
+ if(p==='/api/truman'||p.startsWith('/api/truman/'))return trumanApi(req,env,url)
  if(p==='/api/ville/city'&&req.method==='GET')return Response.json(await villeCityFacts(env.DB),{headers:{'cache-control':'no-store'}})
  if(p==='/api/ville/edict'||p.startsWith('/api/ville/edict/'))return edictApi(req,env,url)
  if(p==='/api/ville/agent'||p.startsWith('/api/ville/agent/'))return agentApi(req,env,url)
