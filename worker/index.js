@@ -38,6 +38,7 @@ export default {workTick,trumanTick:(db,now)=>villeTrumanTick(db,now),openclawRo
  const url=new URL(req.url),p=url.pathname
  await ensureSchema(env.DB)
  if(p==='/healthz'){const h=await villeSanteVue(env.DB);return Response.json(h,{status:h.ok?200:503,headers:{'cache-control':'no-store'}})}
+ if(typeof villeOpenAiRoute==='function'&&['/v1/chat/completions','/v1/models','/api/ville/openclaw/v1/chat/completions','/api/ville/openclaw/v1/models','/hooks/agent','/hooks/wake','/api/ville/openclaw/webhook'].includes(p)){const r=await villeOpenAiRoute(req,env,url);if(r)return r}
  if(p==='/api/truman'||p.startsWith('/api/truman/'))return trumanApi(req,env,url)
  if(p==='/api/ville/city'&&req.method==='GET')return Response.json(await villeCityFacts(env.DB),{headers:{'cache-control':'no-store'}})
  if(p==='/api/ville/edict'||p.startsWith('/api/ville/edict/'))return edictApi(req,env,url)

@@ -4,6 +4,8 @@
   "canaux": [
     { "code": "webchat", "label": "WebChat", "coeur": true },
     { "code": "a2a", "label": "A2A", "coeur": true },
+    { "code": "api-openai", "label": "API OpenAI-compatible", "coeur": true },
+    { "code": "webhook", "label": "Webhook", "coeur": true },
     { "code": "telegram", "label": "Telegram", "coeur": true },
     { "code": "reef", "label": "Reef", "coeur": true },
     { "code": "discord", "label": "Discord", "coeur": false },

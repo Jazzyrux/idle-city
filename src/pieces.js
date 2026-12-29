@@ -4,7 +4,7 @@ import { DASH, dash, numDash, countDash, whenDash, clockDash } from './atelier-m
 
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const fin = v => typeof v === 'number' && Number.isFinite(v)
-const piecesState = { dlg: null, body: null, data: null, outbox: null, error: '', loading: false, focus: '', busy: false, fileDlg: null, fileBody: null, file: null, fileError: '', fileLoading: false }
+const piecesState = { dlg: null, body: null, data: null, outbox: null, error: '', loading: false, focus: '', busy: false, fileDlg: null, fileBody: null, file: null, fileError: '', fileLoading: false, cleAffichee: null }
 
 const ACTION_DROITS = { refus: 'Refus', poser: 'Objet posé', retirer: 'Objet retiré', poste_pose: 'Poste occupé', poste_retire: 'Poste retiré', poste_deplace: 'Poste déplacé' }
 const OUTIL_FALLBACK = o => o?.outil_label || o?.outil || DASH
@@ -364,6 +364,9 @@ function openclawHtml(d) {
   const file = Array.isArray(oc.file) ? oc.file : []
   const memoire = Array.isArray(oc.memoire) ? oc.memoire : []
   const presence = Array.isArray(oc.presence) ? oc.presence : []
+  const api = oc.api || { cles: [], actives: 0, configuree: false }
+  const blocages = Array.isArray(oc.blocages) ? oc.blocages : []
+  const webhook = oc.webhook || { jeton_configure: false }
   const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}">
     <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
     <small>${esc(dash(s.question))}</small>
@@ -381,7 +384,14 @@ function openclawHtml(d) {
       ${ch.dernier_message != null ? `<small>Dernier message n°${esc(ch.dernier_message)}${ch.dernier_at ? ' · ' + esc(whenDash(ch.dernier_at)) : ''}</small>` : ''}
     </article>`).join('') || '<p class="muted">Aucun canal cœur enregistré.</p>'}</div>
     <p class="muted">Plugins : ${esc(countDash(plugins.length))} adaptateur(s), ${esc(countDash(plugins.filter(x => x.etat === 'branche').length))} branché(s) — ${esc(plugins.map(x => `${x.label} ${x.etat}`).join(' · ') || DASH)}</p>
+    ${blocages.map(b => `<p class="muted" data-openclaw-blocage="${esc(b.code)}">Blocage daté ${esc(whenDash(b.at))} · ${esc(dash(b.code))} : ${esc(dash(b.motif))}</p>`).join('')}
     <div class="row"><button type="button" class="btn small" data-openclaw-telegram>Tester l’envoi Telegram</button></div>
+
+    <h4>Hors app · API OpenAI-compatible et webhook</h4>
+    <p class="muted">API : ${api.configuree ? 'clé au coffre' : 'aucune clé'} · ${esc(countDash(api.actives))} clé(s) active(s) · POST /v1/chat/completions (model = agent, ex. idle-city/taizi, user = fil) · GET /v1/models. Webhook : ${webhook.jeton_configure ? 'jeton configuré' : 'jeton absent'} · POST /hooks/agent et /hooks/wake (Authorization: Bearer ou x-openclaw-token).</p>
+    <div class="row"><button type="button" class="btn small" data-openclaw-apikey>Créer une clé API au coffre</button><button type="button" class="btn small ghost" data-openclaw-webhook-token>Créer un jeton webhook</button></div>
+    ${piecesState.cleAffichee ? `<p class="okline" data-openclaw-cle="${esc(piecesState.cleAffichee.type)}">${esc(piecesState.cleAffichee.label)} : <code>${esc(piecesState.cleAffichee.cle)}</code> — copiez-la maintenant, elle n’est plus jamais montrée.</p>` : ''}
+    <div class="pieceList" id="openclawApiKeys">${(api.cles || []).map(k => `<article class="pieceJournal" data-openclaw-api-key="${esc(k.id)}"><b>Clé n°${esc(k.id)} · ${esc(dash(k.label))} · <span class="pieceTag">${esc(dash(k.statut))}</span></b><small>préfixe ${esc(dash(k.prefix))} · ${esc(countDash(k.nb_appels))} appel(s)${k.dernier_at ? ' · dernier ' + esc(whenDash(k.dernier_at)) + ' par ' + esc(dash(k.dernier_agent)) : ''} · créée ${esc(whenDash(k.at))}</small></article>`).join('') || '<p class="muted">Aucune clé API au coffre.</p>'}</div>
 
     <h4>WebChat · conversation réelle</h4>
     <form class="pieceForm" id="openclawWebchatForm">
@@ -600,6 +610,20 @@ if (typeof document !== 'undefined') {
     }
     const ocTelegram = e.target.closest('[data-openclaw-telegram]')
     if (ocTelegram) { e.preventDefault(); await postDroits('/openclaw/telegram/test', {}); return }
+    const ocApiKey = e.target.closest('[data-openclaw-apikey]')
+    if (ocApiKey) {
+      e.preventDefault()
+      const j = await postDroits('/openclaw/api/cles', { label: 'Clé API OpenAI-compatible' })
+      if (j?.cle) { piecesState.cleAffichee = { type: 'api', label: 'Clé API créée (au coffre)', cle: j.cle }; await refreshDroits() }
+      return
+    }
+    const ocHookTok = e.target.closest('[data-openclaw-webhook-token]')
+    if (ocHookTok) {
+      e.preventDefault()
+      const j = await postDroits('/openclaw/webhook/token', {})
+      if (j?.jeton) { piecesState.cleAffichee = { type: 'webhook', label: 'Jeton webhook créé (au coffre)', cle: j.jeton }; await refreshDroits() }
+      return
+    }
     const ocWebchat = e.target.closest('[data-openclaw-webchat]')
     if (ocWebchat) {
       e.preventDefault()

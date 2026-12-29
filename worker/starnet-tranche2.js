@@ -10,6 +10,8 @@ const TRANCHE2 = {
     { fournisseur: 'openai', portee: 'compte', libelle: 'OpenAI · clé par compte' },
     { fournisseur: 'google', portee: 'compte', libelle: 'Google · clé par compte' },
     { fournisseur: 'ollama-local', portee: 'local', libelle: 'Ollama local · sans clé' },
+    { fournisseur: 'idle-city-api', portee: 'api', libelle: 'API OpenAI-compatible · clé Bearer' },
+    { fournisseur: 'webhook', portee: 'webhook', libelle: 'Webhook entrant · jeton dédié' },
   ],
   applications: [],
 }

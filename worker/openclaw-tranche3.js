@@ -52,18 +52,17 @@ async function villeOpenClawEnsure(db) {
   // Migration douce pour les bases locales ouvertes avant l'ajout de la colonne.
   try { await sql(db, 'ALTER TABLE ville_openclaw_canaux ADD COLUMN dernier_agent TEXT').run() } catch {}
   const now = Date.now()
-  const ch = await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_canaux').first()
-  if (Number(ch?.n || 0) === 0) {
-    for (const c of villeOpenClawCanauxDef()) {
-      const coeur = c.coeur ? 1 : 0
-      let etat = 'debranche', detail = `Adaptateur ${c.label} non branché dans cette tranche : état réel débranché.`
-      if (c.code === 'webchat') { etat = 'branche'; detail = 'Canal cœur WebChat branché sur les conversations réelles des agents.' }
-      else if (c.code === 'a2a') { etat = 'branche'; detail = 'Canal cœur A2A branché : appels entre agents et réponses liées.' }
-      else if (c.code === 'telegram') { etat = 'debranche'; detail = 'Jeton Telegram absent : état débranché, envoi test —.' }
-      else if (c.code === 'reef') { etat = 'debranche'; detail = 'Adaptateur Reef non branché dans cette tranche.' }
-      await sql(db, 'INSERT OR IGNORE INTO ville_openclaw_canaux(code,label,coeur,etat,detail,maj) VALUES(?,?,?,?,?,?)',
-        c.code, c.label || c.code, coeur, etat, detail, now).run()
-    }
+  for (const c of villeOpenClawCanauxDef()) {
+    const coeur = c.coeur ? 1 : 0
+    let etat = 'debranche', detail = `Adaptateur ${c.label} non branché dans cette tranche : état réel débranché.`
+    if (c.code === 'webchat') { etat = 'branche'; detail = 'Canal cœur WebChat branché sur les conversations réelles des agents.' }
+    else if (c.code === 'a2a') { etat = 'branche'; detail = 'Canal cœur A2A branché : appels entre agents et réponses liées.' }
+    else if (c.code === 'telegram') { etat = 'debranche'; detail = 'Jeton Telegram absent : état débranché, envoi test —.' }
+    else if (c.code === 'api-openai') { etat = 'debranche'; detail = 'Aucune clé API au coffre : créez-en une (POST /api/ville/openclaw/api/cles).' }
+    else if (c.code === 'webhook') { etat = 'debranche'; detail = 'Jeton webhook non configuré : créez-le (POST /api/ville/openclaw/webhook/token).' }
+    else if (c.code === 'reef') { etat = 'debranche'; detail = 'Adaptateur Reef non branché dans cette tranche.' }
+    await sql(db, 'INSERT OR IGNORE INTO ville_openclaw_canaux(code,label,coeur,etat,detail,maj) VALUES(?,?,?,?,?,?)',
+      c.code, c.label || c.code, coeur, etat, detail, now).run()
   }
   return { ok: true }
 }
@@ -258,6 +257,7 @@ async function villeOpenClawA2A(db, env, body = {}) {
 async function villeOpenClawCanauxVue(db, env = null) {
   await villeOpenClawEnsure(db)
   await villeOpenClawTelegramEtat(db, env)
+  if (typeof villeOpenClawCanauxHorsAppEtat === 'function') await villeOpenClawCanauxHorsAppEtat(db, env)
   const rows = (await sql(db, 'SELECT * FROM ville_openclaw_canaux ORDER BY coeur DESC, code').all()).results || []
   const tgCfg = villeOpenClawTelegramConfig(env)
   const canaux = rows.map(r => {
@@ -574,6 +574,9 @@ async function villeOpenClawVue(db, env = null) {
   const pilotage = (await sql(db, 'SELECT * FROM ville_openclaw_pilotage ORDER BY cle').all()).results || []
   const compactions = (await sql(db, 'SELECT * FROM ville_openclaw_compactions ORDER BY id DESC LIMIT 8').all()).results || []
   const routinesVue = typeof villeOpenClawRoutinesVue === 'function' ? await villeOpenClawRoutinesVue(db, { runs: 12 }).catch(() => ({ routines: [], runs: [] })) : { routines: [], runs: [] }
+  const apiVue = typeof villeOpenClawApiClesVue === 'function' ? await villeOpenClawApiClesVue(db).catch(() => null) : null
+  const blocages = typeof villeOpenClawBlocagesVue === 'function' ? await villeOpenClawBlocagesVue(db).catch(() => []) : []
+  const webhookRow = canaux.canaux.find(c => c.code === 'webhook') || null
   const webchatRow = canaux.canaux.find(c => c.code === 'webchat')
   const webchatAgent = webchatRow?.dernier_agent || ''
   let webchatMessages = []
@@ -602,6 +605,7 @@ async function villeOpenClawVue(db, env = null) {
     a2a: { dernier_message: canaux.canaux.find(c => c.code === 'a2a')?.dernier_message ?? null, echanges: a2a },
     sessions, etapes: etapesRows.slice(0, 20).map(e => ({ ...e, ok: Number(e.ok) === 1 })), file, memoire, presence: presenceVue.presence, pilotage, compactions,
     routines: routinesVue.routines, routines_runs: routinesVue.runs,
+    api: apiVue, blocages, webhook: webhookRow ? { jeton_configure: webhookRow.etat === 'branche', detail: webhookRow.detail || null, dernier_at: webhookRow.dernier_at ?? null, dernier_agent: webhookRow.dernier_agent || null, endpoints: ['/hooks/agent', '/hooks/wake'] } : null,
   }
 }
 
@@ -886,6 +890,8 @@ async function villeOpenClawGet(db, pathname, env = null) {
   if (pathname === '/openclaw/presence') return await villeOpenClawPresenceVue(db)
   if (pathname === '/openclaw/compactions') return { ok: true, compactions: (await sql(db, 'SELECT * FROM ville_openclaw_compactions ORDER BY id DESC LIMIT 50').all()).results }
   if (pathname === '/openclaw/routines') return await villeOpenClawRoutinesVue(db)
+  if (pathname === '/openclaw/api/cles') return await villeOpenClawApiClesVue(db)
+  if (pathname === '/openclaw/blocages') return { ok: true, blocages: await villeOpenClawBlocagesVue(db) }
   if (pathname === '/openclaw/pilotage') return { ok: true, pilotage: (await sql(db, 'SELECT * FROM ville_openclaw_pilotage ORDER BY cle').all()).results }
   return null
 }
@@ -909,6 +915,8 @@ async function villeOpenClawPost(db, env, pathname, body = {}) {
   if (pathname === '/openclaw/elaguer') return wrap(await villeOpenClawElaguer(db, body))
   if (pathname === '/openclaw/piloter') return wrap(await villeOpenClawPiloter(db, body))
   if (pathname === '/openclaw/modele') return wrap(await villeOpenClawBasculerModele(db, body))
+  if (pathname === '/openclaw/api/cles') return wrap(await villeOpenClawApiCleCreer(db, body))
+  if (pathname === '/openclaw/webhook/token') return wrap(await villeOpenClawWebhookJetonCreer(db, body))
   if (pathname === '/openclaw/routines/tick') { const r = await villeOpenClawRoutinesTick(db, env, { at: Number.isFinite(body.at) ? body.at : Date.now(), max: body.max }); return wrap(r) }
   if (pathname === '/openclaw/routines') {
     const action = String(body.action || '').toLowerCase()
@@ -933,5 +941,8 @@ if (typeof globalThis !== 'undefined') {
     villeOpenClawPresenceVue, villeOpenClawVerifier, villeOpenClawGet, villeOpenClawPost,
     villeOpenClawRoutinesTick, villeOpenClawRoutineCreer, villeOpenClawRoutineLancer, villeOpenClawRoutinesVue,
     villeOpenClawRoutineModifier, villeRoutineDepuisTexte,
+    villeOpenClawApiCleCreer, villeOpenClawApiClesVue, villeOpenClawApiCleVerifier,
+    villeOpenClawWebhookJetonCreer, villeOpenClawWebhookVerifier, villeOpenClawCanauxHorsAppEtat,
+    villeOpenClawBlocagesVue, villeOpenAiRoute, villeOpenAiExecuter,
   }
 }

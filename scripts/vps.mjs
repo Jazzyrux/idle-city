@@ -119,6 +119,8 @@ setInterval(async()=>{
 if (process.env.EDICT_CYCLE_ON === '1') startEdictCycleLoop({request})
 // La ville STARNET avance côté serveur même sans navigateur ouvert (simulation déterministe, aucun appel d'IA).
 if (typeof worker.trumanTick === 'function') setInterval(() => { worker.trumanTick(DB).catch(() => {}) }, 15000)
+// Réveils programmés OpenClaw : toutes les 10 s, les routines dues lancent la vraie boucle d'outils et tracent leur passage.
+if (typeof worker.openclawRoutinesTick === 'function') { const tick = () => worker.openclawRoutinesTick(DB, services).catch(() => {}); setTimeout(tick, 5000); setInterval(tick, 10000) }
 let running=false
 if(process.env.ATLAS_AUTO==='1')setInterval(async()=>{
  if(running)return

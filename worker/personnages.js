@@ -606,7 +606,7 @@ async function villeApi(req, env, url) {
       const routines = typeof villeOpenClawRoutinesVue === 'function' ? await villeOpenClawRoutinesVue(db, { runs: 8 }).catch(() => ({ routines: [], runs: [] })) : { routines: [], runs: [] }
       return VILLE_JSON({ taches: tasks, approbations: approvals, routines: routines.routines || [], routines_runs: routines.runs || [] })
     }
-    { const starnet = await villeStarnetGet(db, pathname); if (starnet) return VILLE_JSON(starnet) }
+    { const starnet = await villeStarnetGet(db, pathname, env); if (starnet) return VILLE_JSON(starnet) }
     if (pathname === '/executions') {
       const executions = (await sql(db, 'SELECT * FROM ville_executions ORDER BY id DESC LIMIT 100').all()).results.map(e => ({ ...e, input: e.input ? JSON.parse(e.input) : null }))
       const livrables = (await sql(db, 'SELECT id,at,personnage,bureau,connector,query,summary,rows,run_id,file FROM ville_outputs ORDER BY id DESC LIMIT 50').all()).results
