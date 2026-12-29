@@ -70,7 +70,8 @@ export function ficheAgent(a, snap) {
         <h3>${badgeNature('simule')} Travail réel payé dans le jeu</h3>
         ${lignes([
           ['Salaires simulés reçus', `${esc(fmtPrix(a.salaireSimule?.total ?? 0))} · ${fmtNb(a.salaireSimule?.versements ?? 0)} versement(s)`],
-          ['Règle', 'chaque exécution réelle réussie verse un salaire simulé (pont réel → économie du jeu), tracé en base avec le modèle utilisé'],
+          ['Dotation du siège STARNET', `${esc(fmtPrix(a.dotationSimulee?.total ?? 0))} · ${fmtNb(a.dotationSimulee?.versements ?? 0)} versement(s) (caisse de production du quartier, chaque journée simulée)`],
+          ['Règle', 'chaque exécution réelle réussie verse un salaire simulé (pont réel → économie du jeu), tracé en base avec le modèle utilisé ; le siège STARNET verse aussi une dotation quotidienne aux agents actifs'],
         ])}
         ${(() => {
           const paie = (snap?.reel?.pont?.derniers || []).filter(x => x.agent === a.id).slice(0, 4)
@@ -85,7 +86,7 @@ export function ficheAgent(a, snap) {
           <div><b class="ok">${fmtPrix(a.budget.revenu ?? 0)}</b><span>revenus du travail réel</span></div>
           <div><b>${fmtPrix(a.budget.resteEffectif ?? 0)}</b><span>reste</span></div>
         </div>
-        <p class="trMuted">Plafond de base ${esc(fmtPrix(a.budget.plafond))} + salaires simulés gagnés aujourd’hui ${esc(fmtPrix(a.budget.revenu ?? 0))}. ${a.budget.bloque ? 'Plafond atteint : les nouvelles exécutions attendent.' : 'Exécutions autorisées.'}${(() => { const b = (snap?.reel?.budget?.bureaux || []).find(x => x.bureau === a.bureau); return b ? ` Bureau ${esc(b.label || b.bureau)} : dépensé ${esc(fmtPrix(b.depense))} / plafond effectif ${esc(fmtPrix(b.budgetEffectif ?? b.budget))} (revenus ${esc(fmtPrix(b.revenu ?? 0))}).` : '' })()}</p>
+        <p class="trMuted">Plafond de base ${esc(fmtPrix(a.budget.plafond))} + salaires et dotation du siège gagnés aujourd’hui ${esc(fmtPrix(a.budget.revenu ?? 0))}. ${a.budget.bloque ? 'Plafond atteint : les nouvelles exécutions attendent la reconstitution (journée simulée, revenus, dotation).' : 'Exécutions autorisées.'}${(() => { const b = (snap?.reel?.budget?.bureaux || []).find(x => x.bureau === a.bureau); return b ? ` Bureau ${esc(b.label || b.bureau)} : dépensé ${esc(fmtPrix(b.depense))} / plafond effectif ${esc(fmtPrix(b.budgetEffectif ?? b.budget))} (revenus ${esc(fmtPrix(b.revenu ?? 0))}).` : '' })()}</p>
       </section>` : ''}
       <section class="trBloc">
         <h3>Travail en cours et livrables</h3>
@@ -384,6 +385,7 @@ export function panneauReel(snap) {
       <div class="trKpis">
         ${kpi('exécutions payées', fmtNb(r.pont?.executionsPayees), 'travail réel confirmé')}
         ${kpi('salaires simulés versés', fmtPrix(r.pont?.salairesVerses ?? 0), 'monnaie simulée, jamais réelle')}
+        ${kpi('dotations du siège versées', fmtPrix(r.pont?.dotationsVersees ?? 0), 'caisse de production du quartier → agents actifs')}
       </div>
       ${(r.pont?.derniers || []).length ? `<ul class="trListe trExecs">${r.pont.derniers.slice(0, 8).map(p => `<li><strong>${esc(nomDe(p.agent))}</strong> · ${esc(fmtPrix(p.montant))} · exécution n°${esc(p.execution_id ?? '—')} · modèle ${esc(p.modele || 'non tracé')} · <small>${esc(fmtDate(p.at))}</small></li>`).join('')}</ul>` : '<p class="trMuted">Aucun salaire simulé versé pour l’instant : les prochaines exécutions réussies seront payées.</p>'}
     </section>

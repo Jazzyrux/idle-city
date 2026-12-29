@@ -74,9 +74,9 @@ test('Cahier · les lots 2 à 5 et leurs points existent ouverts dans la hiérar
     assert.ok(tasks.every(t => Number(t.lot) >= 2 && Number(t.lot) <= 5), 'chaque tâche porte son lot réel')
     assert.ok(subs.length === tasks.length * 2, 'chaque tâche a ses sous-tâches')
     const bc = backlogCounts()
-    assert.ok(bc.executable >= 45 && bc.nonExec >= 20, 'tâches exécutables et non exécutables séparées')
+    assert.ok(bc.executable >= 70 && bc.nonExec === 0, 'toutes les tâches du cahier ont un vérificateur réel')
     assert.equal(data.cahier.tachesExecutablesOuvertes, bc.executable, 'seules les tâches avec effet réel sont exécutables')
-    assert.equal(data.cahier.tachesNonExecutables, bc.nonExec, 'les tâches sans effet réel restent ouvertes avec raison')
+    assert.equal(data.cahier.tachesNonExecutables, 0, 'aucune tâche sans vérificateur réel : les 23 dernières sont branchées')
     assert.equal(data.cahier.fait, 0)
     // Les lignes existent bien en base, dans la table lue par la hiérarchie.
     const dbRows = f.DB.prepare("SELECT kind, COUNT(*) n FROM ville_backlog GROUP BY kind").all().results

@@ -45,7 +45,8 @@ async function villeOutboxDeposer(db, data = {}) {
   const path = await import('node:path')
   const bureau = String(data.bureau || 'mairie').trim() || 'mairie'
   const nom = villeOutboxSafeName(data.nom || 'livrable.txt')
-  const contenu = typeof data.contenu === 'string' ? data.contenu : String(data.contenu ?? '')
+  const binaire = data.contenu instanceof Uint8Array || (typeof Buffer !== 'undefined' && Buffer.isBuffer(data.contenu))
+  const contenu = binaire ? data.contenu : (typeof data.contenu === 'string' ? data.contenu : String(data.contenu ?? ''))
   const root = await villeOutboxRoot()
   const dir = path.join(root, villeDroitsSlug(bureau))
   fs.mkdirSync(dir, { recursive: true })
@@ -68,8 +69,10 @@ async function villeOutboxDeposer(db, data = {}) {
     fs.writeFileSync(tmp, contenu)
     fs.renameSync(tmp, file)
   }
-  const bytes = Buffer.byteLength(contenu, 'utf8')
-  const empreinte = await workHash(contenu)
+  const bytes = binaire ? contenu.length : Buffer.byteLength(contenu, 'utf8')
+  const empreinte = binaire
+    ? (await import('node:crypto')).createHash('sha256').update(contenu).digest('hex')
+    : await workHash(contenu)
   const type = villeOutboxType(nom, data.type)
   const at = Number.isFinite(data.at) ? data.at : Date.now()
   const fichier = villeDroitsSlug(bureau) + '/' + nom

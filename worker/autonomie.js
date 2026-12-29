@@ -151,7 +151,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
     tachesAgentsOuvertes: needs?.tachesOuvertes?.length || 0,
     sourcesNonIntegrees: needs?.sourcesNonIntegrees?.length || 0,
     tachesAReprendre: 0, tachesBloquees: 0, rhAffectationsPossibles: 0,
-    tachesBacklogOuvertes: 0, tachesBacklogExecutables: 0, tachesBacklogNonExecutables: 0,
+    tachesBacklogOuvertes: 0, tachesBacklogExecutables: 0, tachesBacklogNonExecutables: 0, tachesBacklogBloquees: 0,
     tachesHierarchieOuvertes: needs?.tachesHierarchieOuvertes || 0,
     profilsInutilises: 0, missionsSansAgent: 0, total: 0,
   }
@@ -160,6 +160,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
     out.tachesBacklogOuvertes = backlog.tachesOuvertes
     out.tachesBacklogExecutables = backlog.tachesExecutablesOuvertes
     out.tachesBacklogNonExecutables = backlog.tachesNonExecutables || 0
+    out.tachesBacklogBloquees = backlog.tachesBloquees || 0
   } catch {}
   const runSet = running || globalThis.__villeEdictEnCours || new Set()
   const rules = await villeEdictRules(db).catch(() => ({}))
@@ -197,9 +198,9 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
       out.rhAffectationsPossibles = out.profilsInutilises > 0 && out.missionsSansAgent > 0 ? Math.min(out.profilsInutilises, out.missionsSansAgent) : 0
     } catch {}
   }
-  // Les tâches du cahier sans vérificateur réel restent ouvertes avec leur raison :
-  // elles sont comptées pour l'affichage, jamais comme un travail actionnable.
-  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles + out.tachesBacklogExecutables
+  // Une tâche du cahier bloquée au plafond reste un travail réel en attente : elle compte
+  // dans le total pour que la boucle ne s'arrête jamais sur un 0 exécutable.
+  out.total = out.zonesEnAttente + out.tachesAgentsOuvertes + out.tachesAReprendre + out.tachesBloquees + out.rhAffectationsPossibles + out.tachesBacklogExecutables + out.tachesBacklogBloquees
   return out
 }
 

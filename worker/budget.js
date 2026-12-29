@@ -73,14 +73,14 @@ async function villeBudgetDepenseAgent(db, agentId, periode = null) {
 async function villeBudgetRevenuAgent(db, agentId, periode = null) {
   if (!agentId) return 0
   const p = periode || await villeBudgetPeriode(db)
-  const row = await villeSqlTry(() => sql(db, "SELECT COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte=? AND at>=? AND at<?", 'agent:' + agentId, p.debut, p.fin).first(), null)
+  const row = await villeSqlTry(() => sql(db, "SELECT COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie IN ('salaire_reel','dotation_reelle') AND compte=? AND at>=? AND at<?", 'agent:' + agentId, p.debut, p.fin).first(), null)
   return Math.max(0, Number(row?.m || 0))
 }
 // Le bureau est crédité du montant des salaires réels de ses agents : travail produit par l'équipe.
 async function villeBudgetRevenuBureau(db, bureau, periode = null) {
   if (!bureau) return 0
   const p = periode || await villeBudgetPeriode(db)
-  const rows = await villeSqlTry(() => sql(db, "SELECT compte, COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' AND at>=? AND at<? GROUP BY compte", p.debut, p.fin).all(), { results: [] })
+  const rows = await villeSqlTry(() => sql(db, "SELECT compte, COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie IN ('salaire_reel','dotation_reelle') AND compte LIKE 'agent:%' AND at>=? AND at<? GROUP BY compte", p.debut, p.fin).all(), { results: [] })
   let total = 0
   for (const r of rows.results || []) {
     const agentId = String(r.compte || '').slice(6)
@@ -180,7 +180,7 @@ async function villeBudgetVue(db) {
   const posteByAgent = new Map(postes.map(p => [p.agent, p]))
   const depBureau = new Map((await villeSqlTry(() => sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_depenses WHERE at>=? AND at<? GROUP BY bureau', periode.debut, periode.fin).all(), { results: [] })).results.map(r => [r.bureau, Number(r.c) || 0]))
   const depAgent = new Map((await villeSqlTry(() => sql(db, 'SELECT agent,COALESCE(SUM(cout),0) c FROM ville_depenses WHERE agent IS NOT NULL AND at>=? AND at<? GROUP BY agent', periode.debut, periode.fin).all(), { results: [] })).results.map(r => [r.agent, Number(r.c) || 0]))
-  const revRows = (await villeSqlTry(() => sql(db, "SELECT compte,COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' AND at>=? AND at<? GROUP BY compte", periode.debut, periode.fin).all(), { results: [] })).results || []
+  const revRows = (await villeSqlTry(() => sql(db, "SELECT compte,COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie IN ('salaire_reel','dotation_reelle') AND compte LIKE 'agent:%' AND at>=? AND at<? GROUP BY compte", periode.debut, periode.fin).all(), { results: [] })).results || []
   const revAgent = new Map(revRows.map(r => [String(r.compte || '').slice(6), Math.max(0, Number(r.m) || 0)]))
   const revBureau = new Map()
   for (const [agentId, montant] of revAgent) {
@@ -251,10 +251,15 @@ async function villeBudgetVue(db) {
   }))
   const pontAgg = (await villeSqlTry(() => sql(db, "SELECT COUNT(DISTINCT execution_id) n, COALESCE(SUM(CASE WHEN categorie='salaire_reel' AND compte LIKE 'agent:%' THEN montant ELSE 0 END),0) salaires, COALESCE(SUM(CASE WHEN categorie='salaire_reel' THEN montant ELSE 0 END),0) caisse FROM ville_economie WHERE circuit='pont_reel'").first(), null)) || {}
   const pontDerniers = (await villeSqlTry(() => sql(db, "SELECT at,compte,montant,execution_id,modele,libelle,ref FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' ORDER BY id DESC LIMIT 12").all(), { results: [] })).results || []
+  const dotAgg = (await villeSqlTry(() => sql(db, "SELECT COUNT(*) n, COALESCE(SUM(montant),0) total FROM ville_economie WHERE circuit='pont_reel' AND categorie='dotation_reelle' AND compte LIKE 'agent:%'").first(), null)) || {}
+  const dotDerniers = (await villeSqlTry(() => sql(db, "SELECT at,compte,montant,sim_jour,libelle FROM ville_economie WHERE circuit='pont_reel' AND categorie='dotation_reelle' AND compte LIKE 'agent:%' ORDER BY id DESC LIMIT 6").all(), { results: [] })).results || []
   const pontReel = {
     executionsPayees: Number(pontAgg.n || 0),
     salairesVerses: Math.round(Number(pontAgg.salaires || 0) * 100) / 100,
     caisseSolde: Math.round(Number(pontAgg.caisse || 0) * 100) / 100,
+    dotationsVersees: Math.round(Number(dotAgg.total || 0) * 100) / 100,
+    dotationsNombre: Number(dotAgg.n || 0),
+    dotationDerniers: dotDerniers.map(r => ({ at: r.at, agent: String(r.compte || '').slice(6), montant: Number(r.montant), sim_jour: r.sim_jour ?? null, libelle: r.libelle })),
     derniers: pontDerniers.map(r => ({ at: r.at, agent: String(r.compte || '').slice(6), montant: Number(r.montant), execution_id: r.execution_id ?? null, modele: r.modele || null, libelle: r.libelle, ref: r.ref || null })),
   }
   return {

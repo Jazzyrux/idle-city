@@ -34,13 +34,16 @@ const TRUMAN_ECO = {
   dotationNouveauMenage: 700,
   loyerMenage: 0.9, loyerCafe: 0.4, loyerBoutique: 0.4, loyerStarnet: 0.8, taxeLoyer: 0.25,
   achatBoutique: 0.82, tvaBoutique: 0.1,
-  impotLocalMenage: 0.79, transport: 0.3,
+  impotLocalMenage: 0.80, transport: 0.3,
   impotCafe: 0.93, impotBoutique: 0.4, impotStarnet: 0.4,
   entretienBailleur: 9.3,
   tvaRepas: 0.1, approRepasPrix: 1.0,
   pensionMarc: 2.75,
   dotationStarnetBase: 6.6, dotationStarnetPosteAnnexe: 2.7,
   salaireAnnexe: 2.7,
+  // Dotation du siège STARNET au travail réel des agents (par cycle, versée à la caisse de
+  // production réelle puis répartie chaque journée simulée sur les agents actifs, via le pont réel).
+  dotationTravailReel: 0.1,
 }
 const TRUMAN_POSTES_INITIAUX = [
   { id: 'cafe-cuisine', titre: 'Cuisinière du café', employeur: 'cafe', lieu: 'cafe', debut: 7 * 3600, fin: 19 * 3600, salaire: 2.7, occupePar: 'nora', source: 'initial' },
@@ -661,21 +664,12 @@ async function trumanPontReel(db, monde, now) {
 // budget de son agent et de son bureau est de nouveau disponible (journée simulée + revenus).
 async function trumanEconomieReprises(db, monde, now) {
   let rouverts = 0
-  const details = []
+  let details = []
   try {
-    const rows = (await sql(db, "SELECT id,agent,raison,bureau FROM ville_backlog WHERE etat='bloquee' AND raison IS NOT NULL AND (raison LIKE '%plafond%' OR raison LIKE '%budget%') ORDER BY id LIMIT 30").all()).results
-    for (const row of rows) {
-      const ctrl = await villeBudgetControle(db, { agent: row.agent || null, bureau: row.bureau || null })
-      if (ctrl.bloque) continue
-      const r = await sql(db, "UPDATE ville_backlog SET etat='ouverte',raison=NULL,updated=? WHERE id=? AND etat='bloquee'", now, row.id).run()
-      if (Number(r?.meta?.changes ?? 0) > 0) { rouverts++; details.push(row.id) }
-    }
-    const trows = (await sql(db, "SELECT id,agent,motif,bureau FROM ville_taches_agents WHERE etat='bloquee' AND motif IS NOT NULL AND (motif LIKE '%plafond%' OR motif LIKE '%budget%') ORDER BY id LIMIT 30").all()).results
-    for (const row of trows) {
-      const ctrl = await villeBudgetControle(db, { agent: row.agent || null, bureau: row.bureau || null })
-      if (ctrl.bloque) continue
-      const r = await sql(db, "UPDATE ville_taches_agents SET etat='planifiee',motif=NULL,maj=? WHERE id=? AND etat='bloquee'", now, row.id).run()
-      if (Number(r?.meta?.changes ?? 0) > 0) { rouverts++; details.push(row.id) }
+    if (typeof villeBacklogReprisesBudget === 'function') {
+      const r = await villeBacklogReprisesBudget(db, { at: now })
+      rouverts = r.rouverts || 0
+      details = r.details || []
     }
   } catch {}
   if (rouverts > 0) {
@@ -700,7 +694,44 @@ function trumanCompteLabel(compte, menages = null) {
     const m = (menages || []).find(x => x.id === id)
     return m?.nom || (id === 'lina' ? 'Lina' : id === 'nora' ? 'Nora' : id === 'sam' ? 'Sam' : id === 'theo' ? 'Théo' : id === 'ines' ? 'Inès' : id === 'marc' ? 'Marc' : id)
   }
-  return ({ cafe: 'Café Le Comptoir', boutique: 'Maison Lumen', bailleur: 'Bailleur Les Verrières', starnet: 'STARNET', ville: 'Ville · mairie et régie' })[c] || c
+  return ({ cafe: 'Café Le Comptoir', boutique: 'Maison Lumen', bailleur: 'Bailleur Les Verrières', starnet: 'STARNET', 'starnet:production': 'STARNET · caisse de production réelle (travail des agents)', ville: 'Ville · mairie et régie' })[c] || c
+}
+
+// Dotation quotidienne du siège STARNET au travail réel : la caisse de production réelle du
+// quartier (alimentée à chaque cycle par la dotation publique) verse une part à chaque agent
+// actif via le pont réel. L'écriture est idempotente par journée simulée.
+async function trumanDotationAgentsReels(db, monde, t, sim) {
+  const eco = monde.economie
+  const cyclesParJour = Math.round(86400000 / TRUMAN_ECO_CYCLE_MS)
+  const total = trumanRound2(TRUMAN_ECO.dotationTravailReel * cyclesParJour)
+  const chars = await getPersonnages(db).catch(() => [])
+  const actifs = (chars || []).filter(c => c && c.id && c.retire !== true && c.actif !== false)
+  const n = actifs.length
+  eco.dernierJourDotation = sim.jour
+  if (total <= 0 || !n) return 0
+  const part = Math.floor((total / n) * 100) / 100
+  if (part <= 0) return 0
+  const totalPaye = trumanRound2(part * n)
+  const meta = JSON.stringify({ jour: sim.jour, agents: n, part, total: totalPaye, source: 'starnet:production' })
+  const libelle = `Dotation du siège STARNET · travail réel · jour ${sim.jour} · ${part.toFixed(2)} ₳ par agent actif (${n} agents)`
+  let ecrites = 0
+  for (const c of actifs) {
+    const r = await sql(db, `INSERT OR IGNORE INTO ville_economie(at,sim_jour,sim_secondes,circuit,compte,categorie,libelle,montant,ref,modele,meta,cle)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+      t, sim.jour, sim.simSecondes, 'pont_reel', 'agent:' + c.id, 'dotation_reelle', libelle, part, 'dotation:jour:' + sim.jour, null, meta, `dotation:jour:${sim.jour}:agent:${c.id}`).run()
+    ecrites += Number(r?.meta?.changes ?? r?.changes ?? 0)
+  }
+  if (ecrites > 0) {
+    await sql(db, `INSERT OR IGNORE INTO ville_economie(at,sim_jour,sim_secondes,circuit,compte,categorie,libelle,montant,ref,modele,meta,cle)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+      t, sim.jour, sim.simSecondes, 'pont_reel', 'starnet:production', 'dotation_reelle', `Sortie de la caisse de production réelle · dotation jour ${sim.jour} (${n} agents)`, -totalPaye, 'dotation:jour:' + sim.jour, null, meta, `dotation:jour:${sim.jour}:caisse`).run()
+    await trumanEvent(db, {
+      at: t, simSecondes: sim.simSecondes, type: 'economie.dotation_reel', nature: 'simule', acteur: 'starnet',
+      texte: `Dotation du siège STARNET au travail réel · jour ${sim.jour} : ${totalPaye.toFixed(2).replace('.', ',')} ₳ versés depuis la caisse de production du quartier à ${n} agents actifs (${part.toFixed(2).replace('.', ',')} ₳ chacun)`,
+      cle: `dotation:reel:${sim.jour}`, meta: { jour: sim.jour, agents: n, part, total: totalPaye, table: 'ville_economie', circuit: 'pont_reel', categorie: 'dotation_reelle' },
+    })
+  }
+  return ecrites
 }
 
 function trumanMenages(monde) {
@@ -837,8 +868,11 @@ async function trumanCycleEconomique(db, monde, t) {
   }
   // 1. Dotation publique de STARNET : services numériques + postes de l'annexe pourvus (versée avant les salaires).
   const annexePourvus = (monde.postes || []).filter(p => p.source === 'annexe' && p.occupePar).length
-  const dotation = trumanRound2(TRUMAN_ECO.dotationStarnetBase + annexePourvus * TRUMAN_ECO.dotationStarnetPosteAnnexe)
-  if (dotation > 0) await payer({ de: 'ville', vers: 'starnet', montant: dotation, categorie: 'dotation_service', libelle: `Dotation services numériques${annexePourvus ? ` + annexe (${annexePourvus} poste(s))` : ''}`, cle: `eco:${cycleNum}:dotation-starnet`, typeImpaye: 'Dotation impayée' })
+  const dotation = trumanRound2(TRUMAN_ECO.dotationStarnetBase + annexePourvus * TRUMAN_ECO.dotationStarnetPosteAnnexe + TRUMAN_ECO.dotationTravailReel)
+  if (dotation > 0) await payer({ de: 'ville', vers: 'starnet', montant: dotation, categorie: 'dotation_service', libelle: `Dotation services numériques${annexePourvus ? ` + annexe (${annexePourvus} poste(s))` : ''} + travail réel des agents (${TRUMAN_ECO.dotationTravailReel.toFixed(2)} ₳)`, cle: `eco:${cycleNum}:dotation-starnet`, typeImpaye: 'Dotation impayée' })
+  // 1 bis. Le siège STARNET verse la dotation de travail réel à sa caisse de production réelle :
+  // la dépense sort du compte STARNET du quartier, le pont réel la répartit ensuite sur les agents.
+  if (TRUMAN_ECO.dotationTravailReel > 0) await payer({ de: 'starnet', vers: 'starnet:production', montant: TRUMAN_ECO.dotationTravailReel, categorie: 'dotation_travail_reel', libelle: 'Dotation du siège STARNET au travail réel des agents (caisse de production)', cle: `eco:${cycleNum}:dotation-travail-reel`, typeImpaye: 'Dotation travail réel impayée' })
   // 2. Salaires lissés : chaque poste pourvu est payé à chaque cycle ; un impayé rend l'employé absent de son service.
   for (const poste of monde.postes || []) {
     if (!poste.occupePar) continue
@@ -940,6 +974,8 @@ async function trumanCycleEconomique(db, monde, t) {
     cle: `eco:cycle:${cycleNum}`,
     meta: { cycle: cycleNum, flux: ctx.flux, impayes: ctx.impayes, totaux: ctx.totaux, postes: { total: (monde.postes || []).length, pourvus: (monde.postes || []).filter(p => p.occupePar).length }, residents: (monde.residents || []).length },
   })
+  // 10. Dotation quotidienne du siège STARNET aux agents réels (pont réel), une fois par journée simulée.
+  if (sim.jour > (eco.dernierJourDotation || 0)) await trumanDotationAgentsReels(db, monde, t, sim).catch(() => 0)
   eco.cycles = cycleNum
   eco.dernierCycle = t
   eco.impayes = (eco.impayes || 0) + ctx.impayes
@@ -1028,6 +1064,7 @@ async function trumanEconomieVue(db, monde, now) {
     { id: 'boutique', label: 'Maison Lumen (entreprise)', type: 'entreprise' },
     { id: 'bailleur', label: 'Bailleur Les Verrières', type: 'entreprise' },
     { id: 'starnet', label: 'STARNET (siège + annexe)', type: 'entreprise' },
+    { id: 'starnet:production', label: 'STARNET · caisse de production réelle (travail des agents, transit pont)', type: 'entreprise' },
     { id: 'ville', label: 'Ville · mairie et régie (simulée)', type: 'ville' },
   ]
   const comptes = comptesDef.map(c => {
@@ -1407,8 +1444,17 @@ async function trumanReel(db, now) {
   try {
     for (const r of (await sql(db, "SELECT agent, titre FROM ville_taches_agents WHERE etat='en_cours' ORDER BY id DESC LIMIT 50").all()).results) if (!tachesActives.has(r.agent)) tachesActives.set(r.agent, r.titre)
   } catch {}
-  let pontParAgent = new Map(), pontDerniers = [], pontTotal = { executions: 0, salaires: 0 }
+  let pontParAgent = new Map(), pontDerniers = [], pontTotal = { executions: 0, salaires: 0, dotations: 0 }
+  let pontDotParAgent = new Map(), pontDotationDerniers = []
   try {
+    for (const r of (await sql(db, "SELECT compte, COUNT(*) n, COALESCE(SUM(montant),0) total FROM ville_economie WHERE circuit='pont_reel' AND categorie='dotation_reelle' AND compte LIKE 'agent:%' GROUP BY compte").all()).results) {
+      const total = Math.round(Number(r.total || 0) * 100) / 100
+      pontDotParAgent.set(String(r.compte || '').slice(6), { versements: Number(r.n || 0), total })
+      pontTotal.dotations = Math.round((pontTotal.dotations + total) * 100) / 100
+    }
+    for (const r of (await sql(db, "SELECT at,compte,montant,sim_jour,libelle FROM ville_economie WHERE circuit='pont_reel' AND categorie='dotation_reelle' AND compte LIKE 'agent:%' ORDER BY id DESC LIMIT 6").all()).results) {
+      pontDotationDerniers.push({ at: r.at, agent: String(r.compte || '').slice(6), montant: Number(r.montant), sim_jour: r.sim_jour ?? null, libelle: r.libelle })
+    }
     for (const r of (await sql(db, "SELECT compte, COUNT(*) n, COALESCE(SUM(montant),0) total FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' GROUP BY compte").all()).results) {
       pontParAgent.set(String(r.compte || '').slice(6), { versements: Number(r.n || 0), total: Math.round(Number(r.total || 0) * 100) / 100 })
     }
@@ -1461,6 +1507,7 @@ async function trumanReel(db, now) {
       derniereExecution: last ? { id: last.id, kind: last.kind, tool: last.tool, ok: Boolean(last.ok), at: last.at, ms: last.ms, cout: last.cout ?? null, budgetBloque: Boolean(last.budget_bloque), sortie: String(last.output || '').slice(0, 600) } : null,
       tacheActive, outbox: { total: Number(ob.n || 0), dernierAt: ob.dernier || null },
       salaireSimule: pontParAgent.get(a.id) || { versements: 0, total: 0 },
+      dotationSimulee: pontDotParAgent.get(a.id) || { versements: 0, total: 0 },
       activiteRepresentee: last ? trumanActiviteExec(last) : 'au poste, sans exécution enregistrée',
       libelle: 'Activité réelle issue de la base ; position et apparence sont une représentation.',
     }
@@ -1524,7 +1571,7 @@ async function trumanReel(db, now) {
       outbox: outboxTotal, livraisons: livraisonsTotal,
     },
     agents, missions, dernieresExecutions,
-    pont: { executionsPayees: pontTotal.executions, salairesVerses: pontTotal.salaires, derniers: pontDerniers },
+    pont: { executionsPayees: pontTotal.executions, salairesVerses: pontTotal.salaires, dotationsVersees: pontTotal.dotations, derniers: pontDerniers, dotationsDernieres: pontDotationDerniers },
     outbox: { total: outboxTotal, dernier: dernierOutbox ? { id: dernierOutbox.id, nom: dernierOutbox.nom, agent: dernierOutbox.agent, nomAgent: nomDe(dernierOutbox.agent), bureau: dernierOutbox.bureau, fichier: dernierOutbox.fichier, at: dernierOutbox.at } : null },
   }
 }
@@ -1700,7 +1747,7 @@ if (typeof globalThis !== 'undefined') {
     villeTrumanTick, villeTrumanTickCorps, trumanVerrouAcquerir, trumanVerrouLiberer, trumanProprietaire,
     villeEconomiePayerTravail, trumanModeleExec, trumanPontReel, trumanEconomieReprises, trumanEtatParDefaut,
     trumanSim, TRUMAN_VERROU_BAIL_MS,
-    trumanEcoAssurer, trumanCycleEconomique, trumanEconomieVue, trumanEtatsService, trumanCafeVendre, trumanEcoSolde, trumanMenages,
+    trumanEcoAssurer, trumanCycleEconomique, trumanEconomieVue, trumanEtatsService, trumanCafeVendre, trumanEcoSolde, trumanMenages, trumanDotationAgentsReels,
     trumanPostesAnnexeCreer, TRUMAN_ECO, TRUMAN_ECO_CYCLE_MS, trumanPlacesVue, trumanNpcListe,
   }
 }

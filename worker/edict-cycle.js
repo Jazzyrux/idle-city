@@ -117,6 +117,13 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     // Reprise après redémarrage : tout cycle resté « en_cours » d'un processus arrêté est clos.
     await sql(db, "UPDATE ville_autonomie_cycles SET statut='interrompu', fin=COALESCE(fin,?), resume=COALESCE(resume,'Cycle interrompu avant redémarrage') WHERE statut='en_cours'", started).run()
 
+    // Reprise datée des tâches bloquées au plafond/budget : dès que le budget est reconstitué
+    // (journée simulée, revenus du travail réel, dotation du siège), la tâche redevient actionnable.
+    let repriseBudget = { rouverts: 0, details: [] }
+    if (typeof villeBacklogReprisesBudget === 'function') {
+      try { repriseBudget = await villeBacklogReprisesBudget(db, { at: started }) } catch {}
+    }
+
     // Mesure réelle du besoin AVANT toute écriture de passe : si rien n'est actionnable,
     // la passe s'arrête là. Seuls les compteurs et l'arrêt daté sont persistés, jamais
     // de constat de remplissage, de notation ou de message.
@@ -128,6 +135,38 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const fileOuvertes = Number(fileHierarchie.ouvertes) || 0
     const filePlanifiees = (Number(fileHierarchie.planifiees) || 0) + (Number(fileHierarchie.sousTachesPlanifiees) || 0)
     const fileExecutables = Number(fileHierarchie.executables) || 0
+    if (repriseBudget.rouverts > 0) {
+      const isoReprise = new Date(started).toISOString()
+      await villeAutonomieLog(db, {
+        cycle: null, at: started, acteur: 'zhongshu', categorie: 'cahier', action: 'reprise_budget',
+        cible: 'cahier:backlog', cible_label: 'Tâches du cahier bloquées au budget',
+        motif: `Reprise datée ${isoReprise} : ${repriseBudget.rouverts} tâche(s) bloquée(s) au plafond ou au budget rouverte(s) — budget reconstitué (journée simulée et revenus du travail réel) : ${repriseBudget.details.slice(0, 5).join(', ')}.`,
+        declencheur: { rouverts: repriseBudget.rouverts, ids: repriseBudget.details.slice(0, 10), at: started },
+        avant: { bloquees: repriseBudget.rouverts }, apres: { rouvertes: repriseBudget.rouverts },
+        effet: { rouvertes: repriseBudget.rouverts },
+      }).catch(() => null)
+    }
+    // Aucune tâche exécutable mais des tâches réelles restent ouvertes : la boucle ne s'arrête pas,
+    // elle signale le blocage daté et reprend dès qu'une tâche redevient exécutable.
+    const rienDAutre = !actionnables.zonesEnAttente && !actionnables.tachesAgentsOuvertes && !actionnables.tachesAReprendre && !actionnables.tachesBloquees && !actionnables.rhAffectationsPossibles
+    if (!actionnables.total && actionnables.tachesBacklogNonExecutables > 0) {
+      const n = actionnables.tachesBacklogNonExecutables
+      const compteurs = await villeAutonomieCompteurs(db)
+      return {
+        ok: true, nothing: false, sansEffet: false, passe: 'attente_verif', arret: null, compteurs, actionnable: { ...actionnables },
+        message: `Le ${new Date(started).toISOString()} : ${n} tâche(s) du cahier restent ouvertes sans vérificateur branché — la boucle reste active et le signale comme blocage daté (aucun arrêt sur un 0 exécutable).`,
+      }
+    }
+    if (!actionnables.tachesBacklogExecutables && actionnables.tachesBacklogBloquees > 0 && rienDAutre) {
+      const rows = (await sql(db, "SELECT id,raison,updated FROM ville_backlog WHERE kind='tache' AND etat='bloquee' ORDER BY updated LIMIT 5").all()).results || []
+      const premier = rows[0] || null
+      const compteurs = await villeAutonomieCompteurs(db)
+      return {
+        ok: true, nothing: false, sansEffet: false, passe: 'attente_budget', bloque: true, arret: null, compteurs, actionnable: { ...actionnables },
+        tachesBloquees: rows.map(r => ({ id: r.id, raison: r.raison, depuis: r.updated })),
+        message: `Blocage daté ${new Date(started).toISOString()} : ${actionnables.tachesBacklogBloquees} tâche(s) du cahier en attente de budget, aucune exécutable pour l'instant.${premier?.raison ? ' Dernier blocage : ' + premier.raison : ''} Reprise automatique dès que le plafond est reconstitué (journée simulée ou revenus du travail réel) — la boucle reste active.`,
+      }
+    }
     if (!actionnables.total) {
       const declencheur = {
         ...actionnables, zones: plan.zones, pays: plan.countries.length, themes: plan.themes.length,
@@ -138,7 +177,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       const motifSansEffet = `zones en attente ${plan.pending.length}, mesures manquantes ${plan.pending.reduce((n, e) => n + (e.missing?.length || 0), 0)}, sources non intégrées ${needs.sourcesNonIntegrees.length}, tâches d’agent ouvertes ${needs.tachesOuvertes.length}, tâches à reprendre ${actionnables.tachesAReprendre}, tâches bloquées actionnables ${actionnables.tachesBloquees}, affectations RH possibles ${actionnables.rhAffectationsPossibles}, ${fileOuvertes} tâche(s) ouverte(s) et ${filePlanifiees} planifiée(s) dans la hiérarchie dont ${fileExecutables} exécutable(s), tâches du cahier ouvertes ${actionnables.tachesBacklogOuvertes || 0} dont ${actionnables.tachesBacklogExecutables || 0} exécutable(s) et ${actionnables.tachesBacklogNonExecutables || 0} sans effet réel`
       const resteNonExecutables = Number(actionnables.tachesBacklogNonExecutables || 0)
       const complet = !plan.pending.length && !needs.sourcesNonIntegrees.length && !actionnables.tachesAgentsOuvertes && !actionnables.tachesAReprendre && !actionnables.tachesBloquees && !actionnables.rhAffectationsPossibles && !actionnables.tachesBacklogExecutables
-      const msgComplet = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.zones} zones dans ${plan.countries.length} pays (${plan.countries.join(', ')}) et ${plan.themes.length} thèmes (${plan.themes.join(', ')}) balayés — sources ${plan.files.join(' ; ')}, relevés du ${plan.dates.join(', ')}. Toutes les zones et tous les thèmes découverts sont déjà livrés ; aucun compteur interne produit.${resteNonExecutables ? ` ${resteNonExecutables} tâche(s) du cahier restent ouvertes sans effet réel, avec leur raison explicite : elles ne sont pas exécutables.` : ''}`
+      const msgComplet = `Rien de neuf trouvé le ${new Date().toISOString().slice(0, 10)} : ${plan.zones} zones dans ${plan.countries.length} pays (${plan.countries.join(', ')}) et ${plan.themes.length} thèmes (${plan.themes.join(', ')}) balayés — sources ${plan.files.join(' ; ')}, relevés du ${plan.dates.join(', ')}. Toutes les zones et tous les thèmes découverts sont déjà livrés ; aucun compteur interne produit.${resteNonExecutables ? ` ${resteNonExecutables} tâche(s) du cahier restent ouvertes sans vérificateur branché.` : ''}`
       const msgBase = complet ? msgComplet : `Passe sans effet : ${motifSansEffet}.`
       const arretAvant = await villeAutonomieGetEtat(db, 'boucle_arret', null)
       if (arretAvant?.active) {

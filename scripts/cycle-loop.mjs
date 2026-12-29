@@ -2,9 +2,11 @@
 // Strictement pilotée par EDICT_CYCLE_ON=1 : sans cette variable, aucun minuteur n'est posé.
 // Intervalle court et réel (EDICT_CYCLE_MS, 15 s par défaut), journalisé à chaque tour.
 // Après un cycle qui a livré du travail neuf, le suivant part au plus tôt (15 s), jamais en rafale.
-// Si le serveur décide l'arrêt automatique après des passes sans effet, plus aucune passe n'est planifiée.
+// Si le serveur signale un arrêt automatique après des passes sans effet, le minuteur passe en veille
+// longue (AUTONOMIE_VEILLE_MS) : il continue de sonder le serveur et reprend seul dès qu'un travail réel réapparaît.
 // Quand tous les fournisseurs d'inférence sont épuisés, le cycle attend au moins 30 s avant de réessayer.
 export const INFERENCE_EXHAUSTED_RETRY_MS = 30000
+export const AUTONOMIE_VEILLE_MS = 300000
 
 export function cycleNextDelayMs(out, error, cycleMs) {
   const text = [out?.error, out?.message, out?.rapport, error?.message].filter(Boolean).join(' ')
@@ -15,12 +17,13 @@ export function cycleNextDelayMs(out, error, cycleMs) {
   return { nextMs, exhausted }
 }
 
-export function startEdictCycleLoop({ request, log = console.log, logError = console.error, initialDelayMs = 8000, enabled = process.env.EDICT_CYCLE_ON === '1' } = {}) {
+export function startEdictCycleLoop({ request, log = console.log, logError = console.error, initialDelayMs = 8000, veilleMs = AUTONOMIE_VEILLE_MS, enabled = process.env.EDICT_CYCLE_ON === '1' } = {}) {
   if (!enabled) {
     log('[cycle] désactivé : EDICT_CYCLE_ON=1 requis, aucune passe planifiée')
     return () => {}
   }
   const cycleMs = Math.max(15000, Number(process.env.EDICT_CYCLE_MS) || 15000)
+  const veille = Math.max(1, Number(veilleMs) || AUTONOMIE_VEILLE_MS)
   let cycling = false, timer = null, stopped = false
   async function tick() {
     if (cycling || stopped) return
@@ -35,12 +38,12 @@ export function startEdictCycleLoop({ request, log = console.log, logError = con
       cycling = false
       const at = new Date().toISOString()
       const arret = out?.arret && out.arret.active !== false ? out.arret : null
-      if (arret) stopped = true
-      const { nextMs, exhausted } = cycleNextDelayMs(out, error, cycleMs)
+      const { nextMs: nextBase, exhausted } = cycleNextDelayMs(out, error, cycleMs)
+      const nextMs = arret && !error ? veille : nextBase
       if (error) logError(`[cycle ${at}] erreur après ${Date.now() - started} ms : ${String(error?.message || error)}${exhausted ? ' · fournisseurs épuisés, repos avant nouvel essai' : ''} · prochain dans ${Math.round(nextMs / 1000)} s`)
       else {
         const c = out.compteurs || {}
-        log(`[cycle ${at}] tâche n°${out.tache ?? '—'} · ${out.sansEffet ? 'passe sans effet' : (out.nothing ? 'rien de neuf côté sources' : 'travail réel')} · ${out.livraisons?.length || 0} mesure(s) · ${out.travaux?.length || 0} livraison(s) de bureau · ${out.travail?.agents || 0} agent(s) · ${out.autonome?.decisions ?? '—'} décision(s) · passes utiles ${c.passesUtiles ?? '—'} / sans effet ${c.passesSansEffet ?? '—'} · ${Date.now() - started} ms${stopped ? ' · boucle arrêtée automatiquement, aucune nouvelle passe planifiée' : ` · prochain dans ${Math.round(nextMs / 1000)} s`}${exhausted ? ' · fournisseurs épuisés, repos avant nouvel essai' : ''}`)
+        log(`[cycle ${at}] tâche n°${out.tache ?? '—'} · ${out.sansEffet ? 'passe sans effet' : (out.nothing ? 'rien de neuf côté sources' : 'travail réel')} · ${out.livraisons?.length || 0} mesure(s) · ${out.travaux?.length || 0} livraison(s) de bureau · ${out.travail?.agents || 0} agent(s) · ${out.autonome?.decisions ?? '—'} décision(s) · passes utiles ${c.passesUtiles ?? '—'} / sans effet ${c.passesSansEffet ?? '—'} · ${Date.now() - started} ms${arret ? ` · boucle arrêtée automatiquement (${arret.motif ? String(arret.motif).slice(0, 180) : 'passes sans effet'}) · veille ${Math.round(nextMs / 1000)} s, reprise automatique si un travail réel réapparaît` : ` · prochain dans ${Math.round(nextMs / 1000)} s`}${exhausted ? ' · fournisseurs épuisés, repos avant nouvel essai' : ''}`)
       }
       clearTimeout(timer)
       if (!stopped) timer = setTimeout(tick, nextMs)

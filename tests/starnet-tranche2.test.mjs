@@ -33,7 +33,7 @@ function fixture() {
   return { DB, env, dir, get, post, cleanup }
 }
 
-test('Cahier · les tâches exécutables produisent un résultat réel dans l’OUTBOX, les tâches sans effet restent ouvertes avec leur raison', async () => {
+test('Cahier · toutes les tâches exécutables (y compris les 23 de la tranche 4) produisent un résultat réel dans l’OUTBOX', async () => {
   const f = fixture()
   try {
     await f.get('/api/ville/droits')
@@ -45,10 +45,10 @@ test('Cahier · les tâches exécutables produisent un résultat réel dans l’
       const items = String(point.label || '').split(/\s*;\s*/).filter(Boolean)
       for (let i = 0; i < items.length; i++) {
         if (point.verifs?.[String(i)]) expected++
-        else { nonExec++; assert.ok(point.raisons?.[String(i)], 'raison explicite présente : ' + items[i]) }
+        else nonExec++
       }
     }
-    assert.ok(expected >= 45 && nonExec >= 20, 'tâches exécutables et non exécutables séparées : ' + expected + '/' + nonExec)
+    assert.ok(expected >= 70 && nonExec === 0, 'tâches exécutables et non exécutables séparées : ' + expected + '/' + nonExec)
     const list = await hooks.villeBacklogActionnables(f.DB)
     assert.equal(list.length, expected)
     assert.ok(list.every(t => t.verif && t.executable === 1))
@@ -81,11 +81,10 @@ test('Cahier · les tâches exécutables produisent un résultat réel dans l’
     const stats = await hooks.villeBacklogStats(f.DB)
     assert.equal(stats.fait, expected)
     assert.equal(stats.tachesExecutablesOuvertes, 0)
-    assert.equal(stats.tachesNonExecutables, nonExec)
-    assert.equal(stats.tachesAvecRaison, nonExec)
+    assert.equal(stats.tachesNonExecutables, 0)
+    assert.equal(stats.tachesAvecRaison, 0)
     const restantes = f.DB.prepare("SELECT executable,verif,raison FROM ville_backlog WHERE kind='tache' AND etat='ouverte'").all().results
-    assert.equal(restantes.length, nonExec)
-    assert.ok(restantes.every(r => Number(r.executable) === 0 && !r.verif && r.raison && r.raison.length > 10), 'tâches sans effet réel non exécutables avec raison')
+    assert.equal(restantes.length, 0, 'plus aucune tâche ouverte : les 23 dernières sont closes par un vérificateur réel')
     // Les tables créées par la tranche 2 et la tranche 3 sont réellement remplies par les vérificateurs.
     const count = q => f.DB.prepare(q).first().n
 

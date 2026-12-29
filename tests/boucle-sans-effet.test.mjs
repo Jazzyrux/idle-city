@@ -193,7 +193,7 @@ test('Boucle · enchaîne plus de dix passes utiles sur le cahier sans jamais at
     assert.equal(stats.fait, 12)
     assert.equal(stats.tachesExecutablesOuvertes, stats.executableTotal - 12)
     assert.ok(stats.tachesExecutablesOuvertes > 0, 'le cahier n’est pas fini : il reste des tâches exécutables réelles')
-    assert.ok(stats.tachesNonExecutables > 0, 'les tâches sans effet réel restent ouvertes et comptées à part')
+    assert.equal(stats.tachesNonExecutables, 0, 'toutes les tâches du cahier ont un vérificateur réel')
     assert.ok(stats.tachesOuvertes > 0, 'le cahier n’est pas fini : il reste un besoin réel')
     assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='executer_tache'").first().n === 12)
     const lastProof = JSON.parse(f.DB.prepare('SELECT preuve FROM ville_backlog WHERE kind=? AND etat=? ORDER BY fin DESC LIMIT 1').bind('tache', 'terminee').first().preuve)
@@ -237,7 +237,7 @@ test('Boucle · une passe utile compte en base et ne note que les agents avec li
   } finally { f.cleanup() }
 })
 
-test('Boucle · le minuteur réel s’arrête de lui-même quand le serveur signale l’arrêt automatique', async () => {
+test('Boucle · le minuteur réel passe en veille après un arrêt signalé et reprend seul dès qu’un travail réel réapparaît', async () => {
   const previous = process.env.EDICT_CYCLE_ON
   try {
     process.env.EDICT_CYCLE_ON = '1'
@@ -246,16 +246,82 @@ test('Boucle · le minuteur réel s’arrête de lui-même quand le serveur sign
     const stop = startEdictCycleLoop({
       request: async () => {
         calls++
-        return { ok: true, status: 200, json: async () => ({ ok: true, nothing: true, sansEffet: true, arret: { active: true, motif: 'Boucle arrêtée le 2026-12-28T10:00:00.000Z après 3 passes sans effet.' }, compteurs: { passesUtiles: 0, passesSansEffet: 3 } }) }
+        const body = calls <= 2
+          ? { ok: true, nothing: true, sansEffet: true, arret: { active: true, motif: 'Boucle arrêtée le 2026-12-28T10:00:00.000Z après 3 passes sans effet.' }, compteurs: { passesUtiles: 0, passesSansEffet: 3 } }
+          : { ok: true, nothing: false, sansEffet: false, livraisons: [{ id: 'reprise' }], compteurs: { passesUtiles: 1, passesSansEffet: 3 } }
+        return { ok: true, status: 200, json: async () => body }
       },
-      log: m => logs.push(String(m)), logError: m => logs.push(String(m)), initialDelayMs: 1,
+      log: m => logs.push(String(m)), logError: m => logs.push(String(m)), initialDelayMs: 1, veilleMs: 5,
     })
-    await new Promise(r => setTimeout(r, 80))
-    assert.equal(calls, 1, 'aucune nouvelle passe planifiée après l’arrêt décidé par le serveur')
+    await new Promise(r => setTimeout(r, 120))
+    assert.ok(calls >= 3, 'le minuteur ne s’arrête plus pour de bon : il sonde en veille puis reprend dès qu’un travail réel revient (' + calls + ' passes)')
     assert.ok(logs.some(l => /boucle arrêtée automatiquement/.test(l)), 'arrêt journalisé')
+    assert.ok(logs.some(l => /veille .* reprise automatique/.test(l)), 'veille et reprise automatique journalisées')
+    assert.ok(logs.some(l => /travail réel/.test(l)), 'la passe de reprise est journalisée comme un travail réel')
     stop()
   } finally {
     if (previous == null) delete process.env.EDICT_CYCLE_ON
     else process.env.EDICT_CYCLE_ON = previous
   }
+})
+
+test('Boucle · une tâche du cahier bloquée au plafond ne fait plus s’arrêter la boucle : blocage daté, reprise dès budget reconstitué', async () => {
+  const f = fixture()
+  try {
+    await seedFullCoverage(f)
+    const now = Date.now()
+    f.DB.prepare("INSERT INTO ville_backlog(id,parent,kind,rang,lot,label,bureau,agent,tache,etat,executable,verif,created,updated,raison) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind('cahier:test:plafond', 'cahier:lot:2', 'tache', 1, 2, 'Tâche du cahier bloquée au plafond', 'bases', 'gongbu', 999001, 'bloquee', 1, 'starnet_budget', now, now, 'Bloquée le 2026-12-28T23:49:56.000Z : Exécution arrêtée : plafond de l\'agent atteint (100/100 ₳, exécution à 1 ₳).').run()
+    f.DB.prepare("INSERT INTO ville_edict_regles(cle,valeur) VALUES('plafondAgent','0') ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").run()
+    const c1 = await f.cycle()
+    assert.equal(c1.passe, 'attente_budget')
+    assert.equal(c1.bloque, true)
+    assert.equal(c1.arret, null, 'aucun arrêt de la boucle sur un 0 exécutable')
+    assert.equal(c1.compteurs.passesSansEffet, 0, 'aucune passe sans effet comptée')
+    assert.match(c1.message, /Blocage daté .*plafond/i)
+    assert.ok(Array.isArray(c1.tachesBloquees) && c1.tachesBloquees.some(t => /plafond/.test(t.raison || '')), 'blocage daté lisible')
+    const c2 = await f.cycle()
+    assert.equal(c2.compteurs.passesSansEffet, 0)
+    assert.equal(c2.arret, null)
+    assert.equal(c2.compteurs.passesUtiles, 0, 'la veille ne gonfle pas les compteurs')
+    // Le budget redevient disponible : la tâche bloquée est rouverte, exécutée et close avec sa preuve.
+    f.DB.prepare("UPDATE ville_edict_regles SET valeur='100' WHERE cle='plafondAgent'").run()
+    const c3 = await f.cycle()
+    assert.equal(c3.passe, 'utile')
+    assert.equal(c3.tache_id, 'cahier:test:plafond')
+    assert.ok(c3.outbox?.id, 'preuve OUTBOX réelle déposée')
+    const row = f.DB.prepare("SELECT etat,raison FROM ville_backlog WHERE id='cahier:test:plafond'").first()
+    assert.equal(row.etat, 'terminee')
+    assert.equal(row.raison, null)
+    assert.ok(f.DB.prepare("SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='reprise_budget'").first().n >= 1, 'reprise datée journalisée')
+  } finally { f.cleanup() }
+})
+
+test('Déblocage · dotation quotidienne du siège STARNET reliée au quartier : les agents sont crédités et leur plafond se recharge', async () => {
+  const DB = openDB(':memory:')
+  const snap = await (await worker.fetch(new Request('https://local/api/truman/etat'), { DB })).json()
+  const base = snap.horloge.epoch
+  const H = globalThis.__trumanTestHooks
+  const B = globalThis.__villeBudgetTestHooks
+  assert.ok(H?.trumanDotationAgentsReels && B?.villeBudgetControle, 'hooks réels disponibles')
+  DB.prepare("INSERT INTO ville_edict_regles(cle,valeur) VALUES('plafondAgent','0') ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").run()
+  const avant = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
+  assert.equal(avant.bloque, true)
+  const ecrites = await H.trumanDotationAgentsReels(DB, { economie: {} }, base, { jour: 1, simSecondes: 36000 })
+  assert.ok(ecrites > 0, 'dotation écrite pour les agents actifs')
+  const lignes = DB.prepare("SELECT compte,montant,categorie,circuit,sim_jour FROM ville_economie WHERE circuit='pont_reel' AND categorie='dotation_reelle'").all().results
+  const agents = lignes.filter(l => String(l.compte).startsWith('agent:'))
+  const caisse = lignes.find(l => l.compte === 'starnet:production')
+  assert.ok(agents.length >= 10, 'tous les agents actifs crédités : ' + agents.length)
+  assert.ok(caisse && caisse.montant < 0, 'la caisse de production réelle du quartier paie la dotation')
+  assert.equal(Math.round(lignes.reduce((n, l) => n + Number(l.montant), 0) * 100) / 100, 0, 'pont de dotation équilibré')
+  assert.ok(lignes.every(l => Number(l.sim_jour) === 1), 'dotation rattachée au jour simulé')
+  // Deuxième appel idempotent : aucune ligne en double.
+  const encore = await H.trumanDotationAgentsReels(DB, { economie: {} }, base, { jour: 1, simSecondes: 36000 })
+  assert.equal(encore, 0)
+  const apres = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
+  assert.ok(apres.revenuAgent > 0, 'revenu réel de dotation compté pour xingbu : ' + apres.revenuAgent)
+  assert.equal(apres.bloque, false, 'le plafond se recharge sur la dotation du siège STARNET')
+  const vue = await B.villeBudgetVue(DB)
+  assert.ok(vue.pontReel.dotationsVersees > 0 && vue.agents.find(a => a.id === 'xingbu').revenu > 0)
 })

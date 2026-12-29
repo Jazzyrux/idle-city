@@ -339,7 +339,10 @@ test('Cahier · preuve sans résultat refusée et rouverte, tâche sans effet r�
     const proof2 = JSON.parse(readFileSync(join(f.dir, 'outbox', again.outbox.fichier), 'utf8'))
     assert.ok(proof2.resultat?.phrase && proof2.ligne_ecran === proof2.resultat.phrase)
     // Une tâche sans effet réel n'est pas exécutable : refus explicite, elle reste ouverte avec sa raison.
-    const nonExecRow = f.DB.prepare("SELECT * FROM ville_backlog WHERE kind='tache' AND executable=0 AND etat='ouverte' ORDER BY id LIMIT 1").first()
+    const nowTest = Date.now()
+    f.DB.prepare("INSERT INTO ville_backlog(id,parent,kind,rang,lot,label,bureau,agent,tache,etat,executable,verif,created,updated,raison) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind('cahier:test:sans-verif', 'cahier:lot:3', 'tache', 1, 3, 'Tâche de test sans vérificateur réel', 'bases', 'bingbu', null, 'ouverte', 0, null, nowTest, nowTest, 'Aucun vérificateur réel branché pour cette tâche de test : elle reste ouverte et ne se ferme pas.').run()
+    const nonExecRow = f.DB.prepare("SELECT * FROM ville_backlog WHERE id='cahier:test:sans-verif'").first()
     assert.ok(nonExecRow && nonExecRow.raison && nonExecRow.raison.length > 10)
     const refus = await hooks.villeBacklogExecuterTache(f.DB, f.env, nonExecRow, { at: Date.now() })
     assert.equal(refus.ok, false)
