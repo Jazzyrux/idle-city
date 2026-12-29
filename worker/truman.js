@@ -3,8 +3,8 @@
 // Le réel (agents, exécutions, tâches, outbox, budget) est lu dans la base, jamais inventé.
 // Trois plans étiquetés : réel, simulé, représentation.
 
-const TRUMAN_CYCLE_CAFE_MS = 35000
-const TRUMAN_REAPPRO_MS = 12 * 60000
+const TRUMAN_CYCLE_CAFE_MS = 40000
+const TRUMAN_REAPPRO_MS = 8 * 60000
 const TRUMAN_PHASE_MS = 30000
 const TRUMAN_PHASES = [
   { id: 'terrassement', label: 'Terrassement' },
@@ -24,6 +24,41 @@ const TRUMAN_ARRETS_TRAM = [
   { nom: 'Rue commerçante', s: 78 },
 ]
 const TRUMAN_PRIX_REPAS = 4.5
+const TRUMAN_ECO_CYCLE_MS = 2 * 60 * 1000
+// Économie simulée du quartier (circuit fermé, ₳ virtuel) : montants par cycle économique de 2 min simulées.
+const TRUMAN_ECO = {
+  dotation: {
+    'menage:lina': 700, 'menage:nora': 700, 'menage:sam': 700, 'menage:theo': 700, 'menage:ines': 700, 'menage:marc': 700,
+    cafe: 750, boutique: 500, bailleur: 60, starnet: 60, ville: 250,
+  },
+  dotationNouveauMenage: 700,
+  loyerMenage: 0.9, loyerCafe: 0.4, loyerBoutique: 0.4, loyerStarnet: 0.8, taxeLoyer: 0.25,
+  achatBoutique: 0.82, tvaBoutique: 0.1,
+  impotLocalMenage: 0.79, transport: 0.3,
+  impotCafe: 0.93, impotBoutique: 0.4, impotStarnet: 0.4,
+  entretienBailleur: 9.3,
+  tvaRepas: 0.1, approRepasPrix: 1.0,
+  pensionMarc: 2.75,
+  dotationStarnetBase: 6.6, dotationStarnetPosteAnnexe: 2.7,
+  salaireAnnexe: 2.7,
+}
+const TRUMAN_POSTES_INITIAUX = [
+  { id: 'cafe-cuisine', titre: 'Cuisinière du café', employeur: 'cafe', lieu: 'cafe', debut: 7 * 3600, fin: 19 * 3600, salaire: 2.7, occupePar: 'nora', source: 'initial' },
+  { id: 'boutique-vente', titre: 'Vendeuse à la Maison Lumen', employeur: 'boutique', lieu: 'boutique', debut: 8.5 * 3600, fin: 18 * 3600, salaire: 2.7, occupePar: 'ines', source: 'initial' },
+  { id: 'starnet-accueil', titre: 'Agent d’accueil du siège STARNET', employeur: 'starnet', lieu: 'starnet', debut: 8 * 3600, fin: 17.5 * 3600, salaire: 2.7, occupePar: 'sam', source: 'initial' },
+  { id: 'starnet-chantier', titre: 'Ouvrier du chantier', employeur: 'starnet', lieu: 'terrain', debut: 7 * 3600 + 40 * 60, fin: 17 * 3600, salaire: 2.7, occupePar: 'theo', source: 'initial' },
+  { id: 'tram-conduite', titre: 'Conductrice du tram T1', employeur: 'ville', lieu: 'depot', debut: 6 * 3600, fin: 14 * 3600, salaire: 2.75, occupePar: 'lina', source: 'initial' },
+]
+const TRUMAN_ANNEXE_ROLES = [
+  'Accueil annexe', 'Accueil annexe', 'Bureau d’équipe annexe', 'Bureau d’équipe annexe',
+  'Bureau d’équipe annexe', 'Bureau d’équipe annexe', 'Logistique annexe', 'Logistique annexe',
+  'Cafétéria d’étage annexe', 'Cafétéria d’étage annexe', 'Support annexe', 'Support annexe',
+]
+const TRUMAN_NOUVEAUX_RESIDENTS = [
+  { nom: 'Awa', genre: 'f', couleur: '#d977a8' }, { nom: 'Yanis', genre: 'm', couleur: '#5fb0e8' },
+  { nom: 'Salomé', genre: 'f', couleur: '#e0a458' }, { nom: 'Nour', genre: 'f', couleur: '#6fd3a7' },
+  { nom: 'Hugo', genre: 'm', couleur: '#b08be0' }, { nom: 'Léna', genre: 'f', couleur: '#e07a6a' },
+]
 const TRUMAN_STOCK_MAX = 20
 const TRUMAN_STOCK_INITIAL = 5
 const TRUMAN_BUDGET_INITIAL = 5000
@@ -331,8 +366,8 @@ function trumanTramCycleAbs(monde, now) {
 
 // ── Itinéraires des PNJ ─────────────────────────────────────────────────────
 
-function trumanItineraire(da, vers) {
-  const a = TRUMAN_PLACES[da], b = TRUMAN_PLACES[vers]
+function trumanItineraire(da, vers, places = TRUMAN_PLACES) {
+  const a = places[da], b = places[vers]
   if (!a || !b || da === vers) return [[a?.x ?? 0, a?.z ?? 0], [b?.x ?? 0, b?.z ?? 0]]
   const pts = [[a.x, a.z]]
   const nordA = a.z < 0, nordB = b.z < 0
@@ -376,20 +411,20 @@ function trumanPointSur(points, p) {
   return { x: last[0], z: last[1], cap: 0 }
 }
 
-function trumanNpcEtat(npc, simSecondes, tramEtat) {
+function trumanNpcEtat(npc, simSecondes, tramEtat, places = TRUMAN_PLACES) {
   const creneau = npc.creneaux.find(c => simSecondes >= c.d && simSecondes < c.f) || npc.creneaux.at(-1)
   const base = {
-    id: npc.id, nom: npc.nom, metier: npc.metier, genre: npc.genre, couleur: npc.couleur,
+    id: npc.id, nom: npc.nom, metier: npc.metier, genre: npc.genre, couleur: npc.couleur, nouveau: !!npc.nouveau,
     nature: 'simule', activite: creneau.activite, dest: creneau.dest || '',
     horaire: npc.creneaux.filter(c => !c.repos).map(c => ({
       debut: trumanHeureTexte(c.d), fin: trumanHeureTexte(c.f), activite: c.activite,
     })),
   }
   if (creneau.trajet) {
-    const points = trumanItineraire(creneau.trajet[0], creneau.trajet[1])
+    const points = trumanItineraire(creneau.trajet[0], creneau.trajet[1], places)
     const p = (simSecondes - creneau.d) / Math.max(1, creneau.f - creneau.d)
     const pos = trumanPointSur(points, p)
-    const arr = TRUMAN_PLACES[creneau.trajet[1]]
+    const arr = places[creneau.trajet[1]]
     return {
       ...base, interieur: null, visible: true, piece: null,
       x: +pos.x.toFixed(2), z: +pos.z.toFixed(2), cap: +pos.cap.toFixed(3),
@@ -405,10 +440,10 @@ function trumanNpcEtat(npc, simSecondes, tramEtat) {
     }
   }
   if (creneau.repos) {
-    const pl = TRUMAN_PLACES[creneau.repos]
+    const pl = places[creneau.repos]
     return { ...base, interieur: pl.interieur, visible: false, piece: creneau.piece || null, x: pl.x, z: pl.z, cap: 0, trajet: null, lieu: { id: creneau.repos, label: pl.label } }
   }
-  const pl = TRUMAN_PLACES[creneau.lieu]
+  const pl = places[creneau.lieu]
   return {
     ...base, interieur: pl.interieur || null, visible: !pl.interieur, piece: creneau.piece || null,
     x: pl.x, z: pl.z, cap: 0, trajet: null, lieu: { id: creneau.lieu, label: pl.label },
@@ -455,7 +490,8 @@ function trumanEtatParDefaut(now) {
       debut: null, fin: null, phasesEmises: 0, capaciteAjoutee: false, raison: null,
     },
     reel: { dernierExec: 0 },
-    economie: { dernierPaye: null, derniereReprise: 0 },
+    economie: { dernierPaye: null, derniereReprise: 0, dernierCycle: null, cycles: 0, impayes: 0, dernierImpaye: null, absents: {} },
+    postes: null, residents: null,
   }
 }
 
@@ -475,6 +511,7 @@ async function trumanLireMonde(db, now) {
   for (const k of Object.keys(def.tram)) if (monde.tram[k] == null) monde.tram[k] = def.tram[k]
   for (const k of Object.keys(def.reel)) if (monde.reel[k] == null) monde.reel[k] = def.reel[k]
   for (const k of Object.keys(def.economie)) if (monde.economie[k] == null) monde.economie[k] = def.economie[k]
+  if (monde.economie.absents == null || typeof monde.economie.absents !== 'object') monde.economie.absents = {}
   return monde
 }
 
@@ -652,6 +689,387 @@ async function trumanEconomieReprises(db, monde, now) {
   return rouverts
 }
 
+// ── Phase 2 · Ville autonome : ménages, postes, économie en circuit fermé ──
+
+const trumanRound2 = n => Math.round((Number(n) || 0) * 100) / 100
+
+function trumanCompteLabel(compte, menages = null) {
+  const c = String(compte || '')
+  if (c.startsWith('menage:')) {
+    const id = c.slice(7)
+    const m = (menages || []).find(x => x.id === id)
+    return m?.nom || (id === 'lina' ? 'Lina' : id === 'nora' ? 'Nora' : id === 'sam' ? 'Sam' : id === 'theo' ? 'Théo' : id === 'ines' ? 'Inès' : id === 'marc' ? 'Marc' : id)
+  }
+  return ({ cafe: 'Café Le Comptoir', boutique: 'Maison Lumen', bailleur: 'Bailleur Les Verrières', starnet: 'STARNET', ville: 'Ville · mairie et régie' })[c] || c
+}
+
+function trumanMenages(monde) {
+  const base = TRUMAN_NPCS.map(n => ({ id: n.id, nom: n.nom, genre: n.genre, couleur: n.couleur, maison: n.maison }))
+  const res = (monde.residents || []).map(r => ({ id: r.id, nom: r.nom, genre: r.genre, couleur: r.couleur, maison: 'immeuble', nouveau: true, posteId: r.posteId }))
+  return [...base, ...res]
+}
+
+function trumanPostesAnnexeCreer(monde, t) {
+  if (!monde.postes) monde.postes = []
+  if (monde.postes.some(p => p.source === 'annexe')) return 0
+  TRUMAN_ANNEXE_ROLES.forEach((titre, i) => {
+    monde.postes.push({
+      id: 'annexe-' + (i + 1), titre, employeur: 'starnet', lieu: 'terrain', debut: 8 * 3600, fin: 17 * 3600,
+      salaire: TRUMAN_ECO.salaireAnnexe, occupePar: null, depuis: null, source: 'annexe', cree: t,
+    })
+  })
+  return TRUMAN_ANNEXE_ROLES.length
+}
+
+function trumanResidentCreneaux(poste) {
+  const titre = poste?.titre || 'Annexe'
+  return [
+    { d: 0, f: 7 * 3600 + 30 * 60, repos: 'immeuble', activite: 'Repos à domicile', dest: 'Domicile' },
+    { d: 7 * 3600 + 30 * 60, f: 7 * 3600 + 50 * 60, trajet: ['immeuble', 'terrain'], activite: 'Trajet vers l’Annexe STARNET', dest: 'Annexe STARNET' },
+    { d: 7 * 3600 + 50 * 60, f: 12 * 3600, lieu: 'terrain', activite: `Travail à l’Annexe · ${titre}`, dest: 'Annexe STARNET' },
+    { d: 12 * 3600, f: 12 * 3600 + 15 * 60, trajet: ['terrain', 'terrasse'], activite: 'Trajet vers le café', dest: 'Café Le Comptoir' },
+    { d: 12 * 3600 + 15 * 60, f: 12 * 3600 + 45 * 60, lieu: 'terrasse', activite: 'Pause déjeuner au café', dest: 'Terrasse du café' },
+    { d: 12 * 3600 + 45 * 60, f: 13 * 3600, trajet: ['terrasse', 'terrain'], activite: 'Retour à l’Annexe', dest: 'Annexe STARNET' },
+    { d: 13 * 3600, f: 17 * 3600, lieu: 'terrain', activite: `Travail à l’Annexe · ${titre}`, dest: 'Annexe STARNET' },
+    { d: 17 * 3600, f: 17 * 3600 + 20 * 60, trajet: ['terrain', 'immeuble'], activite: 'Retour au domicile', dest: 'Immeuble Les Verrières' },
+    { d: 17 * 3600 + 20 * 60, f: 24 * 3600, repos: 'immeuble', activite: 'Repos à domicile', dest: 'Domicile' },
+  ]
+}
+
+function trumanNpcListe(monde) {
+  const out = TRUMAN_NPCS.map(n => ({ ...n, nouveau: false }))
+  for (const r of monde.residents || []) {
+    const p = (monde.postes || []).find(x => x.id === r.posteId)
+    out.push({
+      id: r.id, nom: r.nom, genre: r.genre, couleur: r.couleur, maison: 'immeuble', nouveau: true,
+      metier: p?.titre || 'Habitant de l’Annexe', creneaux: trumanResidentCreneaux(p),
+    })
+  }
+  return out
+}
+
+function trumanPlacesVue(monde) {
+  if (monde.chantier?.statut !== 'livre') return TRUMAN_PLACES
+  return { ...TRUMAN_PLACES, terrain: { ...TRUMAN_PLACES.terrain, label: 'Annexe STARNET' } }
+}
+
+async function trumanEcoEcriture(db, { at, simJour = null, simSecondes = null, compte, categorie, libelle, montant, ref = null, meta = null, cle }) {
+  try {
+    const r = await sql(db, `INSERT OR IGNORE INTO ville_economie(at,sim_jour,sim_secondes,circuit,compte,categorie,libelle,montant,ref,meta,cle)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`, at, simJour, simSecondes, 'quartier', compte, categorie, libelle, trumanRound2(montant), ref, meta ? JSON.stringify(meta) : null, cle).run()
+    return Number(r?.meta?.changes ?? r?.changes ?? 0) > 0
+  } catch { return false }
+}
+
+async function trumanEcoSolde(db, compte) {
+  try {
+    const row = await sql(db, "SELECT COALESCE(SUM(montant),0) s FROM ville_economie WHERE circuit='quartier' AND compte=?", compte).first()
+    return trumanRound2(row?.s)
+  } catch { return 0 }
+}
+
+// Assure l'état Phase 2 : postes initiaux, résidents, dotations d'ouverture (idempotent), horloge économique.
+async function trumanEcoAssurer(db, monde, now) {
+  let modifie = false
+  if (!Array.isArray(monde.postes)) {
+    monde.postes = TRUMAN_POSTES_INITIAUX.map(p => ({ ...p, depuis: monde.epoch, cree: monde.epoch }))
+    modifie = true
+  }
+  if (!Array.isArray(monde.residents)) { monde.residents = []; modifie = true }
+  if (monde.economie.dernierCycle == null) { monde.economie.dernierCycle = now; modifie = true }
+  // Dotations d'ouverture, une seule fois par compte (clé unique).
+  const sim0 = trumanSim(monde, monde.epoch)
+  for (const [compte, montant] of Object.entries(TRUMAN_ECO.dotation)) {
+    await trumanEcoEcriture(db, {
+      at: monde.epoch, simJour: sim0.jour, simSecondes: sim0.simSecondes, compte, categorie: 'dotation',
+      libelle: `Dotation simulée d'ouverture · ${trumanCompteLabel(compte)}`, montant, cle: `dotation:${compte}`, ref: 'dotation',
+    })
+  }
+  return modifie
+}
+
+async function trumanEcoTransfert(db, ctx, { de, vers, montant, categorie, libelle, cle, meta = {} }) {
+  const m = trumanRound2(montant)
+  if (!(m > 0)) return { ok: false, cause: 'montant nul' }
+  const soldeDe = ctx.soldes.has(de) ? ctx.soldes.get(de) : await trumanEcoSolde(db, de)
+  if (soldeDe + 1e-9 < m) {
+    return { ok: false, cause: `budget insuffisant : ${trumanCompteLabel(de, ctx.menages)} a ${soldeDe.toFixed(2)} ₳ < ${m.toFixed(2)} ₳`, solde: soldeDe }
+  }
+  const texte = `${libelle} · ${trumanCompteLabel(de, ctx.menages)} → ${trumanCompteLabel(vers, ctx.menages)}`
+  const base = { at: ctx.at, simJour: ctx.sim.jour, simSecondes: ctx.sim.simSecondes }
+  const metaT = { de, vers, cycle: ctx.cycleNum, ...meta }
+  const d = await trumanEcoEcriture(db, { ...base, compte: de, categorie, libelle: texte, montant: -m, cle: `${cle}:debit`, meta: metaT })
+  if (!d) return { ok: true, deja: true }
+  await trumanEcoEcriture(db, { ...base, compte: vers, categorie, libelle: texte, montant: m, cle: `${cle}:credit`, meta: metaT })
+  ctx.soldes.set(de, trumanRound2(soldeDe - m))
+  const soldeVers = ctx.soldes.has(vers) ? ctx.soldes.get(vers) : await trumanEcoSolde(db, vers)
+  ctx.soldes.set(vers, trumanRound2(soldeVers + m))
+  ctx.flux++
+  ctx.totaux[categorie] = trumanRound2((ctx.totaux[categorie] || 0) + m)
+  return { ok: true }
+}
+
+async function trumanEcoImpaye(db, ctx, { compte, type, cause, meta = {} }) {
+  ctx.impayes++
+  ctx.dernierImpaye = { at: ctx.at, type, compte, cause: String(cause).slice(0, 220), cycle: ctx.cycleNum }
+  await trumanEcoEcriture(db, { at: ctx.at, simJour: ctx.sim.jour, simSecondes: ctx.sim.simSecondes, compte: compte || 'impaye', categorie: 'impaye', libelle: `${type} · ${cause}`, montant: 0, cle: `impaye:${ctx.cycleNum}:${type}:${compte || 'x'}`, meta: { ...meta, type, cause } }).catch(() => null)
+  await trumanEvent(db, {
+    at: ctx.at, simSecondes: ctx.sim.simSecondes, type: 'eco.impaye', nature: 'simule', acteur: 'economie',
+    texte: `${type} · ${cause}`, cle: `impaye:${ctx.cycleNum}:${type}:${compte || 'x'}`,
+    meta: { ...meta, type, compte: compte || null, cause, cycle: ctx.cycleNum },
+  })
+}
+
+function trumanHoraireActif(poste, simSecondes) {
+  return simSecondes >= poste.debut && simSecondes < poste.fin
+}
+
+async function trumanCycleEconomique(db, monde, t) {
+  const eco = monde.economie
+  const sim = trumanSim(monde, t)
+  const menages = trumanMenages(monde)
+  const cycleNum = (eco.cycles || 0) + 1
+  const ctx = { at: t, sim, cycleNum, menages, soldes: new Map(), flux: 0, impayes: 0, totaux: {}, dernierImpaye: null }
+  const payer = async ({ de, vers, montant, categorie, libelle, cle, typeImpaye, compteImpaye = de, meta = {} }) => {
+    const r = await trumanEcoTransfert(db, ctx, { de, vers, montant, categorie, libelle, cle, meta })
+    if (!r.ok) await trumanEcoImpaye(db, ctx, { compte: compteImpaye, type: typeImpaye || libelle, cause: r.cause, meta })
+    return r
+  }
+  // 1. Dotation publique de STARNET : services numériques + postes de l'annexe pourvus (versée avant les salaires).
+  const annexePourvus = (monde.postes || []).filter(p => p.source === 'annexe' && p.occupePar).length
+  const dotation = trumanRound2(TRUMAN_ECO.dotationStarnetBase + annexePourvus * TRUMAN_ECO.dotationStarnetPosteAnnexe)
+  if (dotation > 0) await payer({ de: 'ville', vers: 'starnet', montant: dotation, categorie: 'dotation_service', libelle: `Dotation services numériques${annexePourvus ? ` + annexe (${annexePourvus} poste(s))` : ''}`, cle: `eco:${cycleNum}:dotation-starnet`, typeImpaye: 'Dotation impayée' })
+  // 2. Salaires lissés : chaque poste pourvu est payé à chaque cycle ; un impayé rend l'employé absent de son service.
+  for (const poste of monde.postes || []) {
+    if (!poste.occupePar) continue
+    const compte = 'menage:' + poste.occupePar
+    const libelle = `Salaire · ${poste.titre}`
+    const r = await trumanEcoTransfert(db, ctx, { de: poste.employeur, vers: compte, montant: poste.salaire, categorie: 'salaire', libelle, cle: `eco:${cycleNum}:salaire:${poste.id}:${poste.occupePar}` })
+    if (r.ok && !r.deja) {
+      if (eco.absents?.[poste.occupePar]) {
+        const nom = menages.find(m => m.id === poste.occupePar)?.nom || poste.occupePar
+        delete eco.absents[poste.occupePar]
+        await trumanEvent(db, { at: t, simSecondes: sim.simSecondes, type: 'service.retour', nature: 'simule', acteur: poste.occupePar, texte: `${nom} de retour à son poste (${poste.titre}) : salaire payé par ${trumanCompteLabel(poste.employeur, menages)}`, cle: `retour:${cycleNum}:${poste.occupePar}` })
+      }
+    } else if (!r.ok) {
+      const nom = menages.find(m => m.id === poste.occupePar)?.nom || poste.occupePar
+      eco.absents = eco.absents || {}
+      if (!eco.absents[poste.occupePar]) {
+        eco.absents[poste.occupePar] = { depuis: t, cause: `salaire impayé (${r.cause})` }
+        await trumanEvent(db, { at: t, simSecondes: sim.simSecondes, type: 'service.absence', nature: 'simule', acteur: poste.occupePar, texte: `${nom} absente de son poste (${poste.titre}) : ${eco.absents[poste.occupePar].cause}`, cle: `absence:${cycleNum}:${poste.occupePar}`, meta: { poste: poste.id, cause: eco.absents[poste.occupePar].cause } })
+      }
+      await trumanEcoImpaye(db, ctx, { compte: poste.employeur, type: 'Salaire impayé', cause: `${poste.titre} · ${r.cause}`, meta: { poste: poste.id, employe: poste.occupePar } })
+    }
+  }
+  // 3. Pension simulée de Marc (résident sans emploi).
+  if (!(monde.postes || []).some(p => p.occupePar === 'marc')) {
+    await payer({ de: 'ville', vers: 'menage:marc', montant: TRUMAN_ECO.pensionMarc, categorie: 'pension', libelle: 'Pension simulée (résident sans emploi)', cle: `eco:${cycleNum}:pension:marc`, typeImpaye: 'Pension impayée' })
+  }
+  // 4. Loyers : ménages + commerces + siège, avec taxe communale simulée.
+  const loyers = [
+    ...menages.map(m => ({ de: 'menage:' + m.id, montant: TRUMAN_ECO.loyerMenage, cle: 'menage:' + m.id })),
+    { de: 'cafe', montant: TRUMAN_ECO.loyerCafe, cle: 'cafe' },
+    { de: 'boutique', montant: TRUMAN_ECO.loyerBoutique, cle: 'boutique' },
+    { de: 'starnet', montant: TRUMAN_ECO.loyerStarnet, cle: 'starnet' },
+  ]
+  for (const l of loyers) {
+    const partBailleur = trumanRound2(l.montant * (1 - TRUMAN_ECO.taxeLoyer))
+    const partVille = trumanRound2(l.montant - partBailleur)
+    const solde = ctx.soldes.has(l.de) ? ctx.soldes.get(l.de) : await trumanEcoSolde(db, l.de)
+    if (solde + 1e-9 < l.montant) {
+      await trumanEcoImpaye(db, ctx, { compte: l.de, type: 'Loyer impayé', cause: `budget insuffisant : ${trumanCompteLabel(l.de, menages)} a ${solde.toFixed(2)} ₳ < ${l.montant.toFixed(2)} ₳ de loyer`, meta: { loyer: l.montant } })
+      continue
+    }
+    await trumanEcoTransfert(db, ctx, { de: l.de, vers: 'bailleur', montant: partBailleur, categorie: 'loyer', libelle: 'Loyer simulé', cle: `eco:${cycleNum}:loyer:${l.cle}:bailleur` })
+    await trumanEcoTransfert(db, ctx, { de: l.de, vers: 'ville', montant: partVille, categorie: 'taxe_loyer', libelle: 'Taxe simulée sur loyer', cle: `eco:${cycleNum}:loyer:${l.cle}:ville` })
+  }
+  // 5. Achats à la Maison Lumen (si ouverte et Inès présente).
+  const boutiqueOuverte = sim.simSecondes >= 8.5 * 3600 && sim.simSecondes < 18 * 3600 && !eco.absents?.ines
+  if (boutiqueOuverte) {
+    const tva = trumanRound2(TRUMAN_ECO.achatBoutique * TRUMAN_ECO.tvaBoutique)
+    const net = trumanRound2(TRUMAN_ECO.achatBoutique - tva)
+    for (const m of menages) {
+      const de = 'menage:' + m.id
+      const solde = ctx.soldes.has(de) ? ctx.soldes.get(de) : await trumanEcoSolde(db, de)
+      if (solde + 1e-9 < TRUMAN_ECO.achatBoutique) {
+        await trumanEcoImpaye(db, ctx, { compte: de, type: 'Achat non réalisé', cause: `budget insuffisant : ${m.nom} a ${solde.toFixed(2)} ₳ < ${TRUMAN_ECO.achatBoutique.toFixed(2)} ₳ pour un achat à la Maison Lumen` })
+        continue
+      }
+      await trumanEcoTransfert(db, ctx, { de, vers: 'boutique', montant: net, categorie: 'achat', libelle: 'Achat simulé Maison Lumen', cle: `eco:${cycleNum}:achat:${m.id}:boutique` })
+      await trumanEcoTransfert(db, ctx, { de, vers: 'ville', montant: tva, categorie: 'tva_achat', libelle: 'TVA simulée sur achat', cle: `eco:${cycleNum}:achat:${m.id}:ville` })
+    }
+  }
+  // 6. Impôts locaux des ménages + titre de transport (si le tram circule).
+  const tramEnService = sim.simSecondes >= 6 * 3600 && sim.simSecondes < 22 * 3600 && !eco.absents?.lina
+  for (const m of menages) {
+    const de = 'menage:' + m.id
+    await payer({ de, vers: 'ville', montant: TRUMAN_ECO.impotLocalMenage, categorie: 'impot_local', libelle: 'Contribution locale simulée', cle: `eco:${cycleNum}:impot:${m.id}`, typeImpaye: 'Impôt local impayé' })
+    if (tramEnService) await payer({ de, vers: 'ville', montant: TRUMAN_ECO.transport, categorie: 'transport', libelle: 'Titre de transport T1 simulé', cle: `eco:${cycleNum}:transport:${m.id}`, typeImpaye: 'Titre de transport impayé' })
+  }
+  // 7. Impôts des entreprises et entretien de l'immeuble.
+  await payer({ de: 'cafe', vers: 'ville', montant: TRUMAN_ECO.impotCafe, categorie: 'impot', libelle: 'Impôt simulé du café', cle: `eco:${cycleNum}:impot:cafe`, typeImpaye: 'Impôt impayé' })
+  await payer({ de: 'boutique', vers: 'ville', montant: TRUMAN_ECO.impotBoutique, categorie: 'impot', libelle: 'Impôt simulé de la Maison Lumen', cle: `eco:${cycleNum}:impot:boutique`, typeImpaye: 'Impôt impayé' })
+  await payer({ de: 'starnet', vers: 'ville', montant: TRUMAN_ECO.impotStarnet, categorie: 'impot', libelle: 'Impôt simulé de STARNET', cle: `eco:${cycleNum}:impot:starnet`, typeImpaye: 'Impôt impayé' })
+  // Entretien = quote-part des loyers encaissés (le bailleur reverse 75 % à la régie technique simulée de la ville).
+  const loyersEncaisses = menages.length * TRUMAN_ECO.loyerMenage + TRUMAN_ECO.loyerCafe + TRUMAN_ECO.loyerBoutique + TRUMAN_ECO.loyerStarnet
+  const entretien = trumanRound2(0.75 * loyersEncaisses)
+  await payer({ de: 'bailleur', vers: 'ville', montant: entretien, categorie: 'entretien', libelle: 'Entretien de l’immeuble (régie technique simulée)', cle: `eco:${cycleNum}:entretien`, typeImpaye: 'Entretien impayé' })
+  // 8. Arrivées simulées : l'annexe ouverte crée des postes ; un nouveau ménage s'installe par cycle tant qu'il reste un poste et un logement.
+  const vacantAnnexe = (monde.postes || []).find(p => p.source === 'annexe' && !p.occupePar)
+  if (vacantAnnexe && (monde.residents || []).length < TRUMAN_NOUVEAUX_RESIDENTS.length && menages.length < 12) {
+    const tpl = TRUMAN_NOUVEAUX_RESIDENTS[(monde.residents || []).length]
+    const id = 'r' + ((monde.residents || []).length + 1)
+    const resident = { id, nom: tpl.nom, genre: tpl.genre, couleur: tpl.couleur, posteId: vacantAnnexe.id, arrivee: t }
+    monde.residents = [...(monde.residents || []), resident]
+    vacantAnnexe.occupePar = id
+    vacantAnnexe.depuis = t
+    const logement = menages.length + 1
+    await trumanEcoEcriture(db, { at: t, simJour: sim.jour, simSecondes: sim.simSecondes, compte: 'menage:' + id, categorie: 'dotation', libelle: `Dotation d'installation simulée · ${tpl.nom} (logement ${logement}/12)`, montant: TRUMAN_ECO.dotationNouveauMenage, cle: `dotation:menage:${id}`, ref: 'dotation' })
+    ctx.soldes.delete('menage:' + id)
+    ctx.menages = trumanMenages(monde)
+    await trumanEvent(db, {
+      at: t, simSecondes: sim.simSecondes, type: 'emploi.embauche', nature: 'simule', acteur: id,
+      texte: `${tpl.nom} s'installe dans l'immeuble (logement ${logement}/12) et prend le poste « ${vacantAnnexe.titre} » à l'Annexe STARNET · ${TRUMAN_ECO.salaireAnnexe.toFixed(2)} ₳ simulés par cycle`,
+      cle: `embauche:${cycleNum}:${id}`, meta: { resident: id, poste: vacantAnnexe.id, logement },
+    })
+  }
+  // 9. Bilan daté du cycle : tout est visible à l'écran et dans le journal.
+  await trumanEvent(db, {
+    at: t, simSecondes: sim.simSecondes, type: 'eco.cycle', nature: 'simule', acteur: 'economie',
+    texte: `Cycle économique n°${cycleNum} · ${ctx.flux} flux (${ctx.totaux.salaire ? `salaires ${trumanRound2(ctx.totaux.salaire).toFixed(2)} ₳` : 'aucun salaire'}${ctx.totaux.repas ? `, repas ${trumanRound2(ctx.totaux.repas + (ctx.totaux.tva_repas || 0)).toFixed(2)} ₳` : ''}${ctx.totaux.loyer ? `, loyers ${trumanRound2(ctx.totaux.loyer + (ctx.totaux.taxe_loyer || 0)).toFixed(2)} ₳` : ''})${ctx.impayes ? ` · ${ctx.impayes} impayé(s)` : ''}`,
+    cle: `eco:cycle:${cycleNum}`,
+    meta: { cycle: cycleNum, flux: ctx.flux, impayes: ctx.impayes, totaux: ctx.totaux, postes: { total: (monde.postes || []).length, pourvus: (monde.postes || []).filter(p => p.occupePar).length }, residents: (monde.residents || []).length },
+  })
+  eco.cycles = cycleNum
+  eco.dernierCycle = t
+  eco.impayes = (eco.impayes || 0) + ctx.impayes
+  if (ctx.dernierImpaye) eco.dernierImpaye = ctx.dernierImpaye
+  return ctx
+}
+
+function trumanCafeOuvertEffectif(monde, sim) {
+  return Boolean(sim.ouvertCafe) && !monde.economie.absents?.nora
+}
+function trumanCafeCauseFermeture(monde, sim) {
+  if (!sim.ouvertCafe) return 'Hors horaires : service de 07:00 à 19:00 (simulé)'
+  if (monde.economie.absents?.nora) return `Employée absente : ${monde.economie.absents.nora.cause}`
+  return null
+}
+
+// Vente d'un repas : un ménage simulé paie (net au café + TVA à la ville).
+async function trumanCafeVendre(db, monde, t, { source = 'auto', payer = null, graine = 0 } = {}) {
+  const cafe = monde.cafe
+  const sim = trumanSim(monde, t)
+  if (!trumanCafeOuvertEffectif(monde, sim)) return { servi: false, ferme: true, cause: trumanCafeCauseFermeture(monde, sim) }
+  if (cafe.stock <= 0) {
+    cafe.file++; cafe.attentes++; cafe.dernierService = t
+    return { servi: false, attente: true, stock: 0, file: cafe.file, prix: TRUMAN_PRIX_REPAS }
+  }
+  const menages = trumanMenages(monde)
+  const prix = TRUMAN_PRIX_REPAS
+  let client = payer ? menages.find(m => m.id === payer) : null
+  if (!client) {
+    const debut = Math.floor(trumanHash(sim.jour, Math.floor(t / 1000), graine, 11) * menages.length)
+    for (let i = 0; i < menages.length; i++) {
+      const m = menages[(debut + i) % menages.length]
+      if (await trumanEcoSolde(db, 'menage:' + m.id) >= prix) { client = m; break }
+    }
+  } else if (await trumanEcoSolde(db, 'menage:' + client.id) < prix) {
+    return { servi: false, impaye: true, cause: `${client.nom} n’a pas le budget pour un repas (${prix.toFixed(2)} ₳)` }
+  }
+  if (!client) return { servi: false, impaye: true, cause: `aucun ménage n’a le budget pour un repas (${prix.toFixed(2)} ₳)` }
+  const tva = trumanRound2(prix * TRUMAN_ECO.tvaRepas)
+  const net = trumanRound2(prix - tva)
+  const ctx = { at: t, sim, cycleNum: 'vente:' + Math.round(t), menages, soldes: new Map(), flux: 0, impayes: 0, totaux: {} }
+  const id = `repas:${Math.round(t)}:${source}:${cafe.servis + 1}`
+  const r1 = await trumanEcoTransfert(db, ctx, { de: 'menage:' + client.id, vers: 'cafe', montant: net, categorie: 'repas', libelle: `Repas au Comptoir (${client.nom}${source === 'joueur' ? ' · commande joueur' : source === 'file' ? ' · file d’attente' : ''})`, cle: id + ':repas', meta: { client: client.id } })
+  if (!r1.ok) return { servi: false, impaye: true, cause: r1.cause }
+  await trumanEcoTransfert(db, ctx, { de: 'menage:' + client.id, vers: 'ville', montant: tva, categorie: 'tva_repas', libelle: 'TVA simulée sur repas', cle: id + ':tva', meta: { client: client.id } })
+  cafe.stock--; cafe.servis++; if (source === 'file' && cafe.file > 0) cafe.file--; cafe.dernierService = t
+  cafe.revenus = trumanRound2(cafe.revenus + prix)
+  return { servi: true, stock: cafe.stock, prix, client: client.nom, clientId: client.id, file: cafe.file }
+}
+
+function trumanEtatsService(monde, sim, tramBase) {
+  const abs = monde.economie?.absents || {}
+  const h = sim.simSecondes
+  const cafeHoraire = trumanCafeOuvert(h)
+  const cafeCause = !cafeHoraire ? 'Hors horaires : service de 07:00 à 19:00 (simulé)' : (abs.nora ? `Employée absente : ${abs.nora.cause}` : (monde.cafe.dernierReapproCause && monde.cafe.stock <= 0 ? `Rupture de stock · ${monde.cafe.dernierReapproCause}` : null))
+  const boutiqueHoraire = h >= 8.5 * 3600 && h < 18 * 3600
+  const boutiqueOuverte = boutiqueHoraire && !abs.ines
+  const boutiqueCause = !boutiqueHoraire ? 'Hors horaires : 08:30–18:00 (simulé)' : (abs.ines ? `Employée absente : ${abs.ines.cause}` : (boutiqueOuverte ? 'Intérieur non ouvert au public dans cette phase' : 'Fermée'))
+  const starnetHoraire = h >= 8 * 3600 && h < 18 * 3600
+  const tramHoraire = h >= 6 * 3600 && h < 22 * 3600
+  const tramArret = abs.lina ? { actif: true, cause: `Conductrice absente : ${abs.lina.cause}` } : (!tramHoraire ? { actif: true, cause: 'Hors service : nuit simulée (service 06:00–22:00)' } : null)
+  const postes = monde.postes || []
+  const vacants = postes.filter(p => !p.occupePar)
+  return {
+    cafe: { ouvert: cafeHoraire && !abs.nora, horaire: cafeHoraire, employe: 'nora', employeNom: 'Nora', employePresent: !abs.nora, cause: cafeCause, stock: monde.cafe.stock, rupture: monde.cafe.stock <= 0, reapproCause: monde.cafe.dernierReapproCause || null },
+    boutique: { ouvert: boutiqueOuverte, horaire: boutiqueHoraire, employe: 'ines', employeNom: 'Inès', employePresent: !abs.ines, cause: boutiqueCause },
+    starnet: { ouvert: starnetHoraire, horaire: starnetHoraire, cause: starnetHoraire ? null : 'Hors horaires d’accueil : 08:00–18:00 (simulé)' },
+    tram: { enService: Boolean(tramBase.enService) && !abs.lina, horaire: tramHoraire, arrete: Boolean(tramArret), cause: tramArret?.cause || null, plein: Boolean(tramBase.enService) && tramBase.passagers >= TRUMAN_TRAM_CAPACITE - 1, passagers: tramBase.passagers, capacite: TRUMAN_TRAM_CAPACITE, refuses: tramBase.refuses },
+    chantier: { statut: monde.chantier.statut, cause: monde.chantier.statut === 'livre' ? null : (monde.chantier.raison || (monde.chantier.statut === 'en_cours' ? null : (monde.chantier.reseau < monde.chantier.reseauRequis ? `Réseau d’énergie insuffisant : ${monde.chantier.reseau} % < ${monde.chantier.reseauRequis} % requis` : (monde.chantier.budget < monde.chantier.cout ? `Budget virtuel insuffisant : ${monde.chantier.budget} ₳ < ${monde.chantier.cout} ₳` : null)))) },
+    postes: { total: postes.length, pourvus: postes.length - vacants.length, vacants: vacants.length, causeVacance: vacants.length ? ((monde.residents || []).length >= TRUMAN_NOUVEAUX_RESIDENTS.length ? 'aucun candidat : 12 logements simulés occupés' : 'un nouveau ménage s’installe à chaque cycle économique tant qu’un poste et un logement restent libres') : null },
+  }
+}
+
+async function trumanRows(db, q, ...params) {
+  try { const r = await sql(db, q, ...params).all(); return r?.results || [] } catch { return [] }
+}
+
+async function trumanEconomieVue(db, monde, now) {
+  const eco = monde.economie
+  const menages = trumanMenages(monde)
+  const rows = await trumanRows(db, "SELECT compte, COALESCE(SUM(montant),0) solde, COALESCE(SUM(CASE WHEN montant>0 THEN montant ELSE 0 END),0) entrees, COALESCE(SUM(CASE WHEN montant<0 THEN -montant ELSE 0 END),0) sorties FROM ville_economie WHERE circuit='quartier' GROUP BY compte")
+  const byCompte = new Map(rows.map(r => [r.compte, r]))
+  const comptesDef = [
+    ...menages.map(m => ({ id: 'menage:' + m.id, label: `${m.nom} (ménage${m.nouveau ? ' · nouveau' : ''})`, type: 'menage' })),
+    { id: 'cafe', label: 'Café Le Comptoir (entreprise)', type: 'entreprise' },
+    { id: 'boutique', label: 'Maison Lumen (entreprise)', type: 'entreprise' },
+    { id: 'bailleur', label: 'Bailleur Les Verrières', type: 'entreprise' },
+    { id: 'starnet', label: 'STARNET (siège + annexe)', type: 'entreprise' },
+    { id: 'ville', label: 'Ville · mairie et régie (simulée)', type: 'ville' },
+  ]
+  const comptes = comptesDef.map(c => {
+    const r = byCompte.get(c.id) || {}
+    return { ...c, solde: trumanRound2(r.solde), revenus: trumanRound2(r.entrees), depenses: trumanRound2(r.sorties) }
+  })
+  const masseMonetaire = trumanRound2(comptes.reduce((n, c) => n + c.solde, 0))
+  let dotRow = null
+  try { dotRow = await sql(db, "SELECT COALESCE(SUM(montant),0) d FROM ville_economie WHERE circuit='quartier' AND categorie='dotation'").first() } catch {}
+  const dotations = trumanRound2(dotRow?.d)
+  const fluxRows = await trumanRows(db, "SELECT at,sim_secondes,compte,montant,categorie,libelle,meta FROM ville_economie WHERE circuit='quartier' AND montant<0 AND categorie!='dotation' ORDER BY id DESC LIMIT 24")
+  const fluxRecents = fluxRows.map(r => {
+    let meta = {}; try { meta = JSON.parse(r.meta || '{}') } catch {}
+    return { at: r.at, simSecondes: r.sim_secondes, de: trumanCompteLabel(r.compte, menages), deId: r.compte, vers: trumanCompteLabel(meta.vers, menages), versId: meta.vers || null, montant: trumanRound2(-r.montant), categorie: r.categorie, libelle: r.libelle }
+  })
+  const postes = (monde.postes || []).map(p => {
+    const emp = menages.find(m => m.id === p.occupePar) || null
+    return {
+      id: p.id, titre: p.titre, employeur: p.employeur, employeurLabel: trumanCompteLabel(p.employeur, menages), lieu: p.lieu,
+      lieuLabel: p.lieu === 'terrain' ? (monde.chantier?.statut === 'livre' ? 'Annexe STARNET' : 'Terrain constructible') : (TRUMAN_PLACES[p.lieu]?.label || p.lieu),
+      debut: p.debut, fin: p.fin, horaire: `${trumanHeureTexte(p.debut)}–${trumanHeureTexte(p.fin)} (simulé)`, salaire: p.salaire,
+      occupePar: p.occupePar || null, occupeNom: emp?.nom || null, depuis: p.depuis || null, source: p.source,
+      statut: p.occupePar ? 'pourvu' : 'vacant',
+      cause: p.occupePar ? null : ((monde.residents || []).length >= TRUMAN_NOUVEAUX_RESIDENTS.length ? 'aucun candidat : 12 logements simulés occupés' : 'un nouveau ménage s’installe au prochain cycle économique'),
+    }
+  })
+  const absents = Object.entries(eco.absents || {}).map(([id, a]) => ({ id, nom: menages.find(m => m.id === id)?.nom || id, depuis: a.depuis, cause: a.cause }))
+  const impayesRows = await trumanRows(db, "SELECT at,sim_secondes,compte,libelle,meta FROM ville_economie WHERE circuit='quartier' AND categorie='impaye' ORDER BY id DESC LIMIT 8")
+  return {
+    nature: 'simule', monnaie: '₳ simulé', circuit: 'quartier (circuit fermé) + pont réel (salaires)',
+    cycleMs: TRUMAN_ECO_CYCLE_MS, cycles: eco.cycles || 0, dernierCycleAt: eco.dernierCycle,
+    prochainCycleDansSec: eco.dernierCycle ? Math.max(0, Math.round((eco.dernierCycle + TRUMAN_ECO_CYCLE_MS - now) / 1000)) : null,
+    comptes, masseMonetaire, dotations, ecartMasse: trumanRound2(masseMonetaire - dotations),
+    fluxRecents, postes, postesCounts: { total: postes.length, pourvus: postes.filter(p => p.statut === 'pourvu').length, vacants: postes.filter(p => p.statut === 'vacant').length },
+    residents: (monde.residents || []).length, logements: { occupes: menages.length, total: 12 },
+    impayes: eco.impayes || 0, dernierImpaye: eco.dernierImpaye || null, absents,
+    impayesRecents: impayesRows.map(r => { let m = {}; try { m = JSON.parse(r.meta || '{}') } catch {}; return { at: r.at, simSecondes: r.sim_secondes, compte: r.compte, libelle: r.libelle, type: m.type || null, cause: m.cause || null } }),
+    repasPrix: TRUMAN_PRIX_REPAS, tvaRepas: TRUMAN_ECO.tvaRepas,
+    budgetProjetChantier: { montant: monde.chantier.budget, note: 'Budget virtuel du projet de chantier, distinct du circuit des ménages.' },
+  }
+}
+
 // ── Tick serveur : la ville avance sans navigateur ──────────────────────────
 
 async function villeTrumanTick(db, now = Date.now(), options = {}) {
@@ -672,6 +1090,7 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
   const monde = await trumanLireMonde(db, now)
   const sim = trumanSim(monde, now)
   let modifie = false
+  if (await trumanEcoAssurer(db, monde, now)) modifie = true
 
   // 1. Miroir des exécutions réelles.
   try {
@@ -694,7 +1113,19 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
   if (await trumanPontReel(db, monde, now)) modifie = true
   try { await trumanEconomieReprises(db, monde, now) } catch {}
 
-  // 2. Café : clients automatiques déterministes et réapprovisionnement virtuel.
+  // 2. Économie du quartier : cycles de 2 min simulées (salaires, loyers, repas, impôts, dotations).
+  {
+    let steps = 0
+    while (monde.economie.dernierCycle + TRUMAN_ECO_CYCLE_MS <= now && steps < 400) {
+      const t = monde.economie.dernierCycle + TRUMAN_ECO_CYCLE_MS
+      await trumanCycleEconomique(db, monde, t)
+      modifie = true
+      steps++
+    }
+    if (steps >= 400 && monde.economie.dernierCycle + TRUMAN_ECO_CYCLE_MS <= now) monde.economie.dernierCycle = now
+  }
+
+  // 2 bis. Café : clients automatiques, repas payés par les ménages, réapprovisionnement payé par le café.
   {
     const cafe = monde.cafe
     let nextAuto = cafe.dernierAuto + TRUMAN_CYCLE_CAFE_MS
@@ -706,23 +1137,42 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
       const simT = trumanSim(monde, t)
       if (nextReappro <= nextAuto) {
         if (cafe.stock <= 10) {
-          const ajoutes = Math.min(cafe.stockMax - cafe.stock, 12)
+          const ajoutes = cafe.stockMax - cafe.stock
           if (ajoutes > 0) {
-            cafe.stock += ajoutes
-            let servisFile = 0
-            while (cafe.file > 0 && cafe.stock > 0) {
-              cafe.file--; cafe.stock--; cafe.servis++
-              cafe.revenus = Math.round((cafe.revenus + TRUMAN_PRIX_REPAS) * 100) / 100
-              servisFile++
+            const cout = trumanRound2(ajoutes * TRUMAN_ECO.approRepasPrix)
+            const solde = await trumanEcoSolde(db, 'cafe')
+            const ctx = { at: t, sim: simT, cycleNum: 'reappro:' + Math.round(nextReappro), menages: trumanMenages(monde), soldes: new Map(), flux: 0, impayes: 0, totaux: {} }
+            let paye = false
+            if (solde + 1e-9 >= cout) {
+              const r = await trumanEcoTransfert(db, ctx, { de: 'cafe', vers: 'ville', montant: cout, categorie: 'achat_stock', libelle: `Réapprovisionnement · ${ajoutes} repas (régie approvisionnement simulée)`, cle: `eco:reappro:${Math.round(nextReappro)}`, meta: { repas: ajoutes } })
+              paye = r.ok
             }
-            cafe.dernierService = t
-            await trumanEvent(db, {
-              at: t, simSecondes: simT.simSecondes, type: 'cafe.livraison', nature: 'simule', acteur: 'cafe',
-              texte: `Café · livraison virtuelle de ${ajoutes} repas${servisFile ? `, ${servisFile} commande(s) en attente servie(s)` : ''} · stock ${cafe.stock}/${cafe.stockMax}`,
-              cle: 'reappro:' + Math.round(nextReappro),
-              meta: { ajoutes, servisFile, stock: cafe.stock, file: cafe.file },
-            })
-            modifie = true
+            if (paye) {
+              cafe.dernierReapproCause = null
+              cafe.stock += ajoutes
+              let servisFile = 0, bloques = 0
+              while (cafe.file > 0 && cafe.stock > 0) {
+                const v = await trumanCafeVendre(db, monde, t, { source: 'file', graine: 5 })
+                if (!v.servi) { if (v.impaye) bloques++; break }
+                servisFile++
+              }
+              cafe.dernierService = t
+              await trumanEvent(db, {
+                at: t, simSecondes: simT.simSecondes, type: 'cafe.livraison', nature: 'simule', acteur: 'cafe',
+                texte: `Café · livraison virtuelle de ${ajoutes} repas payée ${cout.toFixed(2)} ₳ simulés${servisFile ? `, ${servisFile} commande(s) en attente servie(s)` : ''}${bloques ? `, ${bloques} client(s) sans budget` : ''} · stock ${cafe.stock}/${cafe.stockMax}`,
+                cle: 'reappro:' + Math.round(nextReappro), meta: { ajoutes, servisFile, stock: cafe.stock, file: cafe.file, cout },
+              })
+              modifie = true
+            } else {
+              const cause = `Trésorerie du café insuffisante : ${solde.toFixed(2)} ₳ < ${cout.toFixed(2)} ₳ pour ${ajoutes} repas`
+              cafe.dernierReapproCause = cause
+              await trumanEvent(db, {
+                at: t, simSecondes: simT.simSecondes, type: 'cafe.reappro_bloque', nature: 'simule', acteur: 'cafe',
+                texte: `Café · réapprovisionnement impossible · ${cause} · stock ${cafe.stock}/${cafe.stockMax}`,
+                cle: 'reappro-bloque:' + Math.round(nextReappro), meta: { cause, stock: cafe.stock, cout },
+              })
+              modifie = true
+            }
           }
         }
         cafe.dernierReappro = nextReappro
@@ -730,26 +1180,31 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
         steps++
         continue
       }
-      if (trumanCafeOuvert(simT.simSecondes)) {
+      if (trumanCafeOuvertEffectif(monde, simT)) {
         const graine = Math.floor(t / TRUMAN_CYCLE_CAFE_MS)
         if (trumanHash(simT.jour, graine, 3, 5) > 0.12) {
           const avant = cafe.file
-          const r = trumanCafeServir(monde)
-          cafe.dernierService = t
+          const r = await trumanCafeVendre(db, monde, t, { source: 'auto', graine: 3 })
           if (r.servi) {
             await trumanEvent(db, {
               at: t, simSecondes: simT.simSecondes, type: 'cafe.vente', nature: 'simule', acteur: 'cafe',
-              texte: `Café · un client est servi · stock ${cafe.stock}/${cafe.stockMax} · +${TRUMAN_PRIX_REPAS.toFixed(2).replace('.', ',')} ₳ virtuel`,
+              texte: `Café · un client est servi (${r.client}) · stock ${cafe.stock}/${cafe.stockMax} · +${TRUMAN_PRIX_REPAS.toFixed(2).replace('.', ',')} ₳ virtuel payé par le ménage`,
               cle: 'vente:' + Math.round(t),
-              meta: { stock: cafe.stock, revenus: cafe.revenus, source: 'auto' },
+              meta: { stock: cafe.stock, revenus: cafe.revenus, source: 'auto', client: r.client },
             })
             modifie = true
-          } else if (avant === 0) {
+          } else if (r.attente && avant === 0) {
             await trumanEvent(db, {
               at: t, simSecondes: simT.simSecondes, type: 'cafe.rupture', nature: 'simule', acteur: 'cafe',
               texte: 'Café · stock épuisé : un client attend le réapprovisionnement',
-              cle: 'rupture:' + Math.round(t),
-              meta: { file: cafe.file },
+              cle: 'rupture:' + Math.round(t), meta: { file: cafe.file },
+            })
+            modifie = true
+          } else if (r.impaye) {
+            await trumanEvent(db, {
+              at: t, simSecondes: simT.simSecondes, type: 'cafe.impaye', nature: 'simule', acteur: 'cafe',
+              texte: `Café · client non servi : ${r.cause}`,
+              cle: 'cafe-impaye:' + Math.round(t), meta: { cause: r.cause },
             })
             modifie = true
           }
@@ -794,6 +1249,20 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
   // 4. Chantier : phases de 30 s simulées.
   {
     const ch = monde.chantier
+    // Chantier déjà livré avant l'arrivée des postes d'annexe (base migrée) : on crée les 12 postes une seule fois.
+    if (ch.statut === 'livre' && !(monde.postes || []).some(p => p.source === 'annexe')) {
+      const at = ch.fin || now
+      const crees = trumanPostesAnnexeCreer(monde, at)
+      if (crees > 0) {
+        const simP = trumanSim(monde, at)
+        await trumanEvent(db, {
+          at, simSecondes: simP.simSecondes, type: 'emploi.postes', nature: 'simule', acteur: 'chantier',
+          texte: `Annexe STARNET : ${crees} postes créés (à pourvoir · les nouveaux ménages simulés arrivent aux prochains cycles économiques)`,
+          cle: `emploi:postes:${ch.fin || ch.debut || 'migration'}`, meta: { postes: crees },
+        })
+        modifie = true
+      }
+    }
     if (ch.statut === 'en_cours' && ch.debut) {
       const ecoule = Math.max(0, now - ch.debut)
       const faites = Math.min(TRUMAN_PHASES.length, Math.floor(ecoule / TRUMAN_PHASE_MS))
@@ -812,6 +1281,15 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
           ch.statut = 'livre'
           ch.fin = at
           ch.capaciteAjoutee = true
+          const crees = trumanPostesAnnexeCreer(monde, at)
+          if (crees > 0) {
+            const simP = trumanSim(monde, at)
+            await trumanEvent(db, {
+              at, simSecondes: simP.simSecondes, type: 'emploi.postes', nature: 'simule', acteur: 'chantier',
+              texte: `Annexe STARNET : ${crees} postes créés (à pourvoir · les nouveaux ménages simulés arrivent aux prochains cycles économiques)`,
+              cle: `emploi:postes:${ch.debut}`, meta: { postes: crees },
+            })
+          }
         }
         modifie = true
       }
@@ -845,14 +1323,17 @@ function trumanChantierVue(monde, now) {
   }
 }
 
-function trumanCafeVue(monde, now, sim) {
+function trumanCafeVue(monde, now, sim, etats = null) {
   const c = monde.cafe
   const depuis = Math.max(0, now - c.dernierReappro)
   const dans = Math.max(0, TRUMAN_REAPPRO_MS - depuis)
+  const e = etats?.cafe || null
   return {
-    nom: 'Café Le Comptoir', ouvert: sim.ouvertCafe, stock: c.stock, stockMax: c.stockMax,
+    nom: 'Café Le Comptoir', ouvert: e ? e.ouvert : sim.ouvertCafe, horaireOuvert: sim.ouvertCafe,
+    causeFermeture: e ? e.cause : null, employePresent: e ? e.employePresent : true,
+    stock: c.stock, stockMax: c.stockMax,
     file: c.file, servis: c.servis, attentes: c.attentes, revenus: c.revenus, prix: TRUMAN_PRIX_REPAS,
-    repasMaxParLivraison: 12, reapproDansSec: Math.round(dans / 1000),
+    repasMaxParLivraison: c.stockMax, reapproDansSec: Math.round(dans / 1000), reapproCause: c.dernierReapproCause || null,
     dernierService: c.dernierService, cuisinier: 'Nora (simulée)', horaires: '07:00–19:00 (simulé)',
     plat: 'Menu du jour : plat chaud et boisson (simulé)', nature: 'simule', monnaie: '₳ virtuel',
   }
@@ -1056,26 +1537,30 @@ async function villeTrumanAction(db, body, { now = Date.now() } = {}) {
   let resultat = { ok: false, message: 'Action inconnue' }
   if (action === 'cafe.commander') {
     const sim = trumanSim(monde, now)
-    if (!sim.ouvertCafe) {
-      resultat = { ok: false, message: 'Café fermé (simulation) · service de 07:00 à 19:00' }
+    const r = await trumanCafeVendre(db, monde, now, { source: 'joueur', payer: null })
+    if (r.ferme) {
+      resultat = { ok: false, message: `Café fermé · ${r.cause}` }
+    } else if (r.servi) {
+      await trumanEvent(db, {
+        at: now, simSecondes: sim.simSecondes, type: 'cafe.vente', nature: 'simule', acteur: 'cafe',
+        texte: `Café · commande servie (${r.client}) · stock ${monde.cafe.stock}/${monde.cafe.stockMax} · +${TRUMAN_PRIX_REPAS.toFixed(2).replace('.', ',')} ₳ virtuel payé par le ménage de ${r.client}`,
+        meta: { stock: monde.cafe.stock, revenus: monde.cafe.revenus, source: 'joueur', client: r.client },
+      })
+      resultat = { ok: true, servi: true, stock: monde.cafe.stock, client: r.client, message: `Commande servie · stock ${monde.cafe.stock}/${monde.cafe.stockMax} · payée par ${r.client} (+4,50 ₳ virtuel)` }
+    } else if (r.attente) {
+      await trumanEvent(db, {
+        at: now, simSecondes: sim.simSecondes, type: 'cafe.rupture', nature: 'simule', acteur: 'cafe',
+        texte: `Café · stock épuisé : commande mise en attente (file ${monde.cafe.file})`,
+        meta: { file: monde.cafe.file, source: 'joueur' },
+      })
+      resultat = { ok: true, servi: false, attente: true, file: monde.cafe.file, message: `Stock épuisé · commande en attente (file ${monde.cafe.file})` }
     } else {
-      const r = trumanCafeServir(monde)
-      monde.cafe.dernierService = now
-      if (r.servi) {
-        await trumanEvent(db, {
-          at: now, simSecondes: sim.simSecondes, type: 'cafe.vente', nature: 'simule', acteur: 'cafe',
-          texte: `Café · commande servie · stock ${monde.cafe.stock}/${monde.cafe.stockMax} · +${TRUMAN_PRIX_REPAS.toFixed(2).replace('.', ',')} ₳ virtuel`,
-          meta: { stock: monde.cafe.stock, revenus: monde.cafe.revenus, source: 'joueur' },
-        })
-        resultat = { ok: true, servi: true, stock: monde.cafe.stock, message: `Commande servie · stock ${monde.cafe.stock}/${monde.cafe.stockMax} · +4,50 ₳ virtuel` }
-      } else {
-        await trumanEvent(db, {
-          at: now, simSecondes: sim.simSecondes, type: 'cafe.rupture', nature: 'simule', acteur: 'cafe',
-          texte: `Café · stock épuisé : commande mise en attente (file ${monde.cafe.file})`,
-          meta: { file: monde.cafe.file, source: 'joueur' },
-        })
-        resultat = { ok: true, servi: false, attente: true, file: monde.cafe.file, message: `Stock épuisé · commande en attente (file ${monde.cafe.file})` }
-      }
+      await trumanEvent(db, {
+        at: now, simSecondes: sim.simSecondes, type: 'cafe.impaye', nature: 'simule', acteur: 'cafe',
+        texte: `Café · commande refusée : ${r.cause}`,
+        meta: { cause: r.cause, source: 'joueur' },
+      })
+      resultat = { ok: false, servi: false, cause: r.cause, message: `Commande refusée : ${r.cause}` }
     }
   } else if (action === 'reseau.etendre') {
     const ch = monde.chantier
@@ -1129,6 +1614,7 @@ async function villeTrumanEtat(db, { now = Date.now() } = {}) {
   const monde = await villeTrumanTick(db, now)
   const sim = trumanSim(monde, now)
   const tramBase = trumanTramEtat(sim.simSecondes)
+  const etats = trumanEtatsService(monde, sim, tramBase)
   const tram = {
     ligne: 'T1', nom: 'Tram T1 · Dépôt ↔ Rue commerçante', vitesse: TRUMAN_TRAM_VITESSE, dwell: TRUMAN_TRAM_DWELL,
     longueur: TRUMAN_TRAM_S_MAX, xMin: TRUMAN_TRAM_X0, xMax: TRUMAN_TRAM_X0 + TRUMAN_TRAM_S_MAX,
@@ -1136,8 +1622,23 @@ async function villeTrumanEtat(db, { now = Date.now() } = {}) {
     capacite: TRUMAN_TRAM_CAPACITE, horaires: '06:00–22:00 (simulé)', nature: 'simule', conductrice: 'Lina (simulée)',
     etat: { ...tramBase, tourAbs: trumanTramCycleAbs(monde, now), simRef: sim.simSecondes },
   }
-  const npcs = TRUMAN_NPCS.map(n => trumanNpcEtat(n, sim.simSecondes, tramBase))
+  const places = trumanPlacesVue(monde)
+  const npcs = trumanNpcListe(monde).map(n => trumanNpcEtat(n, sim.simSecondes, tramBase, places))
+  if (etats.tram.arrete) { tram.etat.enService = false; tram.etat.passagers = 0; tram.arretCause = etats.tram.cause }
+  else tram.etat.plein = etats.tram.plein
   const reel = await trumanReel(db, now)
+  try {
+    if (typeof villeBudgetVue === 'function') {
+      const bv = await villeBudgetVue(db)
+      reel.budget = {
+        periode: bv.periode, regles: bv.regles, counts: bv.counts, pontReel: bv.pontReel,
+        agents: (bv.agents || []).map(a => ({ id: a.id, depense: a.depense, plafond: a.plafond, revenu: a.revenu, plafondEffectif: a.plafondEffectif, resteEffectif: a.resteEffectif, bloque: a.bloque })),
+        bureaux: (bv.bureaux || []).map(b => ({ bureau: b.bureau, label: b.label, budget: b.budget, depense: b.depense, revenu: b.revenu, budgetEffectif: b.budgetEffectif, restantEffectif: b.restantEffectif, agentsBloques: b.agentsBloques })),
+      }
+      for (const a of reel.agents) { const ba = reel.budget.agents.find(x => x.id === a.id); if (ba) a.budget = ba }
+    }
+  } catch {}
+  const eco = await trumanEconomieVue(db, monde, now)
   const journalRows = (await sql(db, 'SELECT id,at,sim_secondes,type,nature,acteur,texte,ref,meta FROM truman_evenements ORDER BY id DESC LIMIT 60').all()).results
   const curseur = Number((await sql(db, 'SELECT MAX(id) m FROM truman_evenements').first())?.m || 0)
   // Purge douce : on garde les 2500 derniers événements.
@@ -1156,16 +1657,24 @@ async function villeTrumanEtat(db, { now = Date.now() } = {}) {
     },
     rues: TRUMAN_RUES,
     batiments: TRUMAN_BATIMENTS.map(b => {
-      if (b.id === 'starnet') return { ...b, activite: `${reel.kpis.agentsRepresentes} agent(s) réel(s) représenté(s) · ${reel.kpis.executions} exécution(s) en base`, capaciteReelle: `${reel.kpis.agentsRepresentes} postes occupés · ${reel.kpis.agents} agents` }
-      if (b.id === 'cafe') return { ...b, activite: `stock ${monde.cafe.stock}/${monde.cafe.stockMax} · ${monde.cafe.servis} repas servis (simulé) · file ${monde.cafe.file}` }
-      if (b.id === 'terrain') return { ...b, activite: monde.chantier.statut === 'livre' ? 'Annexe STARNET ouverte (+12 postes simulés)' : monde.chantier.statut === 'en_cours' ? `Chantier en cours · ${trumanChantierVue(monde, now).phaseLabel}` : (monde.chantier.raison || 'Terrain disponible · projet en attente de lancement') }
-      if (b.id === 'immeuble') return { ...b, activite: `${npcs.filter(n => n.interieur === 'immeuble').length} résident(s) simulé(s) à l’intérieur · domicile des PNJ` }
+      if (b.id === 'starnet') return { ...b, etatService: etats.starnet, activite: `${reel.kpis.agentsRepresentes} agent(s) réel(s) représenté(s) · ${reel.kpis.executions} exécution(s) en base${etats.starnet.ouvert ? '' : ' · accueil fermé (' + etats.starnet.cause + ')'}`, capaciteReelle: `${reel.kpis.agentsRepresentes} postes occupés · ${reel.kpis.agents} agents` }
+      if (b.id === 'cafe') return { ...b, etatService: etats.cafe, cause: etats.cafe.cause, activite: `stock ${monde.cafe.stock}/${monde.cafe.stockMax} · ${monde.cafe.servis} repas servis (simulé) · file ${monde.cafe.file} · ${etats.cafe.ouvert ? 'ouvert' : 'fermé : ' + etats.cafe.cause}` }
+      if (b.id === 'terrain') {
+        const nom = monde.chantier.statut === 'livre' ? 'Annexe STARNET' : b.nom
+        const activite = monde.chantier.statut === 'livre'
+          ? `Annexe STARNET · ${etats.postes.total} postes créés · ${etats.postes.pourvus} pourvu(s)${etats.postes.vacants ? ` · ${etats.postes.vacants} vacant(s) : ${etats.postes.causeVacance}` : ''}`
+          : monde.chantier.statut === 'en_cours' ? `Chantier en cours · ${trumanChantierVue(monde, now).phaseLabel}`
+          : (etats.chantier.cause || 'Terrain disponible · projet en attente de lancement')
+        return { ...b, nom, etatService: etats.chantier, postes: etats.postes, cause: etats.chantier.cause, activite }
+      }
+      if (b.id === 'immeuble') return { ...b, activite: `${npcs.filter(n => n.interieur === 'immeuble').length} résident(s) à l’intérieur · ${eco.logements.occupes}/${eco.logements.total} logements occupés · ${eco.postesCounts.pourvus}/${eco.postesCounts.total} postes pourvus` }
       if (b.id === 'depot') return { ...b, activite: `Rame T1 remisée hors service · dépôt fermé au public` }
-      if (b.id === 'boutique') return { ...b, activite: `Inès (simulée) au service · intérieur non ouvert dans cette phase` }
-      if (b.id === 'station') return { ...b, activite: `Tram T1 · ${tramBase.enService ? (tramBase.enArret ? 'à quai à ' + tramBase.arretCourant : 'en route vers ' + tramBase.prochainArret) : 'hors service (nuit simulée)'} · ${tramBase.passagers}/${TRUMAN_TRAM_CAPACITE} voyageurs` }
+      if (b.id === 'boutique') return { ...b, etatService: etats.boutique, cause: etats.boutique.cause, activite: `Inès (simulée) ${etats.boutique.ouvert ? 'au service : achats simulés des ménages' : 'absente ou fermée : ' + etats.boutique.cause} · intérieur non ouvert dans cette phase` }
+      if (b.id === 'station') return { ...b, etatService: etats.tram, activite: `Tram T1 · ${etats.tram.enService ? (tramBase.enArret ? 'à quai à ' + tramBase.arretCourant : 'en route vers ' + tramBase.prochainArret) : 'arrêté : ' + (etats.tram.cause || 'hors service')}${etats.tram.enService ? (etats.tram.plein ? ' · rame pleine' : '') : ''} · ${etats.tram.enService ? tramBase.passagers : 0}/${TRUMAN_TRAM_CAPACITE} voyageurs` }
       return b
     }),
-    tram, npcs, cafe: trumanCafeVue(monde, now, sim), chantier: trumanChantierVue(monde, now),
+    tram, npcs, cafe: trumanCafeVue(monde, now, sim, etats), chantier: trumanChantierVue(monde, now),
+    etatsService: etats, economie: eco, postes: eco.postes,
     reel, journal: { curseur, evenements },
   }
 }
@@ -1191,5 +1700,7 @@ if (typeof globalThis !== 'undefined') {
     villeTrumanTick, villeTrumanTickCorps, trumanVerrouAcquerir, trumanVerrouLiberer, trumanProprietaire,
     villeEconomiePayerTravail, trumanModeleExec, trumanPontReel, trumanEconomieReprises, trumanEtatParDefaut,
     trumanSim, TRUMAN_VERROU_BAIL_MS,
+    trumanEcoAssurer, trumanCycleEconomique, trumanEconomieVue, trumanEtatsService, trumanCafeVendre, trumanEcoSolde, trumanMenages,
+    trumanPostesAnnexeCreer, TRUMAN_ECO, TRUMAN_ECO_CYCLE_MS, trumanPlacesVue, trumanNpcListe,
   }
 }

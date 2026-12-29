@@ -77,6 +77,16 @@ export function ficheAgent(a, snap) {
           return paie.length ? `<ul class="trListe">${paie.map(p => `<li><small>${esc(fmtDate(p.at))} · n°${esc(p.execution_id ?? '—')} · modèle ${esc(p.modele || 'non tracé')}</small> ${esc(fmtPrix(p.montant))}</li>`).join('')}</ul>` : '<p class="trMuted">Aucun versement de salaire simulé enregistré pour cet agent.</p>'
         })()}
       </section>
+      ${a.budget ? `<section class="trBloc">
+        <h3>${badgeNature('simule')} Budget simulé de l’agent · journée en cours</h3>
+        <div class="trKpis4">
+          <div><b>${fmtPrix(a.budget.depense)}</b><span>dépensé</span></div>
+          <div><b>${fmtPrix(a.budget.plafondEffectif ?? a.budget.plafond)}</b><span>plafond effectif</span></div>
+          <div><b class="ok">${fmtPrix(a.budget.revenu ?? 0)}</b><span>revenus du travail réel</span></div>
+          <div><b>${fmtPrix(a.budget.resteEffectif ?? 0)}</b><span>reste</span></div>
+        </div>
+        <p class="trMuted">Plafond de base ${esc(fmtPrix(a.budget.plafond))} + salaires simulés gagnés aujourd’hui ${esc(fmtPrix(a.budget.revenu ?? 0))}. ${a.budget.bloque ? 'Plafond atteint : les nouvelles exécutions attendent.' : 'Exécutions autorisées.'}${(() => { const b = (snap?.reel?.budget?.bureaux || []).find(x => x.bureau === a.bureau); return b ? ` Bureau ${esc(b.label || b.bureau)} : dépensé ${esc(fmtPrix(b.depense))} / plafond effectif ${esc(fmtPrix(b.budgetEffectif ?? b.budget))} (revenus ${esc(fmtPrix(b.revenu ?? 0))}).` : '' })()}</p>
+      </section>` : ''}
       <section class="trBloc">
         <h3>Travail en cours et livrables</h3>
         ${lignes([
@@ -119,22 +129,30 @@ export function ficheBatiment(b, snap) {
     const pct = Math.round(100 * c.stock / Math.max(1, c.stockMax))
     extra = `<section class="trBloc">
       <h3>${badgeNature('simule')} Service du café</h3>
-      <p class="${c.ouvert ? 'trOk' : 'trKo'}"><strong>${c.ouvert ? 'Ouvert' : 'Fermé (simulé)'}</strong> · ${esc(c.horaires)} · ${esc(c.cuisinier)}</p>
+      <p class="${c.ouvert ? 'trOk' : 'trKo'}"><strong>${c.ouvert ? 'Ouvert' : 'Fermé'}</strong> · ${esc(c.horaires)} · ${esc(c.cuisinier)}</p>
+      ${c.causeFermeture ? `<p class="trKo">Cause : ${esc(c.causeFermeture)}</p>` : ''}
+      ${c.reapproCause ? `<p class="trKo">Réapprovisionnement bloqué : ${esc(c.reapproCause)}</p>` : ''}
       <p>Stock : <strong>${fmtNb(c.stock)} / ${fmtNb(c.stockMax)}</strong> repas</p>${barre(pct)}
+      ${c.stock <= 0 ? `<p class="trKo">Stock épuisé : ${fmtNb(c.file)} client(s) en attente · réapprovisionnement dans ${Math.max(0, Math.round(c.reapproDansSec || 0))} s simulées, payé par le café.</p>` : ''}
       ${lignes([
+        ['Employée (simulée)', c.employePresent === false ? 'Nora absente (salaire impayé)' : 'Nora présente à son poste'],
         ['File d’attente', `${fmtNb(c.file)} client(s)`],
         ['Repas servis', fmtNb(c.servis)],
         ['Commandes en attente', fmtNb(c.attentes)],
         ['Revenus virtuels', `${esc(fmtPrix(c.revenus))} (jamais d’argent réel)`],
         ['Prix du repas', esc(fmtPrix(c.prix))],
-        ['Réapprovisionnement', `dans ${Math.max(0, Math.round(c.reapproDansSec || 0))} s simulées · +12 repas max si stock ≤ 10`],
+        ['Réapprovisionnement', `dans ${Math.max(0, Math.round(c.reapproDansSec || 0))} s simulées · complète le stock à ${fmtNb(c.stockMax)} si ≤ 10 · payé par le café (1,00 ₳ simulé / repas à la régie approvisionnement)`],
         ['Plat', esc(c.plat)],
       ])}
       <div class="trFicheActions">
         <button type="button" class="trBtn trBtnPrim" data-agir="cafe.commander" ${c.ouvert ? '' : 'disabled'}>Commander un repas (−4,50 ₳ virtuel)</button>
         ${b.interieur ? `<button type="button" class="trBtn" data-agir="entrer" data-batiment="cafe">Entrer dans le café</button>` : ''}
       </div>
-      ${c.ouvert ? '' : '<p class="trMuted">Café fermé : la commande est impossible jusqu’à 07:00 simulées.</p>'}
+      ${c.ouvert ? '' : `<p class="trMuted">Café fermé : ${esc(c.causeFermeture || 'hors horaires')}. La commande est impossible tant que le service est fermé.</p>`}
+      <div class="trFicheActions">
+        <button type="button" class="trBtn" data-panneau="economie">Économie du quartier</button>
+        <button type="button" class="trBtn" data-panneau="carte">Carte du quartier</button>
+      </div>
     </section>`
   } else if (b.id === 'terrain' && snap?.chantier) {
     const ch = snap.chantier
@@ -158,6 +176,10 @@ export function ficheBatiment(b, snap) {
         ${ch.statut === 'disponible' ? `<button type="button" class="trBtn ${ch.reseau >= ch.reseauRequis ? 'trBtnPrim' : ''}" data-agir="chantier.lancer">Lancer le chantier (−${esc(fmtCout(ch.cout))})</button>` : ''}
       </div>
       <p class="trMuted">Phases de 30 s simulées : terrassement, structure, raccordement, finitions. Le lancement échoue avec une cause lisible si le réseau ou le budget est insuffisant.</p>
+      ${ch.statut === 'livre' && (snap.postes || []).length ? `<h3>Postes du quartier (${(snap.postes || []).filter(p => p.statut === 'pourvu').length}/${(snap.postes || []).length} pourvus · Annexe STARNET : ${(snap.postes || []).filter(p => p.source === 'annexe' && p.statut === 'pourvu').length}/${(snap.postes || []).filter(p => p.source === 'annexe').length})</h3>
+      <ul class="trListe">${(snap.postes || []).map(p => `<li>${esc(p.titre)} · ${esc(p.employeurLabel || 'STARNET')} ${p.occupeNom ? `<small>${esc(p.occupeNom)} · ${esc(p.horaire)} · ${esc(fmtPrix(p.salaire))} / cycle</small>` : `<small class="trKo">vacant · ${esc(p.cause || 'cause inconnue')}</small>`}</li>`).join('')}</ul>
+      <p class="trMuted">Un nouveau ménage simulé s’installe à chaque cycle économique (logement libre sur 12) et remplit un poste. Cause des postes restants vacants : ${esc(snap.etatsService?.postes?.causeVacance || 'à vérifier')}.</p>
+      <div class="trFicheActions"><button type="button" class="trBtn" data-panneau="economie">Économie du quartier</button></div>` : ''}
     </section>`
   } else if (b.id === 'station' && snap?.tram) {
     const t = snap.tram, e = t.etat
@@ -165,7 +187,8 @@ export function ficheBatiment(b, snap) {
       ${lignes([
         ['Service', esc(t.horaires)],
         ['Conductrice', esc(t.conductrice)],
-        ['État', e.enService ? (e.enArret ? `à quai · ${esc(e.arretCourant)}` : `en route vers ${esc(e.prochainArret)}`) : 'hors service (nuit simulée)'],
+        ['État', e.enService ? ((snap.etatsService?.tram?.plein ? 'rame pleine · ' : '') + (e.enArret ? `à quai · ${esc(e.arretCourant)}` : `en route vers ${esc(e.prochainArret)}`)) : (t.arretCause ? 'arrêté · ' + esc(t.arretCause) : 'hors service (nuit simulée)')],
+        ['Conductrice (simulée)', snap.etatsService?.tram?.arrete && snap.etatsService?.tram?.cause ? `Lina · ${esc(snap.etatsService.tram.cause)}` : 'Lina à son poste'],
         ['Voyageurs', `${fmtNb(e.passagers)} / ${fmtNb(t.capacite)} · ${fmtNb(e.refuses)} refusé(s) cumulé(s)`],
         ['Arrêts', t.arrets.map(a => esc(a.nom)).join(' · ')],
         ['Vitesse', `${fmtNb(t.vitesse)} m/s · arrêt ${fmtNb(t.dwell)} s`],
@@ -230,6 +253,20 @@ export function ficheNpc(n, snap) {
         <h3>Horaires de la journée (simulés)</h3>
         <ul class="trHoraire">${(n.horaire || []).map(h => `<li><b>${esc(h.debut)}–${esc(h.fin)}</b> ${esc(h.activite)}</li>`).join('') || '<li class="trMuted">Horaire inconnu.</li>'}</ul>
       </section>
+      ${snap?.economie ? (() => {
+        const p = (snap.postes || []).find(x => x.occupePar === n.id)
+        const c = (snap.economie.comptes || []).find(x => x.id === 'menage:' + n.id)
+        const abs = (snap.economie.absents || []).find(a => a.id === n.id)
+        return `<section class="trBloc">
+        <h3>${badgeNature('simule')} Logement et emploi simulés</h3>
+        ${lignes([
+          ['Logement', `Immeuble Les Verrières · ${fmtNb(snap.economie.logements?.occupes)}/${fmtNb(snap.economie.logements?.total)} logements occupés`],
+          ['Emploi', p ? `${esc(p.titre)} · ${esc(p.employeurLabel)} · ${esc(p.horaire)} · ${esc(fmtPrix(p.salaire))} / cycle` : esc(n.metier || 'sans emploi simulé')],
+          ['Salaire et budget', c ? `solde ${esc(fmtPrix(c.solde))} · revenus ${esc(fmtPrix(c.revenus))} · dépenses ${esc(fmtPrix(c.depenses))}` : (p ? 'compte non encore crédité (premier cycle à venir)' : 'aucun compte ménage (PNJ de la phase 1)')],
+        ])}
+        <p class="trMuted">${abs ? 'Absent : ' + esc(abs.cause) : (p ? 'Présence au poste selon les horaires simulés.' : 'Résident simulé sans poste ou retraité simulé.')}</p>
+        <button type="button" class="trBtn" data-panneau="economie">Voir l’économie du quartier</button>
+      </section>` })() : ''}
       <p class="trMuted">PNJ 100 % déterministe : horaires, trajets et paroles sont calculés en code, sans appel d’IA. Aucun chiffre de réussite réelle ici.</p>
       <div class="trFicheActions">
         <button type="button" class="trBtn trBtnPrim" data-agir="suivre" data-type="npc" data-id="${esc(n.id)}">${suivi ? 'Arrêter le suivi' : 'Suivre en caméra'}</button>
@@ -284,7 +321,7 @@ export function ficheTram(t, snap) {
         ${lignes([
           ['Service', esc(t.horaires || 'inconnu')],
           ['Conductrice', esc(t.conductrice || 'Lina (simulée)')],
-          ['Position', e.enService ? (e.enArret ? `à quai · ${esc(e.arretCourant)}` : `en route vers ${esc(e.prochainArret)}`) : 'hors service (nuit simulée)'],
+          ['Position', e.enService ? ((snap?.etatsService?.tram?.plein ? 'rame pleine · ' : '') + (e.enArret ? `à quai · ${esc(e.arretCourant)}` : `en route vers ${esc(e.prochainArret)}`)) : (t.arretCause ? 'arrêté · ' + esc(t.arretCause) : 'hors service (nuit simulée)')],
           ['Passagers', `${fmtNb(e.passagers)} / ${fmtNb(t.capacite)} · ${fmtNb(e.refuses)} refusé(s) cumulé(s)`],
           ['Vitesse', `${fmtNb(t.vitesse)} m/s · arrêt en station ${fmtNb(t.dwell)} s`],
         ])}
@@ -365,8 +402,27 @@ export function panneauSimule(snap) {
       ])}
     </section>
     <section class="trBloc">
+      <h3>Ville autonome · ${badgeNature('simule')}</h3>
+      <p class="trMuted">Boucle logement → emploi → transport → commerce → construction : les ménages simulés gagnent un salaire, paient loyer, repas, achats et impôts. Chaque flux est écrit dans le registre du quartier et boucle (la masse monétaire reste égale aux dotations).</p>
+      ${snap.economie ? `<div class="trKpis4">
+        <div><b>${fmtNb(snap.economie.cycles ?? 0)}</b><span>cycles économiques</span></div>
+        <div><b>${fmtNb(snap.economie.logements?.occupes)}/${fmtNb(snap.economie.logements?.total)}</b><span>logements occupés</span></div>
+        <div><b>${fmtNb(snap.economie.postesCounts?.pourvus)}/${fmtNb(snap.economie.postesCounts?.total)}</b><span>postes pourvus</span></div>
+        <div><b>${fmtPrix(snap.economie.masseMonetaire)}</b><span>masse simulée</span></div>
+      </div>
+      ${lignes([
+        ['Prochain cycle économique', snap.economie.prochainCycleDansSec != null ? `dans ${fmtNb(snap.economie.prochainCycleDansSec)} s simulées` : 'inconnu'],
+        ['Impayés cumulés', fmtNb(snap.economie.impayes) + (snap.economie.dernierImpaye ? ` · dernier : ${esc(snap.economie.dernierImpaye.type || '')} (${esc(snap.economie.dernierImpaye.cause || '')})` : '')],
+        ['Absents', (snap.economie.absents || []).length ? snap.economie.absents.map(a => `${esc(a.nom)} : ${esc(a.cause)}`).join(' · ') : 'aucun'],
+      ])}` : '<p class="trMuted">Économie du quartier indisponible : état inconnu.</p>'}
+      <div class="trFicheActions">
+        <button type="button" class="trBtn trBtnPrim" data-panneau="carte">Carte du quartier</button>
+        <button type="button" class="trBtn" data-panneau="economie">Économie du quartier</button>
+      </div>
+    </section>
+    <section class="trBloc">
       <h3>${esc(c.nom || 'Café Le Comptoir')}</h3>
-      <p class="${c.ouvert ? 'trOk' : 'trKo'}"><strong>${c.ouvert ? 'Ouvert' : 'Fermé'}</strong> · ${esc(c.horaires)}</p>
+      <p class="${c.ouvert ? 'trOk' : 'trKo'}"><strong>${c.ouvert ? 'Ouvert' : 'Fermé'}</strong> · ${esc(c.horaires)}${c.causeFermeture ? ' · cause : ' + esc(c.causeFermeture) : ''}${c.reapproCause ? ' · réappro bloqué : ' + esc(c.reapproCause) : ''}</p>
       ${lignes([
         ['Stock', `${fmtNb(c.stock)} / ${fmtNb(c.stockMax)} repas`],
         ['File', `${fmtNb(c.file)} client(s)`],
@@ -398,9 +454,9 @@ export function panneauSimule(snap) {
     <section class="trBloc">
       <h3>Tram T1</h3>
       ${lignes([
-        ['État', e.enService ? (e.enArret ? `à quai · ${esc(e.arretCourant)}` : `en route vers ${esc(e.prochainArret)}`) : 'hors service'],
+        ['État', e.enService ? ((snap.etatsService?.tram?.plein ? 'rame pleine · ' : '') + (e.enArret ? `à quai · ${esc(e.arretCourant)}` : `en route vers ${esc(e.prochainArret)}`)) : (t.arretCause ? 'arrêté · ' + esc(t.arretCause) : 'hors service')],
         ['Passagers', `${fmtNb(e.passagers)} / ${fmtNb(t.capacite)} · ${fmtNb(e.refuses)} refusé(s)`],
-        ['Conductrice', esc(t.conductrice)],
+        ['Conductrice', esc(t.conductrice) + (snap.etatsService?.tram?.arrete ? ' · arrêt : ' + esc(snap.etatsService.tram.cause || 'hors service') : '')],
       ])}
       <button type="button" class="trBtn" data-fiche="tram:T1">Fiche du tram</button>
     </section>
@@ -427,6 +483,107 @@ export function panneauRepresentation(snap) {
     </section>`
 }
 
+export function panneauEconomie(snap) {
+  const e = snap?.economie
+  if (!e) return '<p class="trMuted">Économie du quartier indisponible : état inconnu.</p>'
+  const compteRow = c => `<tr><th scope="row">${esc(c.label || c.id)}</th><td>${esc(fmtPrix(c.solde))}</td><td class="ok">+${esc(fmtPrix(c.revenus))}</td><td class="ko">−${esc(fmtPrix(c.depenses))}</td></tr>`
+  const ecartOk = Math.abs(Number(e.ecartMasse) || 0) < 0.02
+  const absents = (e.absents || []).length ? e.absents.map(a => `${a.nom} : ${a.cause}`).join(' · ') : 'aucun'
+  return `<section class="trBloc">
+      <p class="trNote">${badgeNature('simule')} Circuit fermé en monnaie simulée (${esc(e.monnaie || '₳ simulé')}) : toutes les ${Math.max(1, Math.round((e.cycleMs || 0) / 60000))} min simulées, salaires, dotations, loyers, repas, achats et impôts sont écrits dans le registre du quartier. Aucun argent réel.</p>
+      <div class="trKpis4">
+        <div><b>${fmtNb(e.cycles)}</b><span>cycles écoulés</span></div>
+        <div><b>${fmtPrix(e.masseMonetaire)}</b><span>masse en circulation</span></div>
+        <div><b>${fmtPrix(e.dotations)}</b><span>dotations d’ouverture</span></div>
+        <div><b class="${ecartOk ? 'ok' : 'ko'}">${fmtPrix(e.ecartMasse)}</b><span>écart masse − dotations</span></div>
+      </div>
+      ${lignes([
+        ['Prochain cycle', e.prochainCycleDansSec != null ? `dans ${fmtNb(e.prochainCycleDansSec)} s simulées` : 'inconnu'],
+        ['Logements occupés', `${fmtNb(e.logements?.occupes)} / ${fmtNb(e.logements?.total)}`],
+        ['Postes', `${fmtNb(e.postesCounts?.pourvus)} pourvu(s) · ${fmtNb(e.postesCounts?.vacants)} vacant(s) sur ${fmtNb(e.postesCounts?.total)}`],
+        ['Impayés cumulés', fmtNb(e.impayes)],
+        ['Absents', esc(absents)],
+      ])}
+    </section>
+    <section class="trBloc">
+      <h3>Comptes simulés : budget, revenus, dépenses</h3>
+      <div class="trTableau"><table>
+        <thead><tr><th>Compte</th><th>Solde</th><th>Revenus</th><th>Dépenses</th></tr></thead>
+        <tbody>${(e.comptes || []).map(compteRow).join('')}</tbody>
+      </table></div>
+      <p class="trMuted">La masse monétaire reste égale aux dotations : les transferts déplacent la monnaie sans la créer. Un compte ne peut pas devenir négatif ; tout paiement impossible devient un impayé daté avec sa cause.</p>
+    </section>
+    <section class="trBloc">
+      <h3>Derniers flux simulés</h3>
+      ${(e.fluxRecents || []).length ? `<ul class="trListe">${e.fluxRecents.map(f => `<li><strong>${esc(f.de)} → ${esc(f.vers)}</strong> · ${esc(fmtPrix(f.montant))} <small>${esc(fmtHHMM(f.simSecondes))} simulé · ${esc(f.libelle || f.categorie || '')}</small></li>`).join('')}</ul>` : '<p class="trMuted">Aucun flux enregistré pour l’instant : le premier cycle économique arrive.</p>'}
+    </section>
+    <section class="trBloc">
+      <h3>Postes (${fmtNb(e.postesCounts?.pourvus)} pourvus / ${fmtNb(e.postesCounts?.total)})</h3>
+      <ul class="trListe">${(e.postes || []).map(p => `<li>${esc(p.titre)} · ${esc(p.employeurLabel || '')} <small>${p.occupeNom ? `${esc(p.occupeNom)} · ${esc(p.horaire)} · ${esc(fmtPrix(p.salaire))} / cycle` : `vacant · ${esc(p.cause || 'cause inconnue')}`}</small></li>`).join('') || '<li class="trMuted">Aucun poste enregistré.</li>'}</ul>
+    </section>
+    ${(e.impayesRecents || []).length ? `<section class="trBloc"><h3>Impayés récents et leur cause</h3><ul class="trListe">${e.impayesRecents.map(i => `<li>${esc(i.type || 'Impayé')} <small>${esc(fmtHHMM(i.simSecondes))} simulé · ${esc(i.cause || i.libelle || 'cause inconnue')}</small></li>`).join('')}</ul></section>` : ''}
+    <section class="trBloc">
+      <h3>Infocards liés</h3>
+      <div class="trFicheActions">
+        <button type="button" class="trBtn trBtnPrim" data-panneau="carte">Carte du quartier</button>
+        <button type="button" class="trBtn" data-fiche="batiment:cafe">Fiche du café</button>
+        <button type="button" class="trBtn" data-fiche="batiment:terrain">Fiche du terrain</button>
+        <button type="button" class="trBtn" data-fiche="batiment:boutique">Fiche Maison Lumen</button>
+      </div>
+    </section>`
+}
+
+export function carteHtml(snap) {
+  if (!snap) return '<p class="trMuted">Carte indisponible : état inconnu.</p>'
+  const bats = (snap.batiments || []).filter(b => b.x0 != null && b.x1 != null && b.z0 != null && b.z1 != null)
+  const npcs = snap.npcs || []
+  const tram = snap.tram?.etat || {}
+  const xTram = Number(tram.x)
+  const tramEnService = !!snap.tram?.etat?.enService
+  const livre = snap.chantier?.statut === 'livre'
+  const rects = bats.map(b => {
+    const larg = Number(b.x1) - Number(b.x0), prof = Number(b.z1) - Number(b.z0)
+    const estTerrain = b.id === 'terrain'
+    const fill = estTerrain ? '#3c5b4c' : (b.couleur || '#3b5a75')
+    const stroke = estTerrain ? '#ffd166' : (b.toit || '#27425a')
+    const courts = { 'Café Le Comptoir': 'Comptoir', 'Maison Lumen': 'Lumen', 'Annexe STARNET': 'Annexe', 'Station STARNET': 'Station', 'Immeuble Les Verrières': 'Les Verrières', 'Siège STARNET': 'STARNET' }
+    const label = courts[b.nom] || String(b.nom || '').replace(' constructible', '').replace('Siège ', '').replace('Immeuble ', 'Imm.')
+    return `<g class="trCarteBat" data-fiche="batiment:${esc(b.id)}"><title>${esc(b.nom || '')}</title>
+      <rect x="${Number(b.x0)}" y="${Number(b.z0)}" width="${larg}" height="${prof}" rx="0.9" fill="${esc(fill)}" fill-opacity="0.88" stroke="${esc(stroke)}" stroke-width="0.7"${estTerrain && !livre ? ' stroke-dasharray="1.8 1.2"' : ''}/>
+      <text x="${(Number(b.x0) + Number(b.x1)) / 2}" y="${(Number(b.z0) + Number(b.z1)) / 2 + 0.9}" text-anchor="middle" class="trCarteNom">${esc(label)}</text></g>`
+  }).join('')
+  const pts = npcs.map(n => {
+    const x = Number(n.x), z = Number(n.z)
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return ''
+    const dedans = !!n.interieur || n.visible === false
+    return `<g class="trCartePt${dedans ? ' trCarteDedans' : ''}" data-fiche="npc:${esc(n.id)}"><title>${esc(n.nom || '')} · ${esc(n.activite || '')}</title>
+      <circle cx="${x.toFixed(1)}" cy="${z.toFixed(1)}" r="${dedans ? 1.5 : 2}" fill="${esc(n.couleur || '#7dd3fc')}"/>
+      <text x="${x.toFixed(1)}" y="${(z - 2.7).toFixed(1)}" text-anchor="middle" class="trCartePrenom">${esc(n.nom || '')}</text></g>`
+  }).join('')
+  const tramPt = tramEnService && Number.isFinite(xTram) ? `<g class="trCarteTram" data-fiche="tram:T1"><title>Tram T1</title><rect x="${(xTram - 2.4).toFixed(1)}" y="-8.4" width="4.8" height="3.4" rx="0.9" fill="#ffd166" stroke="#04121c" stroke-width="0.4"/><text x="${xTram.toFixed(1)}" y="-10.1" text-anchor="middle" class="trCartePrenom">T1</text></g>` : ''
+  const gens = npcs.map(n => `<li><button type="button" class="trLien" data-fiche="npc:${esc(n.id)}"><i class="trPt" style="background:${esc(n.couleur || '#7dd3fc')}"></i>${esc(n.nom || '')} <small>${esc(n.activite || 'activité inconnue')}${(n.visible === false || n.interieur) ? ' · à l’intérieur' : ''}${n.lieu?.label ? ' · ' + esc(n.lieu.label) : ''}</small></button></li>`).join('')
+  return `<section class="trBloc">
+      <p class="trNote">${badgeNature('simule')} Carte du quartier — un point = un habitant simulé (${npcs.length}). Touchez un point, un bâtiment ou le tram pour ouvrir sa fiche.</p>
+      <div class="trCarte"><svg viewBox="-60 -40 126 72" role="img" aria-label="Carte du quartier : bâtiments, tram et habitants simulés" preserveAspectRatio="xMidYMid meet">
+        <rect x="-60" y="-40" width="126" height="72" rx="3" fill="#0b2133"/>
+        <rect x="-60" y="-10" width="126" height="20" fill="#143650"/>
+        <line x1="-60" y1="-10" x2="66" y2="-10" stroke="#2f6388" stroke-width="0.35"/>
+        <line x1="-60" y1="10" x2="66" y2="10" stroke="#2f6388" stroke-width="0.35"/>
+        <line x1="-60" y1="-6.6" x2="66" y2="-6.6" stroke="${tramEnService ? '#ffd166' : '#8a7a50'}" stroke-width="0.5" stroke-dasharray="2 1.2"/>
+        ${rects}${tramPt}${pts}
+      </svg></div>
+      <p class="trMuted">Fond simplifié : rues, bâtiments (couleurs de la ville 3D), ligne T1 en pointillés, position des habitants. Un habitant à l’intérieur est posé sur son bâtiment (cercle plus petit et pointillé).</p>
+    </section>
+    <section class="trBloc">
+      <h3>Où sont les gens et ce qu’ils font (${npcs.length})</h3>
+      <ul class="trListe">${gens || '<li class="trMuted">Aucun habitant simulé.</li>'}</ul>
+    </section>
+    <section class="trBloc">
+      <h3>Lieux et état de service</h3>
+      <ul class="trListe">${(snap.batiments || []).map(b => `<li><button type="button" class="trLien" data-fiche="batiment:${esc(b.id)}">${esc(b.nom || '')} <small>${esc(b.activite || 'état inconnu')}</small></button></li>`).join('')}</ul>
+    </section>`
+}
+
 export function journalHtml(snap, filtre = 'tout') {
   const evs = (snap?.journal?.evenements || []).filter(e => filtre === 'tout' || e.nature === filtre)
   if (!evs.length) return '<p class="trMuted">Aucun événement pour ce filtre.</p>'
@@ -450,7 +607,8 @@ export function aideHtml() {
       <ul class="trListe trListeTexte">
         <li><strong>Horloge</strong> : 1 seconde réelle = 1 seconde simulée, journée de 24 h ; le monde démarre à 10:00 simulées et l’heure est persistée en base.</li>
         <li><strong>Lumière</strong> : jour permanent pour la lisibilité ; météo seulement indicielle (« Ciel dégagé, 21 °C », simulé).</li>
-        <li><strong>Café</strong> : stock 5/20 au départ, repas à 4,50 ₳ virtuel, clients automatiques déterministes (07:00–19:00), réappro +12 toutes les 12 min si stock ≤ 10 ; au-delà du stock, la commande attend (file).</li>
+        <li><strong>Café</strong> : stock 5/20 au départ, repas à 4,50 ₳ simulés payés par un ménage (net au café + TVA à la ville), clients automatiques déterministes (07:00–19:00), réappro toutes les 8 min si stock ≤ 10 (complète à 20, payé par la trésorerie du café 1,00 ₳/repas) ; clients automatiques toutes les 40 s simulées ; si la trésorerie manque, le réappro est bloqué avec sa cause ; au-delà du stock, la commande attend (file).</li>
+        <li><strong>Ville autonome (Phase 2)</strong> : cycle économique toutes les 2 min simulées — salaires, loyers (taxe 25 %), achats à la Maison Lumen, impôts locaux, titres de transport, entretien, dotations STARNET. Un impayé de salaire rend l’employé absent (café fermé, tram arrêté) et l’écran l’explique. L’Annexe livrée crée 12 postes ; un nouveau ménage s’installe par cycle jusqu’à 12 logements occupés ; les 6 postes restants affichent leur cause de vacance. Boutons <strong>Carte</strong> (où sont les gens) et <strong>Éco</strong> (comptes, flux, postes, impayés).</li>
         <li><strong>Chantier</strong> : budget virtuel 5 000 ₳, réseau 55 % pour 60 % requis → bloqué avec cause ; extension du réseau −800 ₳ (→ 70 %), lancement −4 000 ₳, 4 phases de 30 s simulées, +12 postes simulés une seule fois.</li>
         <li><strong>Tram T1</strong> : navette Dépôt ↔ Rue commerçante (4 arrêts), 6 m/s, 3 s à quai, capacité 24, passagers et refus déterministes, service 06:00–22:00.</li>
         <li><strong>Siège</strong> : 16 emplacements au plus ; les agents actifs de la base sont représentés en priorité (accueil, bureau d’équipe, salle de réunion, café d’étage).</li>

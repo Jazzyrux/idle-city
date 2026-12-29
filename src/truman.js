@@ -13,6 +13,7 @@ const els = {
   near: $('trNear'), nearBtn: $('trNearBtn'), nearAide: $('trNearAide'),
   toast: $('trToast'), fallback: $('trFallback'), fallbackInfo: $('trFallbackInfo'),
   joy: $('trJoy'), joyKnob: $('trJoyKnob'), journalBtn: $('trJournal'), aideBtn: $('trAide'),
+  carteBtn: $('trCarte'), ecoBtn: $('trEco'),
 }
 
 const etat = {
@@ -43,6 +44,14 @@ function contenuPanneau() {
     if (p.plan === 'simule') return `<div class="trFiche"><header class="trFicheTete"><div><h2>Plan simulé</h2><p class="trFicheSous">Tram, café, chantier, PNJ : code déterministe, zéro IA</p></div><div class="trFicheBadges">${F.badgeNature('simule')}${croix}</div></header>${snap ? F.panneauSimule(snap) : '<p class="trMuted">Chargement…</p>'}</div>`
     return `<div class="trFiche"><header class="trFicheTete"><div><h2>Plan représentation</h2><p class="trFicheSous">Avatars et pièces du siège : mise en scène d’activités réelles</p></div><div class="trFicheBadges">${F.badgeNature('representation')}${croix}</div></header>${snap ? F.panneauRepresentation(snap) : '<p class="trMuted">Chargement…</p>'}</div>`
   }
+  if (p.type === 'carte') {
+    const croix = '<button type="button" class="trX" data-agir="fermer" aria-label="Fermer le panneau">✕</button>'
+    return `<div class="trFiche"><header class="trFicheTete"><div><h2>Carte du quartier</h2><p class="trFicheSous">Où sont les gens et ce qu’ils font · lieux, tram et îlots</p></div><div class="trFicheBadges">${F.badgeNature('simule')}${croix}</div></header>${snap ? F.carteHtml(snap) : '<p class="trMuted">Chargement…</p>'}</div>`
+  }
+  if (p.type === 'economie') {
+    const croix = '<button type="button" class="trX" data-agir="fermer" aria-label="Fermer le panneau">✕</button>'
+    return `<div class="trFiche"><header class="trFicheTete"><div><h2>Économie du quartier</h2><p class="trFicheSous">Logement, emploi, transport, commerce, construction : comptes et flux simulés</p></div><div class="trFicheBadges">${F.badgeNature('simule')}${croix}</div></header>${snap ? F.panneauEconomie(snap) : '<p class="trMuted">Chargement…</p>'}</div>`
+  }
   if (p.type === 'journal') {
     const filtres = [['tout', 'Tout'], ['reel', 'Réel'], ['simule', 'Simulé'], ['representation', 'Représentation']]
     const acteur = p.acteur ? (snap?.reel?.agents || []).find(a => a.id === p.acteur) : null
@@ -55,7 +64,7 @@ function contenuPanneau() {
       <p class="trMuted">La ville tourne côté serveur quand le navigateur est fermé : les événements manqués sont retrouvés ici au retour.</p></div>`
   }
   if (p.type === 'aide') {
-    return `<div class="trFiche"><header class="trFicheTete"><div><h2>Comment jouer</h2><p class="trFicheSous">Quartier 1 · Phases 0 et 1 du Truman Project</p></div><div class="trFicheBadges"><button type="button" class="trX" data-agir="fermer" aria-label="Fermer le panneau">✕</button></div></header>${F.aideHtml()}</div>`
+    return `<div class="trFiche"><header class="trFicheTete"><div><h2>Comment jouer</h2><p class="trFicheSous">Quartier 1 · Ville autonome (Phase 2 du Truman Project)</p></div><div class="trFicheBadges"><button type="button" class="trX" data-agir="fermer" aria-label="Fermer le panneau">✕</button></div></header>${F.aideHtml()}</div>`
   }
   if (p.type === 'fiche') {
     const [type, ...reste] = p.id.split(':')
@@ -76,6 +85,7 @@ function rendrePanneau() {
     els.panel.hidden = true; els.panelFond.hidden = true
     for (const b of els.plans) b.setAttribute('aria-pressed', 'false')
     els.journalBtn?.setAttribute('aria-pressed', 'false'); els.aideBtn?.setAttribute('aria-pressed', 'false')
+    els.carteBtn?.setAttribute('aria-pressed', 'false'); els.ecoBtn?.setAttribute('aria-pressed', 'false')
     return
   }
   const html = contenuPanneau()
@@ -95,6 +105,8 @@ function rendrePanneau() {
   for (const b of els.plans) b.setAttribute('aria-pressed', String(etat.panneau.type === 'plan' && etat.panneau.plan === b.dataset.plan))
   els.journalBtn?.setAttribute('aria-pressed', String(etat.panneau.type === 'journal'))
   els.aideBtn?.setAttribute('aria-pressed', String(etat.panneau.type === 'aide'))
+  els.carteBtn?.setAttribute('aria-pressed', String(etat.panneau.type === 'carte'))
+  els.ecoBtn?.setAttribute('aria-pressed', String(etat.panneau.type === 'economie'))
 }
 function ouvrirPanneau(p) { etat.panneau = { ...p }; etat.interaction = 0; clearTimeout(etat.renduTimer); els.panelCorps.__html = null; els.panelCorps.scrollTop = 0; rendrePanneau() }
 function fermerPanneau() { if (!etat.panneau) return; etat.panneau = null; etat.interaction = 0; clearTimeout(etat.renduTimer); rendrePanneau() }
@@ -224,6 +236,7 @@ async function agir(action, data = {}) {
     return
   }
   if (action === 'journal') { ouvrirPanneau({ type: 'journal', filtre: 'tout', acteur: data.acteur || null }); return }
+  if (action === 'panneau') { if (data.panneau) ouvrirPanneau({ type: data.panneau }); return }
   if (action === 'journal-filtre') {
     if (data.tous) etat.panneau = { type: 'journal', filtre: data.filtre || 'tout', acteur: null }
     else etat.panneau = { ...(etat.panneau || { type: 'journal' }), type: 'journal', filtre: data.filtre || 'tout' }
@@ -235,8 +248,10 @@ async function agir(action, data = {}) {
 document.addEventListener('click', e => {
   const a = e.target.closest('[data-agir]')
   if (a) { e.preventDefault(); if (!a.disabled) agir(a.dataset.agir, a.dataset); return }
-  const f = e.target.closest('button[data-fiche], a[data-fiche]')
-  if (f) { e.preventDefault(); ouvrirFiche(f.dataset.fiche) }
+  const p = e.target.closest('[data-panneau]')
+  if (p) { e.preventDefault(); if (p.dataset.panneau) ouvrirPanneau({ type: p.dataset.panneau }); return }
+  const f = e.target.closest('[data-fiche]')
+  if (f) { e.preventDefault(); ouvrirFiche(f.getAttribute('data-fiche')) }
 })
 
 for (const b of els.plans) b.addEventListener('click', () => {
@@ -250,6 +265,12 @@ els.journalBtn?.addEventListener('click', () => {
 })
 els.aideBtn?.addEventListener('click', () => {
   if (etat.panneau?.type === 'aide') fermerPanneau(); else ouvrirPanneau({ type: 'aide' })
+})
+els.carteBtn?.addEventListener('click', () => {
+  if (etat.panneau?.type === 'carte') fermerPanneau(); else ouvrirPanneau({ type: 'carte' })
+})
+els.ecoBtn?.addEventListener('click', () => {
+  if (etat.panneau?.type === 'economie') fermerPanneau(); else ouvrirPanneau({ type: 'economie' })
 })
 els.panelFermer?.addEventListener('click', fermerPanneau)
 els.panelFond?.addEventListener('click', fermerPanneau)
