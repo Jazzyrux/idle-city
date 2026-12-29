@@ -147,7 +147,7 @@ test('Droits · un objet posé accorde un outil réel, son retrait le retire imm
   } finally { f.cleanup() }
 })
 
-test('Droits · sans poste aucun agent n’exécute, un poste déplace l’agent et une pièce peut être partagée', async () => {
+test('Droits · sans poste la mission connecteur est refusée, le chat exécute quand même, un poste déplace l’agent et une pièce peut être partagée', async () => {
   const f = fixture()
   try {
     const vue = await f.getJson('/droits')
@@ -168,11 +168,13 @@ test('Droits · sans poste aucun agent n’exécute, un poste déplace l’agent
     const refus = (await f.getJson('/droits')).refus[0]
     assert.equal(refus.agent, 'macro')
     assert.match(refus.motif, /n'a pas de poste/)
+    // Nouvelle direction OpenClaw : aucune permission ne bloque une demande de chat.
     const chat = await f.postJson('/chat', { channel: 'person:macro', text: 'Peux-tu mesurer ?' })
-    assert.equal(chat.status, 403, 'le chat est aussi refusé sans poste')
-    assert.match(chat.json.error, /n'a pas de poste/)
-    const execChat = f.DB.prepare("SELECT ok,output FROM ville_executions WHERE personnage='macro' AND kind='chat' ORDER BY id DESC LIMIT 1").first()
-    assert.ok(execChat && execChat.ok === 0 && /n'a pas de poste/.test(execChat.output))
+    assert.equal(chat.status, 200, 'le chat exécute sans poste')
+    assert.equal(chat.json.ok, true)
+    assert.match(chat.json.message?.body || '', /Macro répond depuis son poste réel/, 'réponse réelle du modèle rendue dans le fil')
+    const refusChat = f.DB.prepare("SELECT COUNT(*) n FROM ville_executions WHERE personnage='macro' AND kind='chat' AND ok=0").first().n
+    assert.equal(refusChat, 0, 'aucune exécution de chat refusée faute de poste')
 
     // Reposer le poste rend l'exécution possible.
     const pos = await f.postJson('/droits/poste', { action: 'poser', agent: 'macro', piece: pieceId, par: 'test' })
