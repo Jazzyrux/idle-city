@@ -245,3 +245,93 @@ test('API Truman · origine exigée pour agir, route inconnue refusée', async (
   const inconnue = await worker.fetch(new Request('https://local/api/truman/inconnu'), { DB })
   assert.equal(inconnue.status, 404)
 })
+
+test('Écran principal · la ville 3D est servie sur /, l’ancien écran reste accessible sur /ancien', async () => {
+  const DB = openDB(':memory:')
+  const get = path => worker.fetch(new Request('https://local' + path), { DB })
+  const home = await (await get('/')).text()
+  for (const attendu of ['trCanvas', 'trLabels', '/src/truman.js', '/src/truman.css', '/src/ville.js', '/src/activite.js', 'id="activiteLive"', 'data-parler', 'aria-label="Plans de la ville"']) {
+    assert.ok(home.includes(attendu), 'accueil : ' + attendu)
+  }
+  assert.doesNotMatch(home, /href="\/(starnet|openclaw)"/)
+  for (const f of ['/src/truman.js', '/src/truman-scene.js', '/src/truman-3d.js', '/src/truman-exterieur.js', '/src/truman-interieurs.js', '/src/truman-fiches.js', '/src/truman.css']) {
+    assert.equal((await get(f)).status, 200, f)
+  }
+  const ancien = await get('/ancien')
+  assert.equal(ancien.status, 200)
+  assert.match(ancien.headers.get('content-type'), /text\/html/)
+  const ancienHtml = await ancien.text()
+  for (const attendu of ['archipelago.js', 'activiteLive', 'data-parler', '/src/ville.js']) assert.ok(ancienHtml.includes(attendu), 'ancien : ' + attendu)
+  // L’ancien écran garde ses propres scripts, sans charger la scène Truman.
+  assert.ok(!ancienHtml.includes('/src/truman.js'))
+  const prod = await get('/productions')
+  assert.equal(prod.status, 200)
+  assert.match(await prod.text(), /\/#production/)
+  const js = await (await get('/src/truman.js')).text()
+  assert.ok(js.includes('/api/truman/etat') && js.includes('/api/truman/action') && js.includes("'x-city'"))
+  assert.ok(js.includes("location.replace('/ancien#production')"), 'la production historique renvoie vers l’ancien écran')
+  const scene = await (await get('/src/truman-scene.js')).text()
+  for (const attendu of ['entrer', 'sortir', 'suivre', 'setSnapshot', 'trLabel']) assert.ok(scene.includes(attendu), 'scène : ' + attendu)
+})
+
+test('Cinématique du tram · le client et le serveur placent la rame au même endroit', async () => {
+  const { tramPosition } = await import('../src/truman-3d.js')
+  for (const sec of [36000, 36005, 36012.5, 36020, 36030, 36044, 36100, 40000, 86390]) {
+    const client = tramPosition(sec)
+    const serveur = worker.trumanTramEtat(sec)
+    assert.ok(Math.abs(client.x - serveur.x) < 1e-6, 'x à ' + sec + ' s : ' + client.x + ' vs ' + serveur.x)
+    assert.equal(client.enArret, serveur.enArret, 'arrêt à ' + sec + ' s')
+    assert.equal(client.dir, serveur.direction, 'direction à ' + sec + ' s')
+  }
+})
+
+test('Journal du tram · l’heure simulée d’un tour correspond à sa date réelle (pas de décalage)', async () => {
+  const DB = openDB(':memory:')
+  const snap = await getEtat(DB)
+  const base = snap.horloge.epoch
+  await worker.trumanTick(DB, base + 95 * 1000)
+  const apres = await getEtat(DB)
+  const tours = apres.journal.evenements.filter(e => e.type === 'tram.tour')
+  assert.ok(tours.length >= 2, 'deux tours terminés après 95 s')
+  for (const e of tours) {
+    const attendu = ((36000 + (e.at - apres.horloge.epoch) / 1000) % 86400 + 86400) % 86400
+    const d = ((e.simSecondes - attendu) % 86400 + 86400) % 86400
+    const ecart = Math.min(d, 86400 - d)
+    assert.ok(ecart < 2, `tour ${e.meta?.tour} : sim ${e.simSecondes} s vs attendu ${attendu.toFixed(1)} s`)
+    assert.ok(e.simSecondes >= 36000 && e.simSecondes < 36000 + 120, 'heure simulée du tour dans les deux premières minutes')
+  }
+  assert.ok(tours.some(e => e.meta?.tour === 1), 'premier tour numéroté 1')
+})
+
+test('Fiches · aucun chiffre inventé, états inconnus explicites, trois plans étiquetés', async () => {
+  const F = await import('../src/truman-fiches.js')
+  const DB = openDB(':memory:')
+  const snap = await getEtat(DB)
+  const textes = [
+    F.ficheAgent(snap.reel.agents[0], snap),
+    F.ficheBatiment(snap.batiments.find(b => b.id === 'cafe'), snap),
+    F.ficheBatiment(snap.batiments.find(b => b.id === 'terrain'), snap),
+    F.ficheBatiment(snap.batiments.find(b => b.id === 'starnet'), snap),
+    F.ficheNpc(snap.npcs[0], snap),
+    F.ficheTram(snap.tram, snap),
+    F.panneauReel(snap), F.panneauSimule(snap), F.panneauRepresentation(snap),
+    F.journalHtml(snap, 'tout'), F.aideHtml(),
+  ]
+  for (const html of textes) {
+    assert.ok(!/undefined|NaN|\[object Object\]/.test(html), 'texte propre sans undefined/NaN : ' + html.slice(0, 80))
+  }
+  assert.match(F.ficheAgent(snap.reel.agents[0], snap), /Statut réel/)
+  assert.match(F.ficheAgent(snap.reel.agents[0], snap), /inconnu/, 'coût ou preuve inconnue affichée comme inconnue')
+  assert.match(F.ficheAgent(null, snap), /inconnu/i)
+  const terrain = F.ficheBatiment(snap.batiments.find(b => b.id === 'terrain'), snap)
+  assert.match(terrain, /Budget virtuel/)
+  assert.match(terrain, /Réseau d’énergie/)
+  assert.match(terrain, /55 % · 60 % requis/)
+  assert.match(F.ficheBatiment(snap.batiments.find(b => b.id === 'cafe'), snap), /4,50 ₳/)
+  assert.match(F.ficheNpc(snap.npcs[0], snap), /SIMULÉ/)
+  assert.match(F.ficheTram(snap.tram, snap), /24/)
+  assert.match(F.panneauReel(snap), /RÉEL/)
+  assert.match(F.panneauSimule(snap), /SIMULÉ/)
+  assert.match(F.panneauRepresentation(snap), /REPRÉSENTATION/)
+  assert.match(F.ficheMission({ id: 'x', titre: 'Test', etat: 'en_cours', etatLabel: 'en cours', statutReel: 'en cours', progression: { fait: 0, total: 0, pct: 0 } }, snap), /à vérifier|en cours/)
+})

@@ -1,28 +1,49 @@
-<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Idle City · ATLAS</title>
-<link rel="stylesheet" href="/src/neighborhood.css">
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0c1928"><title>STARNET City · Le Truman Project</title>
 <link rel="stylesheet" href="/src/ville.css">
-<div id="hud"></div>
-<div id="activiteLive" hidden></div>
-<canvas aria-label="Carte de la ville"></canvas>
-<aside aria-label="Caméra">
-<button id="orbit" title="Rotation et inclinaison" aria-label="Rotation et inclinaison">⟳</button>
-<button id="plan" title="Vue de dessus" aria-label="Vue de dessus">◇</button>
-<button id="plus" title="Zoom avant" aria-label="Zoom avant">+</button>
-<button id="minus" title="Zoom arrière" aria-label="Zoom arrière">−</button>
-<button id="home" title="Recentrer sur l'île" aria-label="Recentrer sur l'île">⌂</button>
+<link rel="stylesheet" href="/src/truman.css">
+</head><body class="trBody">
+<div id="trApp">
+<canvas id="trCanvas" aria-label="Ville 3D STARNET, quartier 1" tabindex="0"></canvas>
+<div id="trLabels"></div>
+<header id="trTop">
+<div class="trMarque"><b>STARNET CITY</b><span>Le Truman Project · Quartier 1</span></div>
+<div id="trClock" role="status">Chargement…</div>
+<div id="trPlans" role="group" aria-label="Plans de la ville">
+<button type="button" class="trPlan" data-plan="reel" aria-pressed="false" title="Données réelles lues dans la base du serveur">RÉEL</button>
+<button type="button" class="trPlan" data-plan="simule" aria-pressed="false" title="Monde inventé en code, déterministe, sans IA">SIMULÉ</button>
+<button type="button" class="trPlan" data-plan="representation" aria-pressed="false" title="Avatars du siège : mise en scène d’activités réelles">REPRÉSENTATION</button>
+</div>
+<div id="trPlus">
+<button type="button" class="trIcone" id="trJournal" aria-pressed="false">Journal</button>
+<button type="button" class="trIcone" id="trAide" aria-pressed="false">Aide</button>
+<a class="trIcone" href="/ancien" title="Ancienne carte de l’île et anciens écrans">Ancien</a>
+</div>
+</header>
+<div id="trPanelFond" hidden></div>
+<aside id="trPanel" hidden aria-label="Fiche, plan ou journal">
+<button type="button" id="trPanelFermer" class="trX" aria-label="Fermer le panneau">✕</button>
+<div id="trPanelCorps"></div>
 </aside>
-<div id="note" role="status" aria-live="polite"></div>
-<section id="rooms" aria-label="Intérieur du bâtiment"></section>
+<div id="trNear" hidden><button type="button" id="trNearBtn">Entrer</button><span id="trNearAide"></span></div>
+<div id="trPad"><div id="trJoy" role="application" aria-label="Joystick de déplacement"><div id="trJoyKnob"></div></div></div>
+<div id="trVue" role="group" aria-label="Caméra">
+<button type="button" data-vue="plan" title="Vue de dessus" aria-label="Vue de dessus">◇</button>
+<button type="button" data-vue="zoom+" title="Zoom avant" aria-label="Zoom avant">+</button>
+<button type="button" data-vue="zoom-" title="Zoom arrière" aria-label="Zoom arrière">−</button>
+<button type="button" data-vue="recentrer" title="Recentrer sur l’avatar" aria-label="Recentrer sur l’avatar">⌂</button>
+</div>
+<div id="trToast" role="status" aria-live="polite"></div>
+<div id="trFallback" hidden>
+<h1>STARNET City · Le Truman Project</h1>
+<p data-repli-msg>La scène 3D n’a pas pu démarrer sur ce navigateur.</p>
+<div id="trFallbackInfo"></div>
+<p><a class="trBtn trBtnPrim" href="/ancien">Ouvrir l’ancienne carte</a> <a class="trBtn" href="/ancien#production">Production</a> <a class="trBtn" href="/travaux">Travaux</a></p>
+</div>
+</div>
+<!-- Ancienne carte 3D de l’île : /src/archipelago.js, toujours servie sur /ancien avec les productions et le chat -->
+<div id="activiteLive" hidden></div>
 <button id="parler" data-parler="nova" hidden>Personnages</button>
-<button id="desk" hidden>Observatoire</button>
-<button id="control" hidden>Postes et outils</button>
-<button id="italy" hidden>Centre de données</button>
-<a id="outlink" href="/productions" hidden>Productions</a>
-<script src="/src/feed.js"></script>
-<script type="module" src="/src/star.js"></script>
-<script type="module" src="/src/city.js"></script>
-<script type="module" src="/src/archipelago.js"></script>
-<script type="module" src="/src/control.js"></script>
 <script type="module" src="/src/ville.js"></script>
 <script type="module" src="/src/activite.js"></script>
-</html>
+<script type="module" src="/src/truman.js"></script>
+</body></html>

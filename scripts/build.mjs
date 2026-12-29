@@ -15,6 +15,8 @@ for(const dir of ['src','public/data']) for(const f of readdirSync(dir,{recursiv
  }
  files['/data/ville/organisation.json']=JSON.stringify(org)
 }
+// Ancien écran (carte de l'île, chat, productions, activités) toujours servi sur /ancien.
+files['/ancien']=read('public/ancien.html')
 let code='const files='+JSON.stringify(files)+';\n'
 for(const name of ['constants','rng','mind','world','sim']){
  const src=files['/src/game/'+name+'.js']

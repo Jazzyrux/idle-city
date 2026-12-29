@@ -322,8 +322,10 @@ function trumanTramEtat(simSecondes) {
 }
 
 function trumanTramCycleAbs(monde, now) {
+  // Numéro de tour depuis le début de la simulation (époch), pas depuis minuit :
+  // le tour k se termine à l'heure simulée (36000 + k * total) secondes.
   const { total } = trumanTramSegments()
-  return Math.floor((36000 + Math.max(0, now - monde.epoch) / 1000) / total)
+  return Math.floor(Math.max(0, now - monde.epoch) / 1000 / total)
 }
 
 // ── Itinéraires des PNJ ─────────────────────────────────────────────────────
@@ -616,12 +618,15 @@ async function villeTrumanTick(db, now = Date.now()) {
     const { total } = trumanTramSegments()
     const cycleAbs = trumanTramCycleAbs(monde, now)
     if (monde.tram.dernierTour == null) { monde.tram.dernierTour = cycleAbs; modifie = true }
-    else if (cycleAbs > monde.tram.dernierTour) {
+    else if (monde.tram.dernierTour > cycleAbs) {
+      // Ancien état incohérent (compteur décalé) : on repart du tour courant sans inventer d'événement.
+      monde.tram.dernierTour = cycleAbs; modifie = true
+    } else if (cycleAbs > monde.tram.dernierTour) {
       const depuis = Math.max(monde.tram.dernierTour + 1, cycleAbs - 1)
       for (let k = depuis; k <= cycleAbs; k++) {
         const simFin = ((36000 + k * total) % 86400 + 86400) % 86400
         const etat = trumanTramEtat((simFin - TRUMAN_TRAM_DWELL - 0.05 + 86400) % 86400)
-        const at = monde.epoch + Math.round((k * total - 36000) * 1000)
+        const at = monde.epoch + Math.round(k * total * 1000)
         await trumanEvent(db, {
           at: Math.min(now, Math.max(monde.epoch, at)), simSecondes: simFin, type: 'tram.tour', nature: 'simule', acteur: 'tram',
           texte: `Tram T1 · tour ${k + 1} terminé · ${etat.passagers} passager(s) à bord, ${etat.refuses} refusé(s) (capacité ${TRUMAN_TRAM_CAPACITE})`,

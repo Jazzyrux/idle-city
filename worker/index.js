@@ -80,6 +80,7 @@ export default {workTick,trumanTick:(db,now)=>villeTrumanTick(db,now),trumanTram
   // Relevé ISTAT non généralisé (~80 Mo) : lu sur disque à la demande, hors bundle.
   try{const fs=globalThis.process.getBuiltinModule('node:fs'),path=globalThis.process.getBuiltinModule('node:path');const file=path.join(globalThis.process.cwd(),'public','data','italy-zones.json');if(fs.existsSync(file))return new Response(fs.readFileSync(file),{headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-cache'}})}catch{}
  }
+ if(p==='/ancien'||p==='/ancien/')return new Response(files['/ancien']||'<!doctype html><meta charset=utf-8><p>Ancien écran indisponible.</p>',{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-cache'}})
  if(!Object.hasOwn(files,p))return new Response(null,{status:404})
  const type=p==='/'?'text/html':p.endsWith('.js')?'application/javascript':p.endsWith('.css')?'text/css':'application/json'
  return new Response(files[p],{headers:{'content-type':type+'; charset=utf-8','cache-control':'no-cache'}})

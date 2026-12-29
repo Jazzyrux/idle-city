@@ -1,0 +1,28 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Idle City · ATLAS</title>
+<link rel="stylesheet" href="/src/neighborhood.css">
+<link rel="stylesheet" href="/src/ville.css">
+<div id="hud"></div>
+<div id="activiteLive" hidden></div>
+<canvas aria-label="Carte de la ville"></canvas>
+<aside aria-label="Caméra">
+<button id="orbit" title="Rotation et inclinaison" aria-label="Rotation et inclinaison">⟳</button>
+<button id="plan" title="Vue de dessus" aria-label="Vue de dessus">◇</button>
+<button id="plus" title="Zoom avant" aria-label="Zoom avant">+</button>
+<button id="minus" title="Zoom arrière" aria-label="Zoom arrière">−</button>
+<button id="home" title="Recentrer sur l'île" aria-label="Recentrer sur l'île">⌂</button>
+</aside>
+<div id="note" role="status" aria-live="polite"></div>
+<section id="rooms" aria-label="Intérieur du bâtiment"></section>
+<button id="parler" data-parler="nova" hidden>Personnages</button>
+<button id="desk" hidden>Observatoire</button>
+<button id="control" hidden>Postes et outils</button>
+<button id="italy" hidden>Centre de données</button>
+<a id="outlink" href="/productions" hidden>Productions</a>
+<script src="/src/feed.js"></script>
+<script type="module" src="/src/star.js"></script>
+<script type="module" src="/src/city.js"></script>
+<script type="module" src="/src/archipelago.js"></script>
+<script type="module" src="/src/control.js"></script>
+<script type="module" src="/src/ville.js"></script>
+<script type="module" src="/src/activite.js"></script>
+</html>
