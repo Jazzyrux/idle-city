@@ -87,6 +87,35 @@ function villeOcAgentSchemas() {
 }
 const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent']
 
+// File d'attente par agent : deux demandes rapprochées passent l'une après l'autre, aucune n'est perdue.
+// Chaque résultat porte `file = { cle, rang, attente_ms, fin }` pour la trace visible.
+const VILLE_OC_FILES = new Map()
+let VILLE_OC_FILE_SEQ = 0
+function villeOcEnFile(cle, fn) {
+  const key = String(cle || 'agent')
+  let etat = VILLE_OC_FILES.get(key)
+  if (!etat) { etat = { tail: Promise.resolve(), attente: 0 }; VILLE_OC_FILES.set(key, etat) }
+  const rang = etat.attente
+  const jeton = ++VILLE_OC_FILE_SEQ
+  etat.attente++
+  const debut = Date.now()
+  const run = etat.tail.catch(() => {}).then(async () => {
+    const attente_ms = Math.max(0, Date.now() - debut)
+    const r = await fn()
+    if (r && typeof r === 'object') r.file = { cle: key, rang, attente_ms, fin: Date.now() }
+    return r
+  })
+  etat.tail = run.catch(() => {})
+  const libere = () => {
+    etat.attente = Math.max(0, etat.attente - 1)
+    if (etat.attente === 0 && VILLE_OC_FILES.get(key) === etat) VILLE_OC_FILES.delete(key)
+  }
+  run.then(libere, libere)
+  return run
+}
+const VILLE_OC_CTX_MAX = 12
+const VILLE_OC_COMPACTION_SEUIL = 6
+
 function villeOcCompetences(question) {
   let liste = []
   try {
@@ -273,22 +302,60 @@ function villeOcDirective(raw) {
   return null
 }
 
-// Appel modèle compatible OpenAI, avec outils natifs. Reprend les erreurs de la passerelle
-// telles quelles pour que le fil affiche un échec honnête quand le modèle est indisponible.
-async function villeOcModele(env, ch, messages, { session, tools = null } = {}) {
+// Modèle alternatif utilisé en dernier recours quand un fournisseur tombe (réessai puis bascule).
+function villeOcModeleAlternatif(ch, env) {
+  const direct = String(ch?.model_alternatif || env?.VILLE_OC_MODELE_ALTERNATIF || '').trim()
+  if (direct) return direct
+  try { if (typeof villeOpenClawData === 'function') { const m = String(villeOpenClawData()?.moteur?.modele_alternatif || '').trim(); if (m) return m } } catch {}
+  return ''
+}
+
+// Appel modèle compatible OpenAI, avec outils natifs. Un échec transitoire (réseau, 502/503/504)
+// est réessayé une fois, puis bascule sur le modèle alternatif si le fournisseur reste tombé.
+// `engine` (objet partagé par la boucle) collecte essais, réessais et bascule pour la trace visible.
+async function villeOcModele(env, ch, messages, { session, tools = null, engine = null } = {}) {
   if (!env?.GATEWAY) throw Object.assign(Error('Aucun modèle configuré : définissez la passerelle ou la rotation de fournisseurs.'), { status: 503 })
+  const st = engine && typeof engine === 'object' ? engine : {}
+  if (!Number.isFinite(st.essais)) st.essais = 0
+  if (!Array.isArray(st.retries)) st.retries = []
   const options = { session }
   if (tools && tools.length) { options.tools = tools; options.tool_choice = 'auto' }
-  let r
-  try { r = await env.GATEWAY(ch.profile ?? 0, messages, options) }
-  catch (error) { throw Object.assign(Error('Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160)), { status: 503 }) }
-  if (!r?.ok) {
-    let detail = ''
-    try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
-    if (r?.status === 504) throw Object.assign(Error(detail || 'Le modèle n’a pas répondu à temps (délai dépassé).'), { status: 504 })
-    if (/^tous les fournisseurs sont épuisés/i.test(detail)) throw Object.assign(Error(detail), { status: 503 })
-    throw Object.assign(Error(detail ? 'Passerelle OpenClaw : ' + detail : 'Passerelle OpenClaw indisponible (HTTP ' + (r?.status ?? '—') + ').'), { status: 503 })
+  const delai = Math.max(0, Math.min(5000, Number(env?.VILLE_OC_RETRY_MS ?? 150)))
+  const appeler = async opts => {
+    st.essais++
+    let r
+    try { r = await env.GATEWAY(ch.profile ?? 0, messages, opts) }
+    catch (error) { return { ok: false, status: 503, message: 'Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160), transitoire: true } }
+    if (!r?.ok) {
+      let detail = ''
+      try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
+      if (/^tous les fournisseurs sont épuisés/i.test(detail)) return { ok: false, status: 503, message: detail, transitoire: false, epuise: true }
+      if (r?.status === 504) return { ok: false, status: 504, message: detail || 'Le modèle n’a pas répondu à temps (délai dépassé).', transitoire: true }
+      if (r?.status === 502 || r?.status === 503) return { ok: false, status: 503, message: detail ? 'Passerelle OpenClaw : ' + detail : 'Passerelle OpenClaw indisponible (HTTP ' + r.status + ').', transitoire: true }
+      return { ok: false, status: 503, message: detail ? 'Passerelle OpenClaw : ' + detail : 'Passerelle OpenClaw indisponible (HTTP ' + (r?.status ?? '—') + ').', transitoire: false }
+    }
+    return { ok: true, r }
   }
+  let essai = await appeler(options)
+  if (!essai.ok && essai.transitoire) {
+    st.retries.push({ essai: st.essais, status: essai.status, erreur: String(essai.message).slice(0, 160) })
+    if (delai) await new Promise(res => setTimeout(res, delai))
+    essai = await appeler(options)
+  }
+  if (!essai.ok && essai.transitoire) {
+    const configure = String(ch.model || 'auto')
+    const alt = villeOcModeleAlternatif(ch, env)
+    if (alt && alt !== configure) {
+      st.retries.push({ essai: st.essais, status: essai.status, erreur: String(essai.message).slice(0, 160), bascule_vers: alt })
+      const essaiAlt = await appeler({ ...options, model: alt })
+      if (essaiAlt.ok) {
+        essai = essaiAlt
+        st.bascule = { de: configure, vers: alt, raison: 'échec fournisseur après réessai' }
+      }
+    }
+  }
+  if (!essai.ok) throw Object.assign(Error(essai.message), { status: essai.status })
+  const r = essai.r
   const data = await r.json().catch(() => null)
   const message = data?.choices?.[0]?.message || {}
   let raw = message.content
@@ -301,7 +368,7 @@ async function villeOcModele(env, ch, messages, { session, tools = null } = {}) 
     const reason = parsed.reasoning ? 'Le modèle a rendu un raisonnement sans réponse finale' : 'Réponse vide du modèle'
     throw Object.assign(Error(reason), { status: 502 })
   }
-  return { text: parsed.text, reasoning: parsed.reasoning || '', raw: String(raw ?? ''), model: data?.model || ch.model || 'auto', tool_calls: toolCalls }
+  return { text: parsed.text, reasoning: parsed.reasoning || '', raw: String(raw ?? ''), model: data?.model || ch.model || 'auto', tool_calls: toolCalls, essais: st.essais, bascule: st.bascule || null }
 }
 
 // Boucle d'agent : modèle → appels d'outils réels → résultats → réponse finale.
@@ -314,6 +381,21 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   const dossier = villeOcDossierAgent(ch)
   const competences = villeOcCompetences(q)
   const schemas = villeOcAgentSchemas()
+  // Moteur : trace visible (file, compaction, réessais, bascule).
+  const engine = { file: null, compaction: null, essais: 0, retries: [], bascule: null }
+  // Compaction automatique de l'historique long : les étapes anciennes de la session sont résumées
+  // (marquées compactées, jamais supprimées) et le résumé est réinjecté dans le prompt.
+  try {
+    if (typeof villeOpenClawCompacter === 'function') {
+      const nb = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_etapes WHERE session=? AND compacte=0', sess).first())?.n || 0)
+      if (nb >= VILLE_OC_COMPACTION_SEUIL) {
+        const cp = await villeOpenClawCompacter(db, { session: sess, garder: 2 })
+        if (cp?.ok && cp.compaction) {
+          engine.compaction = { declenchee: true, session: true, avant: cp.avant, apres: cp.restantes, nb_etapes: cp.compaction.nb_etapes, compaction_id: cp.compaction.id, resume: String(cp.compaction.resume || '').slice(0, 500) }
+        }
+      }
+    }
+  } catch {}
   const baseContext = await villeContext(db, env, ch).catch(() => '')
   let memoireOc = []
   try { memoireOc = (await sql(db, 'SELECT contenu FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT 5', ch.id).all()).results || [] } catch {}
@@ -325,17 +407,22 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   lignes.push('Appelle les outils avec les appels de fonctions natifs. Si les appels natifs ne sont pas disponibles, réponds uniquement par un objet JSON {"outil":"nom","arguments":{...}} pour appeler un outil.')
   if (competences.length) lignes.push('Compétences actives : ' + competences.map(c => `${c.label} — ${c.instruction}`).join(' | '))
   if (baseContext) lignes.push('Faits réels disponibles :', baseContext)
+  if (engine.compaction?.resume) lignes.push('Résumé compacté de la session (étapes anciennes compactées automatiquement, le détail reste tracé) : ' + engine.compaction.resume)
   if (memoireOc.length) lignes.push('Mémoire récente de l’agent : ' + memoireOc.map(m => String(m.contenu || '').slice(0, 300)).join(' | '))
   if (history.length) lignes.push('Historique récent de la conversation :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.sender || 'Agent')} : ${String(m.body || '').slice(0, 500)}`))
   lignes.push('Message du propriétaire : ' + q)
   const messages = [{ role: 'user', content: lignes.join('\n').slice(-9000) }]
   const trace = []
-  let model = ch.model || 'auto', reasoning = ''
+  let model = ch.model || 'auto', reasoning = '', premierModeleRendu = null
   let texteFinal = ''
   const started = Date.now()
   try {
     for (let etape = 0; etape < Math.max(1, maxEtapes); etape++) {
-      const rep = await villeOcModele(env, ch, messages, { session: sess, tools: schemas })
+      const rep = await villeOcModele(env, ch, messages, { session: sess, tools: schemas, engine })
+      if (rep.essais > engine.essais) engine.essais = rep.essais
+      if (rep.bascule) engine.bascule = rep.bascule
+      else if (premierModeleRendu && rep.model && rep.model !== premierModeleRendu && !engine.bascule) engine.bascule = { de: premierModeleRendu, vers: rep.model, raison: 'fournisseur basculé en cours de boucle' }
+      if (rep.model) premierModeleRendu = premierModeleRendu || rep.model
       model = rep.model || model
       if (rep.reasoning) reasoning = reasoning ? reasoning + '\n' + rep.reasoning : rep.reasoning
       let calls = rep.tool_calls
@@ -350,6 +437,20 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
         trace.push({ outil: nom, args: villeOcArgsTrace(args), ok: res.ok, resume: res.resume, ms: res.ms, execution_id: res.execution_id, etape_id: res.etape_id })
         messages.push({ role: 'tool', tool_call_id: String(call.id || ('appel-' + trace.length)), name: nom, content: String(res.sortie || res.resume || '').slice(0, 6000) })
       }
+      // Élagage automatique du contexte en cours de boucle : garde le prompt, un résumé réel
+      // des outils compactés et les derniers échanges (le détail complet reste en base).
+      if (messages.length > VILLE_OC_CTX_MAX) {
+        const avant = messages.length
+        let cut = messages.length - 6
+        while (cut < messages.length && messages[cut].role !== 'assistant') cut++
+        if (cut > 1 && cut < messages.length) {
+          const anciens = messages.slice(1, cut)
+          const compactes = anciens.filter(m => m.role === 'tool')
+          const resumeCtx = compactes.map(m => `${m.name}: ${String(m.content || '').slice(0, 100)}`).join(' | ').slice(0, 700)
+          messages.splice(1, cut - 1, { role: 'user', content: 'Contexte compacté automatiquement (élagage) : ' + resumeCtx })
+          engine.compaction = { ...(engine.compaction || {}), declenchee: true, en_vol: true, avant_vol: avant, apres_vol: messages.length, outils_compactes: compactes.length, resume: resumeCtx }
+        }
+      }
       if (etape === Math.max(1, maxEtapes) - 1) {
         texteFinal = `J'ai exécuté ${trace.length} outil(s) réel(s) (${trace.map(t => t.outil).join(', ')}) ; le modèle n'a pas rendu de réponse finale. Voici les résultats : ` + trace.slice(-3).map(t => t.resume).join(' | ')
       }
@@ -357,10 +458,10 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   } catch (error) {
     const message = villeMessageText(error?.message || error, 240)
     // Si des outils réels ont déjà tourné, on garde leur trace dans le message d'échec.
-    return { ok: false, status: error?.status || 502, error: message, tools: trace, model, session: sess, ms: Date.now() - started }
+    return { ok: false, status: error?.status || 502, error: message, tools: trace, model, session: sess, ms: Date.now() - started, engine }
   }
   if (!texteFinal && !trace.length) {
-    return { ok: false, status: 502, error: 'Réponse vide du modèle', tools: trace, model, session: sess, ms: Date.now() - started }
+    return { ok: false, status: 502, error: 'Réponse vide du modèle', tools: trace, model, session: sess, ms: Date.now() - started, engine }
   }
   const duree = Math.max(0, Date.now() - started)
   try {
@@ -369,7 +470,7 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
       ON CONFLICT(id) DO UPDATE SET agent=excluded.agent,canal=excluded.canal,question=excluded.question,contexte=excluded.contexte,resultat=excluded.resultat,
         statut=excluded.statut,at=excluded.at,fin=excluded.fin,ms=excluded.ms,cout=excluded.cout`,
       sess, ch.id, String(channel || 'chat').slice(0, 60), q.slice(0, 600),
-      JSON.stringify({ memoire_lue: memoireOc.length, competences: competences.map(c => c.code), etapes: trace.length, sous_agent: Boolean(sousAgent) }).slice(0, 2000),
+      JSON.stringify({ memoire_lue: memoireOc.length, competences: competences.map(c => c.code), etapes: trace.length, sous_agent: Boolean(sousAgent), engine: { essais: engine.essais, retries: engine.retries.length, compaction: engine.compaction ? { session: Boolean(engine.compaction.session), en_vol: Boolean(engine.compaction.en_vol), avant_vol: engine.compaction.avant_vol ?? null, apres_vol: engine.compaction.apres_vol ?? null } : null, bascule: engine.bascule || null } }).slice(0, 2000),
       JSON.stringify({ ok: true, texte: String(texteFinal).slice(0, 1200), outils: trace.map(t => ({ outil: t.outil, ok: t.ok, ms: t.ms, etape_id: t.etape_id })) }).slice(0, 4000),
       'termine', started, Date.now(), duree, 0).run()
     await sql(db, 'UPDATE ville_openclaw_presence SET session=?,statut=?,at=?,maj=? WHERE agent=?', sess, 'actif', Date.now(), Date.now(), ch.id).run()
@@ -381,5 +482,9 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
         ch.id, sess, trace.at(-1)?.execution_id ?? null, contenu, `session:${sess} · étapes ${trace.map(t => t.etape_id).filter(Boolean).join(',')}`, Date.now()).run()
     } catch {}
   }
-  return { ok: true, text: String(texteFinal || ''), tools: trace, model, reasoning, session: sess, ms: duree, competences: competences.map(c => c.code) }
+  return { ok: true, text: String(texteFinal || ''), tools: trace, model, reasoning, session: sess, ms: duree, competences: competences.map(c => c.code), engine }
+}
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.__villeMoteurTestHooks = { villeOcEnFile, villeOcModele, villeOcModeleAlternatif, VILLE_OC_FILES, VILLE_OC_CTX_MAX, VILLE_OC_COMPACTION_SEUIL }
 }

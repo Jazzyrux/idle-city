@@ -385,11 +385,15 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
   const history = allHistory.length && allHistory.at(-1).role === 'user' && allHistory.at(-1).body === text ? allHistory.slice(0, -1) : allHistory
   const started = Date.now()
   try {
-    let modelAnswer = '', model = ch.model || 'auto', reasoning = '', toolsTrace = [], session = 'ville-' + ch.id, competences = [], contextUsed = false
+    let modelAnswer = '', model = ch.model || 'auto', reasoning = '', toolsTrace = [], session = 'ville-' + ch.id, competences = [], contextUsed = false, engine = null
     let toolRun = { tools: [], refusals: [], facts: [] }
     if (env?.GATEWAY && typeof villeOcAgentBoucle === 'function') {
       // Moteur OpenClaw réel : modèle + appels d'outils (fichiers, commandes, web, mémoire, sous-agents).
-      const r = await villeOcAgentBoucle(db, env, ch, { question: text, history, channel, session, maxEtapes: 8 })
+      // File d'attente par agent : deux messages rapprochés passent tous les deux, dans l'ordre.
+      const lancer = () => villeOcAgentBoucle(db, env, ch, { question: text, history, channel, session, maxEtapes: 8 })
+      const r = typeof villeOcEnFile === 'function' ? await villeOcEnFile('agent:' + ch.id, lancer) : await lancer()
+      engine = { ...(r.engine || {}) }
+      if (r.file) engine.file = r.file
       if (!r.ok) {
         const suffix = r.tools?.length ? ` (outils exécutés avant l'échec : ${r.tools.map(t => `${t.outil} ${t.ok ? 'ok' : 'échec'}`).join(', ')})` : ''
         throw Object.assign(Error(String(r.error || 'Réponse impossible') + suffix), { status: r.status || 502 })
@@ -407,7 +411,7 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
     }
     let answer = villeMessageText(modelAnswer, 8000)
     if (!answer && toolsTrace.length) answer = `Outils exécutés : ${toolsTrace.map(t => `${t.outil} → ${t.resume}`).join(' | ')}`
-    const meta = { contextUsed, tools: toolsTrace, session, ...(competences.length ? { competences } : {}), ...(reasoning ? { reasoning } : {}) }
+    const meta = { contextUsed, tools: toolsTrace, session, ...(competences.length ? { competences } : {}), ...(reasoning ? { reasoning } : {}), ...(engine ? { engine } : {}) }
     let msg
     try {
       msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta })

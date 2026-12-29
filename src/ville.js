@@ -206,11 +206,21 @@ function messagesHtml(list, group = false, whoName = '') {
       const res = String(t.resume || t.summary || '').slice(0, 360)
       return `<div class="toolStep ${t.ok ? 'ok' : 'ko'}" role="listitem"><b>${t.ok ? '✓' : (t.refused ? '⊘' : '✗')} ${esc(nom)}</b>${t.ms != null ? `<small>${esc(String(t.ms))} ms</small>` : ''}${args ? `<code>${esc(args)}</code>` : ''}${res ? `<span>${esc(res)}</span>` : ''}${t.refused ? '<span>refusé</span>' : (t.ok ? '' : '<span>échec</span>')}</div>`
     }).join('')}</div>` : ''
+    const eng = m.meta?.engine
+    const engineBits = []
+    if (eng) {
+      if (eng.file) engineBits.push(`file ${eng.file.cle} · rang ${eng.file.rang} · attente ${eng.file.attente_ms ?? 0} ms`)
+      const cp = eng.compaction
+      if (cp?.declenchee) engineBits.push(`compaction auto${cp.session ? ' session' : ''}${cp.en_vol ? ' + contexte' : ''}${cp.session && cp.avant != null ? ` (${cp.avant}→${cp.apres})` : cp.avant_vol != null ? ` (${cp.avant_vol}→${cp.apres_vol})` : ''}`)
+      if (eng.essais > 1) engineBits.push(`réessai ${eng.essais - 1}${(eng.retries || []).length ? ' (' + eng.retries.map(r => r.status || 'réseau').join(', ') + ')' : ''}`)
+      if (eng.bascule) engineBits.push(`bascule ${eng.bascule.de || '—'} → ${eng.bascule.vers || '—'}${eng.bascule.raison ? ' · ' + eng.bascule.raison : ''}`)
+    }
+    const engineLine = engineBits.length ? `<small class="engineTrace">${engineBits.map(esc).join(' · ')}</small>` : ''
     const rt = m.meta?.routine
     const routineLine = m.kind === 'routine' && rt && (rt.id || rt.ms != null)
       ? `<small class="routineMeta">${[rt.id ? 'routine n°' + rt.id : null, rt.titre || null, rt.declencheur || null, rt.fin ? 'fin ' + when11(rt.fin) : null, rt.ms != null ? rt.ms + ' ms' : null, rt.cout != null ? rt.cout + ' ₳' : null, rt.prochaine_at ? 'prochain ' + when11(rt.prochaine_at) : null].filter(Boolean).map(esc).join(' · ')}</small>`
       : ''
-    return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${routineLine}${reasoning}${tools}</div>`
+    return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${engineLine}${routineLine}${reasoning}${tools}</div>`
   }).join('')
 }
 
