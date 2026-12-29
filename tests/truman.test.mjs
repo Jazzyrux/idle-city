@@ -335,3 +335,121 @@ test('Fiches · aucun chiffre inventé, états inconnus explicites, trois plans 
   assert.match(F.panneauRepresentation(snap), /REPRÉSENTATION/)
   assert.match(F.ficheMission({ id: 'x', titre: 'Test', etat: 'en_cours', etatLabel: 'en cours', statutReel: 'en cours', progression: { fait: 0, total: 0, pct: 0 } }, snap), /à vérifier|en cours/)
 })
+
+test('Mur xingbu · journée simulée, salaires du travail réel, trace datée avec modèle, reprise des tâches bloquées', async () => {
+  const DB = openDB(':memory:')
+  const B = globalThis.__villeBudgetTestHooks
+  assert.ok(B && globalThis.__trumanTestHooks, 'hooks de test du budget et du quartier exposés')
+  const snap = await getEtat(DB)
+  const base = snap.horloge.epoch
+  assert.equal(snap.horloge.hhmm, '10:00')
+  // État de production typique : 500 ₳ dépensés la veille par le bureau nuit, xingbu bloqué et tâche mise en bloquée.
+  DB.prepare('INSERT INTO ville_depenses(at,bureau,agent,type,ref,tache,cout,detail) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(base - 3600 * 1000, 'nuit', 'xingbu', 'execution', 'lot:edict', null, 500, 'dépenses de la veille').run()
+  DB.prepare("INSERT INTO ville_backlog(id,parent,kind,rang,lot,label,bureau,agent,tache,etat,executable,verif,created,updated,raison) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind('cahier:test:bloque', 'cahier:lot:5', 'tache', 1, 5, 'Tâche bloquée au plafond', 'nuit', 'xingbu', '5', 'bloquee', 1, 'starnet_budget', base, base, 'Bloquée le 2026-01-01 : Exécution arrêtée : budget du bureau épuisé (500/300 ₳).').run()
+  await worker.trumanTick(DB, base + 1000)
+  const ctrl = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
+  assert.equal(ctrl.bloque, false, 'la dépense de la veille ne compte plus dans la journée simulée en cours')
+  assert.equal(ctrl.depenseBureau, 0)
+  assert.equal(ctrl.periode.jour, 1)
+  assert.equal(ctrl.periode.simule, true)
+  const tache = DB.prepare("SELECT etat,raison FROM ville_backlog WHERE id='cahier:test:bloque'").first()
+  assert.equal(tache.etat, 'ouverte', 'la tâche bloquée au plafond est rouverte quand le budget redevient disponible')
+  assert.equal(tache.raison, null)
+  assert.ok(DB.prepare("SELECT COUNT(*) n FROM truman_evenements WHERE type='economie.reprise'").first().n >= 1, 'reprise datée dans le journal')
+  // Exécution réelle réussie avec modèle tracé : salaire simulé + production facturée, caisse équilibrée.
+  const ex = await B.villeBudgetEnregistrerExecution(DB, {
+    personnage: 'xingbu', kind: 'lot', tool: 'edict', input: { modele: 'token-harbor/deepseek-v4' },
+    output: 'Lot 5 livré · OUTBOX nuit/preuve.md', ok: true, at: base + 2000, ms: 120, bureau: 'nuit', facturer: true, cout: 1,
+  })
+  const lignes = DB.prepare('SELECT * FROM ville_economie WHERE execution_id=? ORDER BY id').bind(ex.id).all().results
+  assert.equal(lignes.length, 4, 'valeur produite, caisse, salaire agent et débit caisse')
+  assert.equal(lignes.filter(r => r.compte === 'starnet:production').reduce((n, r) => n + Number(r.montant), 0), 0, 'caisse de production équilibrée')
+  assert.equal(lignes.reduce((n, r) => n + Number(r.montant), 0), 0, 'circuit du pont équilibré')
+  assert.equal(lignes.find(r => r.compte === 'agent:xingbu').montant, 2)
+  assert.ok(lignes.every(r => r.modele === 'token-harbor/deepseek-v4'), 'modèle utilisé tracé sur chaque ligne')
+  assert.ok(lignes.some(r => /modèle token-harbor\/deepseek-v4/.test(r.libelle)))
+  const ctrl2 = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
+  assert.equal(ctrl2.depenseAgent, 1)
+  assert.equal(ctrl2.revenuAgent, 2)
+  assert.equal(ctrl2.plafondEffectifAgent, 102)
+  assert.equal(ctrl2.bloque, false)
+  const vue = await B.villeBudgetVue(DB)
+  assert.equal(vue.pontReel.executionsPayees, 1)
+  assert.equal(vue.pontReel.salairesVerses, 2)
+  assert.equal(vue.pontReel.derniers[0].modele, 'token-harbor/deepseek-v4')
+  assert.equal(vue.agents.find(a => a.id === 'xingbu').revenu, 2)
+  assert.equal(vue.bureaux.find(b => b.bureau === 'nuit').revenu, 2)
+  // Une exécution enregistrée directement en SQL (hors budget.js) est payée une seule fois par le tick.
+  const now = base + 3000
+  DB.prepare('INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)')
+    .bind('xingbu', 'lot', 'edict', JSON.stringify({ modele: 'local/ministral-8b' }), 'Livraison directe.', 1, now, 50).run()
+  const idDirect = DB.prepare('SELECT MAX(id) m FROM ville_executions').first().m
+  await worker.trumanTick(DB, now + 500)
+  await worker.trumanTick(DB, now + 1000)
+  const direct = DB.prepare('SELECT * FROM ville_economie WHERE execution_id=?').bind(idDirect).all().results
+  assert.equal(direct.length, 4, 'payé exactement une fois, sans doublon au tick suivant')
+  assert.ok(direct.every(r => r.modele === 'local/ministral-8b'))
+  const etat = await getEtat(DB)
+  assert.equal(etat.reel.pont.executionsPayees, 2)
+  assert.equal(etat.reel.pont.salairesVerses, 4)
+  assert.equal(etat.reel.agents.find(a => a.id === 'xingbu').salaireSimule.total, 4)
+  assert.ok(etat.reel.pont.derniers.some(p => p.execution_id === idDirect && p.modele === 'local/ministral-8b'))
+  // Une exécution en échec ou bloquée au budget ne rapporte rien.
+  const ko = await B.villeBudgetEnregistrerExecution(DB, { personnage: 'xingbu', kind: 'lot', tool: 'edict', input: {}, output: 'échec', ok: false, at: now + 2000, bureau: 'nuit', facturer: true, budget_bloque: true, cout: 0 })
+  assert.equal(DB.prepare('SELECT COUNT(*) n FROM ville_economie WHERE execution_id=?').bind(ko.id).first().n, 0)
+})
+
+test('Budget · plafond et bureau restent des murs sans revenu ; les revenus du travail réel les rouvrent', async () => {
+  const B = globalThis.__villeBudgetTestHooks
+  const mur = B.villeBudgetControleEtat({ depenseAgent: 100, plafondAgent: 100, depenseBureau: 50, budgetBureau: 300, cout: 1 })
+  assert.equal(mur.bloque, true)
+  const rouvre = B.villeBudgetControleEtat({ depenseAgent: 100, plafondAgent: 100, revenuAgent: 2, depenseBureau: 50, budgetBureau: 300, cout: 1 })
+  assert.equal(rouvre.ok, true, '2 ₳ de revenus de travail réel rouvrent le plafond de l’agent')
+  assert.equal(rouvre.plafondEffectifAgent, 102)
+  assert.equal(rouvre.resteAgent, 2)
+  const encoreBloque = B.villeBudgetControleEtat({ depenseAgent: 110, plafondAgent: 100, revenuAgent: 10, depenseBureau: 0, budgetBureau: 300, cout: 1 })
+  assert.equal(encoreBloque.bloque, true)
+  assert.match(encoreBloque.raison, /dont 10 ₳ de revenus de travail réel/)
+  const bureau = B.villeBudgetControleEtat({ depenseAgent: 0, plafondAgent: 100, depenseBureau: 300, budgetBureau: 300, revenuBureau: 6, cout: 1 })
+  assert.equal(bureau.ok, true, '6 ₳ de revenus de travail réel rouvrent le budget du bureau')
+  assert.equal(bureau.budgetEffectifBureau, 306)
+  // Preuve en base : plafond 0 ₳, puis une exécution réussie crédite 2 ₳ et débloque l'agent.
+  const DB = openDB(':memory:')
+  await getEtat(DB)
+  DB.prepare("INSERT INTO ville_edict_regles(cle,valeur) VALUES('plafondAgent','0') ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").run()
+  const avant = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
+  assert.equal(avant.bloque, true)
+  assert.match(avant.raison, /plafond de l'agent atteint \(0\/0 ₳/)
+  await B.villeBudgetEnregistrerExecution(DB, { personnage: 'xingbu', kind: 'lot', tool: 'edict', input: { modele: 'fournisseur/modele-test' }, output: 'Travail réel livré', ok: true, at: Date.now() + 100, bureau: 'nuit', facturer: true, cout: 1 })
+  const apres = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
+  assert.equal(apres.revenuAgent, 2)
+  assert.equal(apres.plafondEffectifAgent, 2)
+  assert.equal(apres.bloque, false, 'le salaire simulé du travail réel rouvre l’exécution')
+  const regles = await B.villeBudgetRegles(DB)
+  assert.equal(regles.salaireExecution, 2, 'règle par défaut du salaire par exécution réelle réussie')
+})
+
+test('Garde-fou anti-double · un verrou daté empêche un second conteneur de simuler, puis expire', async () => {
+  const DB = openDB(':memory:')
+  const snap = await getEtat(DB)
+  const base = snap.horloge.epoch
+  const count = () => Number(DB.prepare('SELECT COUNT(*) n FROM truman_evenements').first().n)
+  const avant = count()
+  // Un autre conteneur détient le verrou (bail 60 s) : le tick ne doit produire aucun événement.
+  DB.prepare("INSERT INTO truman_state(cle,valeur,maj) VALUES('verrou',?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur,maj=excluded.maj")
+    .bind(`${base + 200000}#autre-conteneur`, base + 80000).run()
+  const bloque = await worker.trumanTick(DB, base + 100000)
+  assert.equal(bloque.reel.dernierExec, 0)
+  assert.equal(count(), avant, 'aucune simulation en double quand le verrou est détenu')
+  // Verrou expiré (bail dépassé) : le tick reprend la main, simule, puis libère le verrou.
+  DB.prepare("UPDATE truman_state SET maj=? WHERE cle='verrou'").bind(base + 10000).run()
+  await worker.trumanTick(DB, base + 100000)
+  assert.ok(count() > avant, 'le tick reprend après expiration du bail')
+  const verrou = DB.prepare("SELECT valeur,maj FROM truman_state WHERE cle='verrou'").first()
+  assert.equal(verrou.maj, 0, 'verrou libéré en fin de tick')
+  assert.equal(verrou.valeur, '')
+  const apres = await getEtat(DB)
+  assert.ok(apres.journal.curseur > 0)
+})

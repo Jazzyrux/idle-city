@@ -32,6 +32,7 @@ const TRUMAN_COUT_RESEAU = 800
 const TRUMAN_RESEAU_INITIAL = 55
 const TRUMAN_RESEAU_REQUIS = 60
 const TRUMAN_RESEAU_EXTENSION = 70
+const TRUMAN_VERROU_BAIL_MS = 60000
 
 const TRUMAN_RUES = {
   chaussees: [
@@ -454,6 +455,7 @@ function trumanEtatParDefaut(now) {
       debut: null, fin: null, phasesEmises: 0, capaciteAjoutee: false, raison: null,
     },
     reel: { dernierExec: 0 },
+    economie: { dernierPaye: null, derniereReprise: 0 },
   }
 }
 
@@ -472,6 +474,7 @@ async function trumanLireMonde(db, now) {
   for (const k of Object.keys(def.chantier)) if (monde.chantier[k] == null) monde.chantier[k] = def.chantier[k]
   for (const k of Object.keys(def.tram)) if (monde.tram[k] == null) monde.tram[k] = def.tram[k]
   for (const k of Object.keys(def.reel)) if (monde.reel[k] == null) monde.reel[k] = def.reel[k]
+  for (const k of Object.keys(def.economie)) if (monde.economie[k] == null) monde.economie[k] = def.economie[k]
   return monde
 }
 
@@ -516,10 +519,156 @@ async function trumanMiroirExecutions(db, monde, rows) {
   }
 }
 
+// ── Garde-fou anti-double simulation : un seul propriétaire à la fois ────────
+// Verrou atomique daté dans truman_state (bail 60 s) + drapeau en mémoire par processus.
+// Un second conteneur ou un redémarrage ne fait pas tourner la simulation en double.
+
+function trumanProprietaire() {
+  if (!globalThis.__trumanProprietaire) {
+    const proc = globalThis.process || {}
+    globalThis.__trumanProprietaire = `${proc.pid || 0}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  }
+  return globalThis.__trumanProprietaire
+}
+
+async function trumanVerrouAcquerir(db, now) {
+  const owner = trumanProprietaire()
+  const valeur = `${now + TRUMAN_VERROU_BAIL_MS}#${owner}`
+  try {
+    await sql(db, "INSERT OR IGNORE INTO truman_state(cle,valeur,maj) VALUES('verrou',?,?)", valeur, now).run()
+    const r = await sql(db, "UPDATE truman_state SET valeur=?,maj=? WHERE cle='verrou' AND (maj=0 OR maj < ? OR valeur LIKE ?)",
+      valeur, now, now - TRUMAN_VERROU_BAIL_MS, '%#' + owner).run()
+    const changes = Number(r?.meta?.changes ?? r?.changes ?? 0)
+    return changes > 0 ? { owner, valeur } : null
+  } catch { return null }
+}
+async function trumanVerrouLiberer(db, verrou) {
+  if (!verrou) return
+  try { await sql(db, "UPDATE truman_state SET maj=0,valeur='' WHERE cle='verrou' AND valeur=?", verrou.valeur).run() } catch {}
+}
+
+// ── Pont réel → économie du jeu : chaque exécution réelle réussie est payée ──
+// Trois écritures équilibrées par exécution (circuit « pont_reel ») :
+//   production facturée (simulée) +S · salaire simulé agent +S · caisse −S.
+// Le salaire crédite l'enveloppe de l'agent et celle de son bureau pour la journée simulée.
+
+function trumanModeleExec(r) {
+  if (!r) return null
+  let input = r.input
+  try { input = typeof input === 'string' ? JSON.parse(input || '{}') : (input || {}) } catch { input = {} }
+  const m = input?.modele
+  if (typeof m === 'string' && m.trim()) return m.trim().slice(0, 80)
+  if (r.kind === 'modele' && r.tool && r.tool !== 'auto') return String(r.tool).slice(0, 80)
+  return null
+}
+
+async function villeEconomiePayerTravail(db, exec, { maintenant = null } = {}) {
+  if (!exec || Number(exec.ok) !== 1 || Number(exec.budget_bloque) === 1 || !exec.personnage) return null
+  const id = Number(exec.id)
+  if (!Number.isFinite(id) || id <= 0) return null
+  let regles = { salaireExecution: 2 }
+  try { if (typeof villeBudgetRegles === 'function') regles = await villeBudgetRegles(db) } catch {}
+  const montant = Math.max(0, Number(regles.salaireExecution ?? 2) || 0)
+  if (montant <= 0) return null
+  const at = Number(exec.at) || Date.now()
+  const monde = await trumanLireMonde(db, maintenant ?? at)
+  const sim = trumanSim(monde, at)
+  const bureau = exec.bureau || (typeof villeBudgetBureauAgent === 'function' ? await villeBudgetBureauAgent(db, exec.personnage) : null)
+  const modele = trumanModeleExec(exec)
+  const compteAgent = 'agent:' + exec.personnage
+  const action = `${exec.kind || 'execution'}${exec.tool ? ' · ' + exec.tool : ''}`
+  const traceModele = modele ? `modèle ${modele}` : 'modèle non tracé (exécution sans appel de modèle)'
+  const libelleProd = `Production réelle facturée (simulée) · exécution n°${id} · ${exec.personnage} · ${action} · ${traceModele}`
+  const libelleSalaire = `Salaire simulé pour travail réel · exécution n°${id} · ${exec.personnage} · ${action} · ${traceModele}`
+  const meta = JSON.stringify({
+    execution: id, personnage: exec.personnage, bureau: bureau || null, kind: exec.kind || null, tool: exec.tool || null,
+    modele, at, at_iso: new Date(at).toISOString(), sim_jour: sim.jour, sim_heure: sim.hhmm, sortie: String(exec.output || '').slice(0, 160),
+  })
+  const lignes = [
+    { cle: `pont:exec:${id}:valeur`, compte: 'travail_reel', categorie: 'revenu_travail_reel', montant: -montant, libelle: libelleProd },
+    { cle: `pont:exec:${id}:production`, compte: 'starnet:production', categorie: 'revenu_travail_reel', montant, libelle: libelleProd },
+    { cle: `pont:exec:${id}:salaire`, compte: compteAgent, categorie: 'salaire_reel', montant, libelle: libelleSalaire },
+    { cle: `pont:exec:${id}:caisse`, compte: 'starnet:production', categorie: 'salaire_reel', montant: -montant, libelle: libelleSalaire },
+  ]
+  let paye = false
+  for (const l of lignes) {
+    try {
+      const r = await sql(db, `INSERT OR IGNORE INTO ville_economie(at,sim_jour,sim_secondes,circuit,compte,categorie,libelle,montant,ref,execution_id,modele,meta,cle)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        at, sim.jour, sim.simSecondes, 'pont_reel', l.compte, l.categorie, l.libelle, l.montant, 'exec:' + id, id, modele, meta, l.cle).run()
+      if (Number(r?.meta?.changes ?? r?.changes ?? 0) > 0) paye = true
+    } catch { /* base ancienne sans tableau : rien n'est inventé */ }
+  }
+  return paye ? { montant, modele, compteAgent, bureau } : null
+}
+
+// Rattrapage idempotent des exécutions enregistrées directement en SQL (hors budget.js).
+async function trumanPontReel(db, monde, now) {
+  let modifie = false
+  try {
+    const maxRow = await sql(db, 'SELECT MAX(id) m FROM ville_executions').first()
+    const maxId = Number(maxRow?.m || 0)
+    const eco = monde.economie
+    if (eco.dernierPaye == null) { eco.dernierPaye = maxId; modifie = true }
+    if (maxId > eco.dernierPaye) {
+      const rows = (await sql(db, 'SELECT id,personnage,kind,tool,input,output,ok,at,ms,bureau,cout,budget_bloque FROM ville_executions WHERE id > ? AND ok=1 AND budget_bloque=0 AND personnage IS NOT NULL ORDER BY id ASC LIMIT 120', eco.dernierPaye).all()).results
+      for (const r of rows) await villeEconomiePayerTravail(db, r, { maintenant: now })
+      eco.dernierPaye = Math.max(eco.dernierPaye, rows.length ? rows.at(-1).id : maxId)
+      modifie = true
+    }
+  } catch {}
+  return modifie
+}
+
+// Reprise réelle : une tâche bloquée pour cause de plafond/budget est rouverte dès que le
+// budget de son agent et de son bureau est de nouveau disponible (journée simulée + revenus).
+async function trumanEconomieReprises(db, monde, now) {
+  let rouverts = 0
+  const details = []
+  try {
+    const rows = (await sql(db, "SELECT id,agent,raison,bureau FROM ville_backlog WHERE etat='bloquee' AND raison IS NOT NULL AND (raison LIKE '%plafond%' OR raison LIKE '%budget%') ORDER BY id LIMIT 30").all()).results
+    for (const row of rows) {
+      const ctrl = await villeBudgetControle(db, { agent: row.agent || null, bureau: row.bureau || null })
+      if (ctrl.bloque) continue
+      const r = await sql(db, "UPDATE ville_backlog SET etat='ouverte',raison=NULL,updated=? WHERE id=? AND etat='bloquee'", now, row.id).run()
+      if (Number(r?.meta?.changes ?? 0) > 0) { rouverts++; details.push(row.id) }
+    }
+    const trows = (await sql(db, "SELECT id,agent,motif,bureau FROM ville_taches_agents WHERE etat='bloquee' AND motif IS NOT NULL AND (motif LIKE '%plafond%' OR motif LIKE '%budget%') ORDER BY id LIMIT 30").all()).results
+    for (const row of trows) {
+      const ctrl = await villeBudgetControle(db, { agent: row.agent || null, bureau: row.bureau || null })
+      if (ctrl.bloque) continue
+      const r = await sql(db, "UPDATE ville_taches_agents SET etat='planifiee',motif=NULL,maj=? WHERE id=? AND etat='bloquee'", now, row.id).run()
+      if (Number(r?.meta?.changes ?? 0) > 0) { rouverts++; details.push(row.id) }
+    }
+  } catch {}
+  if (rouverts > 0) {
+    const sim = trumanSim(monde, now)
+    await trumanEvent(db, {
+      at: now, simSecondes: sim.simSecondes, type: 'economie.reprise', nature: 'simule', acteur: 'economie',
+      texte: `Budget reconstitué (journée simulée + revenus du travail réel) : ${rouverts} tâche(s) bloquée(s) au plafond rouverte(s) pour reprise réelle`,
+      cle: 'reprise:' + now, meta: { rouverts, ids: details.slice(0, 30) },
+    })
+  }
+  return rouverts
+}
+
 // ── Tick serveur : la ville avance sans navigateur ──────────────────────────
 
-async function villeTrumanTick(db, now = Date.now()) {
+async function villeTrumanTick(db, now = Date.now(), options = {}) {
   if (!db?.prepare) return null
+  if (globalThis.__trumanTickEnCours) return await trumanLireMonde(db, now)
+  const verrou = options.sansVerrou ? { owner: 'test', valeur: '' } : await trumanVerrouAcquerir(db, now)
+  if (!verrou) return await trumanLireMonde(db, now)
+  globalThis.__trumanTickEnCours = true
+  try {
+    return await villeTrumanTickCorps(db, now)
+  } finally {
+    globalThis.__trumanTickEnCours = false
+    if (!options.sansVerrou) await trumanVerrouLiberer(db, verrou)
+  }
+}
+
+async function villeTrumanTickCorps(db, now = Date.now()) {
   const monde = await trumanLireMonde(db, now)
   const sim = trumanSim(monde, now)
   let modifie = false
@@ -540,6 +689,10 @@ async function villeTrumanTick(db, now = Date.now()) {
       modifie = true
     }
   } catch {}
+
+  // 1 bis. Pont réel → économie : salaires simulés des exécutions réussies, puis reprise des tâches bloquées.
+  if (await trumanPontReel(db, monde, now)) modifie = true
+  try { await trumanEconomieReprises(db, monde, now) } catch {}
 
   // 2. Café : clients automatiques déterministes et réapprovisionnement virtuel.
   {
@@ -773,6 +926,17 @@ async function trumanReel(db, now) {
   try {
     for (const r of (await sql(db, "SELECT agent, titre FROM ville_taches_agents WHERE etat='en_cours' ORDER BY id DESC LIMIT 50").all()).results) if (!tachesActives.has(r.agent)) tachesActives.set(r.agent, r.titre)
   } catch {}
+  let pontParAgent = new Map(), pontDerniers = [], pontTotal = { executions: 0, salaires: 0 }
+  try {
+    for (const r of (await sql(db, "SELECT compte, COUNT(*) n, COALESCE(SUM(montant),0) total FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' GROUP BY compte").all()).results) {
+      pontParAgent.set(String(r.compte || '').slice(6), { versements: Number(r.n || 0), total: Math.round(Number(r.total || 0) * 100) / 100 })
+    }
+    for (const r of (await sql(db, "SELECT at,compte,montant,execution_id,modele,libelle FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' ORDER BY id DESC LIMIT 12").all()).results) {
+      pontDerniers.push({ at: r.at, agent: String(r.compte || '').slice(6), montant: Number(r.montant), execution_id: r.execution_id ?? null, modele: r.modele || null, libelle: r.libelle })
+    }
+    const pt = (await sql(db, "SELECT COUNT(DISTINCT execution_id) n, COALESCE(SUM(CASE WHEN categorie='salaire_reel' AND compte LIKE 'agent:%' THEN montant ELSE 0 END),0) salaires FROM ville_economie WHERE circuit='pont_reel'").first()) || {}
+    pontTotal = { executions: Number(pt.n || 0), salaires: Math.round(Number(pt.salaires || 0) * 100) / 100 }
+  } catch {}
   let hierCounts = {}, edictCounts = {}, livraisonsTotal = 0
   try {
     for (const r of (await sql(db, 'SELECT etat, COUNT(*) n FROM ville_hierarchie_taches GROUP BY etat').all()).results) hierCounts[r.etat] = Number(r.n)
@@ -815,6 +979,7 @@ async function trumanReel(db, now) {
       executions: { total: Number(agg.n || 0), ok: Number(agg.ok || 0), echec: Number(agg.echec || 0), cout: Math.round(Number(agg.cout || 0) * 100) / 100, coutLignes: Number(agg.coutLignes || 0) },
       derniereExecution: last ? { id: last.id, kind: last.kind, tool: last.tool, ok: Boolean(last.ok), at: last.at, ms: last.ms, cout: last.cout ?? null, budgetBloque: Boolean(last.budget_bloque), sortie: String(last.output || '').slice(0, 600) } : null,
       tacheActive, outbox: { total: Number(ob.n || 0), dernierAt: ob.dernier || null },
+      salaireSimule: pontParAgent.get(a.id) || { versements: 0, total: 0 },
       activiteRepresentee: last ? trumanActiviteExec(last) : 'au poste, sans exécution enregistrée',
       libelle: 'Activité réelle issue de la base ; position et apparence sont une représentation.',
     }
@@ -878,6 +1043,7 @@ async function trumanReel(db, now) {
       outbox: outboxTotal, livraisons: livraisonsTotal,
     },
     agents, missions, dernieresExecutions,
+    pont: { executionsPayees: pontTotal.executions, salairesVerses: pontTotal.salaires, derniers: pontDerniers },
     outbox: { total: outboxTotal, dernier: dernierOutbox ? { id: dernierOutbox.id, nom: dernierOutbox.nom, agent: dernierOutbox.agent, nomAgent: nomDe(dernierOutbox.agent), bureau: dernierOutbox.bureau, fichier: dernierOutbox.fichier, at: dernierOutbox.at } : null },
   }
 }
@@ -1018,4 +1184,12 @@ async function trumanApi(req, env, url) {
     try { return json(await villeTrumanAction(db, body, {})) } catch (error) { return json({ ok: false, error: String(error?.message || error) }, 500) }
   }
   return json({ ok: false, error: 'Route inconnue' }, 404)
+}
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.__trumanTestHooks = {
+    villeTrumanTick, villeTrumanTickCorps, trumanVerrouAcquerir, trumanVerrouLiberer, trumanProprietaire,
+    villeEconomiePayerTravail, trumanModeleExec, trumanPontReel, trumanEconomieReprises, trumanEtatParDefaut,
+    trumanSim, TRUMAN_VERROU_BAIL_MS,
+  }
 }

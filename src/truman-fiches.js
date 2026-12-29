@@ -67,6 +67,17 @@ export function ficheAgent(a, snap) {
         </div>` : '<p class="trMuted">Aucune exécution enregistrée pour cet agent.</p>'}
       </section>
       <section class="trBloc">
+        <h3>${badgeNature('simule')} Travail réel payé dans le jeu</h3>
+        ${lignes([
+          ['Salaires simulés reçus', `${esc(fmtPrix(a.salaireSimule?.total ?? 0))} · ${fmtNb(a.salaireSimule?.versements ?? 0)} versement(s)`],
+          ['Règle', 'chaque exécution réelle réussie verse un salaire simulé (pont réel → économie du jeu), tracé en base avec le modèle utilisé'],
+        ])}
+        ${(() => {
+          const paie = (snap?.reel?.pont?.derniers || []).filter(x => x.agent === a.id).slice(0, 4)
+          return paie.length ? `<ul class="trListe">${paie.map(p => `<li><small>${esc(fmtDate(p.at))} · n°${esc(p.execution_id ?? '—')} · modèle ${esc(p.modele || 'non tracé')}</small> ${esc(fmtPrix(p.montant))}</li>`).join('')}</ul>` : '<p class="trMuted">Aucun versement de salaire simulé enregistré pour cet agent.</p>'
+        })()}
+      </section>
+      <section class="trBloc">
         <h3>Travail en cours et livrables</h3>
         ${lignes([
           ['Tâche active', a.tacheActive ? esc(a.tacheActive) : 'aucune tâche en cours en base'],
@@ -329,6 +340,15 @@ export function panneauReel(snap) {
     <section class="trBloc">
       <h3>Missions réelles (${(r.missions || []).length})</h3>
       ${(r.missions || []).length ? `<ul class="trListe">${r.missions.map(m => `<li><button type="button" class="trLien" data-fiche="mission:${esc(m.id)}">${esc(m.titre || 'Sans titre')} <small>${esc(m.sourceLabel)} · ${esc(m.etatLabel || 'inconnu')} · ${esc(m.statutReel || 'à vérifier')}</small></button></li>`).join('')}</ul>` : '<p class="trMuted">Aucune mission lisible en base : état inconnu.</p>'}
+    </section>
+    <section class="trBloc">
+      <h3>Pont réel → économie du jeu (${badgeNature('simule')})</h3>
+      <p class="trMuted">Chaque exécution réelle réussie est facturée en monnaie simulée et verse un salaire simulé à l'agent et à son bureau. Ce salaire augmente leur enveloppe budgétaire de la journée simulée.</p>
+      <div class="trKpis">
+        ${kpi('exécutions payées', fmtNb(r.pont?.executionsPayees), 'travail réel confirmé')}
+        ${kpi('salaires simulés versés', fmtPrix(r.pont?.salairesVerses ?? 0), 'monnaie simulée, jamais réelle')}
+      </div>
+      ${(r.pont?.derniers || []).length ? `<ul class="trListe trExecs">${r.pont.derniers.slice(0, 8).map(p => `<li><strong>${esc(nomDe(p.agent))}</strong> · ${esc(fmtPrix(p.montant))} · exécution n°${esc(p.execution_id ?? '—')} · modèle ${esc(p.modele || 'non tracé')} · <small>${esc(fmtDate(p.at))}</small></li>`).join('')}</ul>` : '<p class="trMuted">Aucun salaire simulé versé pour l’instant : les prochaines exécutions réussies seront payées.</p>'}
     </section>
     ${r.outbox?.dernier ? `<section class="trBloc"><h3>Dernier fichier outbox</h3><p>${esc(r.outbox.dernier.nom)} · agent ${esc(r.outbox.dernier.nomAgent || r.outbox.dernier.agent || 'inconnu')} · ${esc(fmtDate(r.outbox.dernier.at))}</p></section>` : ''}`
 }

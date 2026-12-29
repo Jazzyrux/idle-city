@@ -19,7 +19,31 @@ async function villeBudgetRegles(db) {
     coutExecution: Math.max(0, villeBudgetNombre(rules.coutExecution, 1)),
     plafondAgent: Math.max(0, villeBudgetNombre(rules.plafondAgent, 100)),
     budgetParBureau: Math.max(0, villeBudgetNombre(rules.budgetParBureau, 300)),
+    salaireExecution: Math.max(0, villeBudgetNombre(rules.salaireExecution, 2)),
   }
+}
+
+// Période budgétaire = journée simulée en cours (epoch de truman_state), à défaut journée UTC.
+// Dépenses et revenus du travail réel repartent à chaque journée simulée : un plafond
+// n'est jamais un mur définitif.
+async function villeBudgetPeriode(db, now = Date.now()) {
+  const jourMs = 86400000
+  let epoch = null
+  try {
+    const row = await sql(db, "SELECT valeur FROM truman_state WHERE cle='monde'").first()
+    const m = row?.valeur ? JSON.parse(row.valeur) : null
+    if (m && Number.isFinite(Number(m.epoch))) epoch = Number(m.epoch)
+  } catch {}
+  if (!epoch) {
+    const debut = Math.floor(now / jourMs) * jourMs
+    return { debut, fin: debut + jourMs, jour: null, simule: false, libelle: 'Journée UTC' }
+  }
+  const abs = 36000 + Math.max(0, now - epoch) / 1000
+  const jour = 1 + Math.floor(abs / 86400)
+  let debut = epoch + ((jour - 1) * 86400 - 36000) * 1000
+  if (jour === 1) debut = Math.max(epoch, debut)
+  const fin = epoch + (jour * 86400 - 36000) * 1000
+  return { debut, fin, jour, simule: true, libelle: `Journée simulée · Jour ${jour}`, epoch }
 }
 
 async function villeBudgetBureauAgent(db, agentId, bureauHint = null) {
@@ -32,42 +56,72 @@ async function villeBudgetBureauAgent(db, agentId, bureauHint = null) {
   return bureauHint || null
 }
 
-async function villeBudgetDepenseBureau(db, bureau) {
+async function villeBudgetDepenseBureau(db, bureau, periode = null) {
   if (!bureau) return 0
-  const row = await villeSqlTry(() => sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_depenses WHERE bureau=?', bureau).first(), null)
+  const p = periode || await villeBudgetPeriode(db)
+  const row = await villeSqlTry(() => sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_depenses WHERE bureau=? AND at>=? AND at<?', bureau, p.debut, p.fin).first(), null)
   return Number(row?.c || 0)
 }
-async function villeBudgetDepenseAgent(db, agentId) {
+async function villeBudgetDepenseAgent(db, agentId, periode = null) {
   if (!agentId) return 0
-  const row = await villeSqlTry(() => sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_depenses WHERE agent=?', agentId).first(), null)
+  const p = periode || await villeBudgetPeriode(db)
+  const row = await villeSqlTry(() => sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_depenses WHERE agent=? AND at>=? AND at<?', agentId, p.debut, p.fin).first(), null)
   return Number(row?.c || 0)
 }
 
+// Revenus simulés du travail réel (circuit « pont_reel ») : salaires crédités aux agents.
+async function villeBudgetRevenuAgent(db, agentId, periode = null) {
+  if (!agentId) return 0
+  const p = periode || await villeBudgetPeriode(db)
+  const row = await villeSqlTry(() => sql(db, "SELECT COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte=? AND at>=? AND at<?", 'agent:' + agentId, p.debut, p.fin).first(), null)
+  return Math.max(0, Number(row?.m || 0))
+}
+// Le bureau est crédité du montant des salaires réels de ses agents : travail produit par l'équipe.
+async function villeBudgetRevenuBureau(db, bureau, periode = null) {
+  if (!bureau) return 0
+  const p = periode || await villeBudgetPeriode(db)
+  const rows = await villeSqlTry(() => sql(db, "SELECT compte, COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' AND at>=? AND at<? GROUP BY compte", p.debut, p.fin).all(), { results: [] })
+  let total = 0
+  for (const r of rows.results || []) {
+    const agentId = String(r.compte || '').slice(6)
+    if (!agentId) continue
+    const b = await villeBudgetBureauAgent(db, agentId)
+    if (b === bureau) total += Number(r.m || 0)
+  }
+  return Math.max(0, total)
+}
+
 // Contrôle pur, utilisé par le vrai chemin d'exécution et par la preuve du cahier.
-function villeBudgetControleEtat({ depenseAgent = 0, plafondAgent = null, depenseBureau = 0, budgetBureau = null, cout = 0 } = {}) {
+function villeBudgetControleEtat({ depenseAgent = 0, plafondAgent = null, revenuAgent = 0, depenseBureau = 0, budgetBureau = null, revenuBureau = 0, cout = 0 } = {}) {
   const da = Number(depenseAgent) || 0, db = Number(depenseBureau) || 0, c = Math.max(0, Number(cout) || 0)
+  const ra = Math.max(0, Number(revenuAgent) || 0), rb = Math.max(0, Number(revenuBureau) || 0)
   const pa = plafondAgent == null ? null : Number(plafondAgent)
   const pb = budgetBureau == null ? null : Number(budgetBureau)
+  const paEff = pa == null ? null : pa + ra
+  const pbEff = pb == null ? null : pb + rb
   let ok = true
   let raison = null
-  if (pa != null && (da >= pa || da + c > pa)) { ok = false; raison = `plafond de l'agent atteint (${da}/${pa} ₳, exécution à ${c} ₳)` }
-  else if (pb != null && (db >= pb || db + c > pb)) { ok = false; raison = `budget du bureau épuisé (${db}/${pb} ₳, exécution à ${c} ₳)` }
+  if (paEff != null && (da >= paEff || da + c > paEff)) { ok = false; raison = `plafond de l'agent atteint (${da}/${paEff} ₳, exécution à ${c} ₳${ra > 0 ? `, dont ${ra} ₳ de revenus de travail réel` : ''})` }
+  else if (pbEff != null && (db >= pbEff || db + c > pbEff)) { ok = false; raison = `budget du bureau épuisé (${db}/${pbEff} ₳, exécution à ${c} ₳${rb > 0 ? `, dont ${rb} ₳ de revenus de travail réel` : ''})` }
   return {
     ok, bloque: !ok, raison,
-    depenseAgent: da, plafondAgent: pa, resteAgent: pa == null ? null : Math.max(0, pa - da),
-    depenseBureau: db, budgetBureau: pb, resteBureau: pb == null ? null : Math.max(0, pb - db),
+    depenseAgent: da, plafondAgent: pa, revenuAgent: ra, plafondEffectifAgent: paEff, resteAgent: paEff == null ? null : Math.max(0, paEff - da),
+    depenseBureau: db, budgetBureau: pb, revenuBureau: rb, budgetEffectifBureau: pbEff, resteBureau: pbEff == null ? null : Math.max(0, pbEff - db),
     cout: c,
   }
 }
 
 async function villeBudgetControle(db, { agent = null, bureau = null, cout = null } = {}) {
   const regles = await villeBudgetRegles(db)
+  const periode = await villeBudgetPeriode(db)
   const b = await villeBudgetBureauAgent(db, agent, bureau)
-  const depenseAgent = agent ? await villeBudgetDepenseAgent(db, agent) : 0
-  const depenseBureau = b ? await villeBudgetDepenseBureau(db, b) : 0
+  const depenseAgent = agent ? await villeBudgetDepenseAgent(db, agent, periode) : 0
+  const depenseBureau = b ? await villeBudgetDepenseBureau(db, b, periode) : 0
+  const revenuAgent = agent ? await villeBudgetRevenuAgent(db, agent, periode) : 0
+  const revenuBureau = b ? await villeBudgetRevenuBureau(db, b, periode) : 0
   const c = cout == null ? regles.coutExecution : Math.max(0, Number(cout) || 0)
-  const etat = villeBudgetControleEtat({ depenseAgent, plafondAgent: regles.plafondAgent, depenseBureau, budgetBureau: regles.budgetParBureau, cout: c })
-  return { ...etat, agent: agent || null, bureau: b, regles, cout: c, motif: etat.raison ? `Exécution arrêtée : ${etat.raison}.` : null }
+  const etat = villeBudgetControleEtat({ depenseAgent, plafondAgent: regles.plafondAgent, revenuAgent, depenseBureau, budgetBureau: regles.budgetParBureau, revenuBureau, cout: c })
+  return { ...etat, agent: agent || null, bureau: b, regles, periode, cout: c, motif: etat.raison ? `Exécution arrêtée : ${etat.raison}.` : null }
 }
 
 async function villeBudgetDebiter(db, { agent = null, bureau = null, type = 'execution', ref = null, tache = null, cout = null, detail = null, at = Date.now() } = {}) {
@@ -76,10 +130,11 @@ async function villeBudgetDebiter(db, { agent = null, bureau = null, type = 'exe
   const c = cout == null ? (type === 'execution' ? regles.coutExecution : 0) : Math.max(0, Number(cout) || 0)
   const ins = await sql(db, 'INSERT INTO ville_depenses(at,bureau,agent,type,ref,tache,cout,detail) VALUES(?,?,?,?,?,?,?,?)',
     at, b, agent || null, type, ref, tache, c, detail ? String(detail).slice(0, 400) : null).run()
+  const periode = await villeBudgetPeriode(db, at)
   return {
     depense_id: ins.meta.last_row_id, at, agent: agent || null, bureau: b, type, ref, tache: tache ?? null,
     cout: c, detail: detail || null,
-    depenseAgent: await villeBudgetDepenseAgent(db, agent), depenseBureau: await villeBudgetDepenseBureau(db, b),
+    depenseAgent: await villeBudgetDepenseAgent(db, agent, periode), depenseBureau: await villeBudgetDepenseBureau(db, b, periode),
   }
 }
 
@@ -107,44 +162,69 @@ async function villeBudgetEnregistrerExecution(db, {
     at, Math.max(0, Number(ms) || 0), b, c, tentative || 1, retry_de ?? null, budget_bloque ? 1 : 0).run()
   const id = ins.meta.last_row_id
   if (ok && tool && typeof villeConnexionEnregistrerUsage === 'function') await villeConnexionEnregistrerUsage(db, tool, at, id).catch(() => {})
+  // Travail réel confirmé : salaire simulé versé à l'agent (et au bureau) via l'économie du jeu.
+  if (ok && !budget_bloque && typeof villeEconomiePayerTravail === 'function') {
+    await villeEconomiePayerTravail(db, {
+      id, personnage, kind, tool, input, output, ok: true, at, ms, bureau: b, cout: c, budget_bloque: 0,
+    }).catch(() => null)
+  }
   return { id, depense_id: depenseId, bureau: b, cout: c, ok: Boolean(ok), budget_bloque: Boolean(budget_bloque) }
 }
 
 async function villeBudgetVue(db) {
   const org = villeOrg()
   const regles = await villeBudgetRegles(db)
+  const periode = await villeBudgetPeriode(db)
   const chars = await getPersonnages(db).catch(() => [])
   const postes = (await villeSqlTry(() => sql(db, 'SELECT * FROM ville_postes ORDER BY agent').all(), { results: [] })).results || []
   const posteByAgent = new Map(postes.map(p => [p.agent, p]))
-  const depBureau = new Map((await villeSqlTry(() => sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_depenses GROUP BY bureau').all(), { results: [] })).results.map(r => [r.bureau, Number(r.c) || 0]))
-  const depAgent = new Map((await villeSqlTry(() => sql(db, 'SELECT agent,COALESCE(SUM(cout),0) c FROM ville_depenses WHERE agent IS NOT NULL GROUP BY agent').all(), { results: [] })).results.map(r => [r.agent, Number(r.c) || 0]))
+  const depBureau = new Map((await villeSqlTry(() => sql(db, 'SELECT bureau,COALESCE(SUM(cout),0) c FROM ville_depenses WHERE at>=? AND at<? GROUP BY bureau', periode.debut, periode.fin).all(), { results: [] })).results.map(r => [r.bureau, Number(r.c) || 0]))
+  const depAgent = new Map((await villeSqlTry(() => sql(db, 'SELECT agent,COALESCE(SUM(cout),0) c FROM ville_depenses WHERE agent IS NOT NULL AND at>=? AND at<? GROUP BY agent', periode.debut, periode.fin).all(), { results: [] })).results.map(r => [r.agent, Number(r.c) || 0]))
+  const revRows = (await villeSqlTry(() => sql(db, "SELECT compte,COALESCE(SUM(montant),0) m FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' AND at>=? AND at<? GROUP BY compte", periode.debut, periode.fin).all(), { results: [] })).results || []
+  const revAgent = new Map(revRows.map(r => [String(r.compte || '').slice(6), Math.max(0, Number(r.m) || 0)]))
+  const revBureau = new Map()
+  for (const [agentId, montant] of revAgent) {
+    const b = await villeBudgetBureauAgent(db, agentId)
+    if (b) revBureau.set(b, (revBureau.get(b) || 0) + montant)
+  }
   const execCounts = new Map((await villeSqlTry(() => sql(db, 'SELECT personnage,COUNT(*) n,SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END) ok FROM ville_executions GROUP BY personnage').all(), { results: [] })).results.map(r => [r.personnage, { total: Number(r.n) || 0, ok: Number(r.ok) || 0 }]))
   const bureauLabel = id => org.bureaux.find(b => b.id === id)?.label || id || null
   const bureaux = org.bureaux.map(b => {
     const depense = depBureau.get(b.id) || 0
+    const revenu = revBureau.get(b.id) || 0
+    const budgetEffectif = regles.budgetParBureau + revenu
     const agents = chars.filter(c => c.office === b.id).map(c => {
       const dep = depAgent.get(c.id) || 0
-      return { id: c.id, name: c.name || c.id, depense: dep, plafond: regles.plafondAgent, reste: Math.max(0, regles.plafondAgent - dep) }
+      const rev = revAgent.get(c.id) || 0
+      const plafondEffectif = regles.plafondAgent + rev
+      return { id: c.id, name: c.name || c.id, depense: dep, plafond: regles.plafondAgent, revenu: rev, plafondEffectif, reste: Math.max(0, plafondEffectif - dep), bloque: dep >= plafondEffectif }
     })
     return {
       bureau: b.id, label: b.label, building: b.building, room: b.room,
-      budget: regles.budgetParBureau, depense, restant: Math.max(0, regles.budgetParBureau - depense),
-      agents: agents.length, agentsBloques: agents.filter(a => a.depense >= a.plafond).length,
+      budget: regles.budgetParBureau, revenu, budgetEffectif, depense,
+      restant: Math.max(0, regles.budgetParBureau - depense), restantEffectif: Math.max(0, budgetEffectif - depense),
+      agents: agents.length, agentsBloques: agents.filter(a => a.bloque).length,
     }
   })
   const agents = chars.map(c => {
     const b = c.office || null
     const dep = depAgent.get(c.id) || 0
+    const rev = revAgent.get(c.id) || 0
     const depB = depBureau.get(b) || 0
+    const revB = revBureau.get(b) || 0
+    const plafondEffectif = regles.plafondAgent + rev
+    const budgetEffectif = regles.budgetParBureau + revB
     const ex = execCounts.get(c.id) || { total: 0, ok: 0 }
     const poste = posteByAgent.get(c.id) || null
     return {
       id: c.id, name: c.name || c.id, role: c.role || '', office: b, bureau_label: bureauLabel(b),
       piece: poste?.piece || null, poste: poste?.poste || null,
-      depense: dep, plafond: regles.plafondAgent, reste: Math.max(0, regles.plafondAgent - dep),
-      depense_bureau: depB, budget_bureau: regles.budgetParBureau, reste_bureau: Math.max(0, regles.budgetParBureau - depB),
+      depense: dep, plafond: regles.plafondAgent, revenu: rev, plafondEffectif,
+      reste: Math.max(0, plafondEffectif - dep), reste_base: Math.max(0, regles.plafondAgent - dep), resteEffectif: Math.max(0, plafondEffectif - dep),
+      depense_bureau: depB, budget_bureau: regles.budgetParBureau, revenu_bureau: revB, budget_bureau_effectif: budgetEffectif,
+      reste_bureau: Math.max(0, budgetEffectif - depB), reste_bureau_base: Math.max(0, regles.budgetParBureau - depB),
       executions: ex.total, succes: ex.ok,
-      bloque: dep >= regles.plafondAgent || depB >= regles.budgetParBureau,
+      bloque: dep >= plafondEffectif || depB >= budgetEffectif,
       actif: c.actif !== false && c.retire !== true,
     }
   }).sort((a, b) => String(a.name).localeCompare(String(b.name)))
@@ -169,14 +249,24 @@ async function villeBudgetVue(db) {
     cout: r.cout == null ? null : Number(r.cout), tentative: r.tentative ?? null, retry_de: r.retry_de ?? null,
     budget_bloque: Number(r.budget_bloque) === 1, reessayable: Number(r.ok) !== 1,
   }))
+  const pontAgg = (await villeSqlTry(() => sql(db, "SELECT COUNT(DISTINCT execution_id) n, COALESCE(SUM(CASE WHEN categorie='salaire_reel' AND compte LIKE 'agent:%' THEN montant ELSE 0 END),0) salaires, COALESCE(SUM(CASE WHEN categorie='salaire_reel' THEN montant ELSE 0 END),0) caisse FROM ville_economie WHERE circuit='pont_reel'").first(), null)) || {}
+  const pontDerniers = (await villeSqlTry(() => sql(db, "SELECT at,compte,montant,execution_id,modele,libelle,ref FROM ville_economie WHERE circuit='pont_reel' AND categorie='salaire_reel' AND compte LIKE 'agent:%' ORDER BY id DESC LIMIT 12").all(), { results: [] })).results || []
+  const pontReel = {
+    executionsPayees: Number(pontAgg.n || 0),
+    salairesVerses: Math.round(Number(pontAgg.salaires || 0) * 100) / 100,
+    caisseSolde: Math.round(Number(pontAgg.caisse || 0) * 100) / 100,
+    derniers: pontDerniers.map(r => ({ at: r.at, agent: String(r.compte || '').slice(6), montant: Number(r.montant), execution_id: r.execution_id ?? null, modele: r.modele || null, libelle: r.libelle, ref: r.ref || null })),
+  }
   return {
-    ok: true, at: Date.now(), regles, bureaux, agents, depenses, executions,
+    ok: true, at: Date.now(), regles, periode, bureaux, agents, depenses, executions, pontReel,
     counts: {
       depenseTotale: [...depBureau.values()].reduce((n, x) => n + x, 0),
+      revenuTravailReel: Math.round([...revAgent.values()].reduce((n, x) => n + x, 0) * 100) / 100,
       executions: executions.length,
       echecs: executions.filter(e => !e.ok).length,
       bloquesBudget: executions.filter(e => e.budget_bloque).length,
       agentsBloques: agents.filter(a => a.bloque).length,
+      paiementsTravailReel: pontReel.executionsPayees,
     },
   }
 }
@@ -334,7 +424,7 @@ async function villeStarnetPost(db, env, pathname, body = {}) {
     return Response.json({ ...r, message: r.error }, { status: r.status || 400, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
   }
   if (pathname === '/budget/regles') {
-    const allowed = ['coutExecution', 'plafondAgent', 'budgetParBureau', 'coutAgent', 'coutSousAgent', 'coutRobot', 'plafondAgents', 'plafondRobots', 'seuilApprobation', 'laisseNuit']
+    const allowed = ['coutExecution', 'plafondAgent', 'budgetParBureau', 'salaireExecution', 'coutAgent', 'coutSousAgent', 'coutRobot', 'plafondAgents', 'plafondRobots', 'seuilApprobation', 'laisseNuit']
     for (const cle of allowed) {
       if (body[cle] === undefined || body[cle] === null) continue
       const n = Number(body[cle])
@@ -360,7 +450,8 @@ async function villeStarnetPost(db, env, pathname, body = {}) {
 
 if (typeof globalThis !== 'undefined') {
   globalThis.__villeBudgetTestHooks = {
-    villeBudgetRegles, villeBudgetControle, villeBudgetControleEtat, villeBudgetDebiter,
+    villeBudgetRegles, villeBudgetControle, villeBudgetControleEtat, villeBudgetDebiter, villeBudgetPeriode,
+    villeBudgetRevenuAgent, villeBudgetRevenuBureau,
     villeBudgetEnregistrerExecution, villeBudgetVue, villeBudgetDepenseAgent, villeBudgetDepenseBureau,
     villeExecutionReessayer, villeStarnetGet, villeStarnetPost,
   }

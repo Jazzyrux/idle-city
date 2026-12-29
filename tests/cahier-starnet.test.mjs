@@ -161,7 +161,8 @@ test('Cahier · une tâche ouverte exécutée produit une preuve OUTBOX réelle,
 test('Budget · plafond agent et budget bureau arrêtent vraiment l’agent, journal des exécutions et réessai propre', async () => {
   const f = fixture()
   try {
-    const prefs = await f.post('/api/ville/budget/regles', { coutExecution: 1, plafondAgent: 1, budgetParBureau: 300 })
+    // salaireExecution: 0 isole le plafond : sans revenu de travail réel, 1 ₳ de plafond arrête l'agent.
+    const prefs = await f.post('/api/ville/budget/regles', { coutExecution: 1, plafondAgent: 1, budgetParBureau: 300, salaireExecution: 0 })
     assert.equal(prefs.status, 200)
     // Premier chat facturé 1 ₳ : le plafond de l'agent est atteint exactement.
     const chat1 = await f.post('/api/ville/chat', { personnage: 'libu', text: 'Bonjour, état réel du bureau ?' })

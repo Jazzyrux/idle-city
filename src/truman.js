@@ -25,11 +25,12 @@ const NOMS_INTERIEURS = { starnet: 'Siège STARNET · accueil, bureau d’équip
 
 function toast(texte, erreur = false, duree = 3600) {
   if (!els.toast) return
+  clearTimeout(toastTimer)
+  if (!texte) { els.toast.classList.remove('trToastOn'); els.toast.textContent = ''; return }
   els.toast.textContent = texte
   els.toast.classList.toggle('trToastErr', !!erreur)
   els.toast.classList.add('trToastOn')
-  clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => els.toast.classList.remove('trToastOn'), duree)
+  toastTimer = setTimeout(() => { els.toast.classList.remove('trToastOn'); els.toast.textContent = '' }, duree)
 }
 
 // ── Panneau (fiches, plans, journal, aide) ──────────────────────────────────
@@ -137,7 +138,13 @@ function appliquer(snap) {
   if (scene) scene.setSnapshot(snap)
   majHud(); rendrePanneau()
   if (els.fallback && !els.fallback.hidden && els.fallbackInfo) majFallback(snap)
-  if (etat.premier === false) { etat.premier = true; els.toast.classList.remove('trToastOn') }
+  if (etat.premier === false) {
+    // Le statut de chargement quitte l'écran ET le DOM dès le premier instantané reçu.
+    etat.premier = true
+    clearTimeout(toastTimer)
+    els.toast.classList.remove('trToastOn')
+    els.toast.textContent = ''
+  }
 }
 
 async function charger() {
@@ -342,4 +349,4 @@ function demarrerScene() {
 
 demarrerScene()
 charger()
-if (etat.snap === null) toast('Chargement du quartier STARNET…', false, 9000)
+if (etat.snap === null) toast('Chargement du quartier STARNET…', false, 20000)
