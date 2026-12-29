@@ -573,6 +573,7 @@ async function villeOpenClawVue(db, env = null) {
   const presenceVue = await villeOpenClawPresenceVue(db)
   const pilotage = (await sql(db, 'SELECT * FROM ville_openclaw_pilotage ORDER BY cle').all()).results || []
   const compactions = (await sql(db, 'SELECT * FROM ville_openclaw_compactions ORDER BY id DESC LIMIT 8').all()).results || []
+  const routinesVue = typeof villeOpenClawRoutinesVue === 'function' ? await villeOpenClawRoutinesVue(db, { runs: 12 }).catch(() => ({ routines: [], runs: [] })) : { routines: [], runs: [] }
   const webchatRow = canaux.canaux.find(c => c.code === 'webchat')
   const webchatAgent = webchatRow?.dernier_agent || ''
   let webchatMessages = []
@@ -594,10 +595,13 @@ async function villeOpenClawVue(db, env = null) {
       file_echecs: Number((await sql(db, "SELECT COUNT(*) n FROM ville_openclaw_file WHERE statut='echec'").first())?.n || 0),
       memoire: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_memoire').first())?.n || 0),
       presence: presenceVue.presence.length,
+      routines: routinesVue.total,
+      routines_runs: routinesVue.runs_total,
     },
     webchat: { agent: webchatAgent || null, dernier_message: webchatRow?.dernier_message ?? null, messages: webchatMessages },
     a2a: { dernier_message: canaux.canaux.find(c => c.code === 'a2a')?.dernier_message ?? null, echanges: a2a },
     sessions, etapes: etapesRows.slice(0, 20).map(e => ({ ...e, ok: Number(e.ok) === 1 })), file, memoire, presence: presenceVue.presence, pilotage, compactions,
+    routines: routinesVue.routines, routines_runs: routinesVue.runs,
   }
 }
 
@@ -881,6 +885,7 @@ async function villeOpenClawGet(db, pathname, env = null) {
   if (pathname === '/openclaw/memoire') return await villeOpenClawMemoireVue(db)
   if (pathname === '/openclaw/presence') return await villeOpenClawPresenceVue(db)
   if (pathname === '/openclaw/compactions') return { ok: true, compactions: (await sql(db, 'SELECT * FROM ville_openclaw_compactions ORDER BY id DESC LIMIT 50').all()).results }
+  if (pathname === '/openclaw/routines') return await villeOpenClawRoutinesVue(db)
   if (pathname === '/openclaw/pilotage') return { ok: true, pilotage: (await sql(db, 'SELECT * FROM ville_openclaw_pilotage ORDER BY cle').all()).results }
   return null
 }
@@ -904,6 +909,18 @@ async function villeOpenClawPost(db, env, pathname, body = {}) {
   if (pathname === '/openclaw/elaguer') return wrap(await villeOpenClawElaguer(db, body))
   if (pathname === '/openclaw/piloter') return wrap(await villeOpenClawPiloter(db, body))
   if (pathname === '/openclaw/modele') return wrap(await villeOpenClawBasculerModele(db, body))
+  if (pathname === '/openclaw/routines/tick') { const r = await villeOpenClawRoutinesTick(db, env, { at: Number.isFinite(body.at) ? body.at : Date.now(), max: body.max }); return wrap(r) }
+  if (pathname === '/openclaw/routines') {
+    const action = String(body.action || '').toLowerCase()
+    if (action === 'creer' || action === 'créer') return wrap(await villeOpenClawRoutineCreer(db, body))
+    if (action === 'lister' || action === 'liste') return wrap({ ok: true, routines: await villeOpenClawRoutineLister(db, { agent: body.agent || '' }) })
+    if (['pause', 'reprendre', 'supprimer'].includes(action)) return wrap(await villeOpenClawRoutineModifier(db, { id: body.id, action, at: Number.isFinite(body.at) ? body.at : Date.now() }))
+    if (action === 'lancer') {
+      const r = await villeOpenClawRoutineLancer(db, env, body.id, { declencheur: 'api', at: Number.isFinite(body.at) ? body.at : Date.now() })
+      return wrap(r)
+    }
+    return wrap({ ok: false, status: 400, error: 'Action de routine inconnue : ' + (action || '—') })
+  }
   return null
 }
 
@@ -914,5 +931,7 @@ if (typeof globalThis !== 'undefined') {
     villeOpenClawTraiterFile, villeOpenClawReprendreFile, villeOpenClawFileEssai, villeOpenClawCompacter,
     villeOpenClawElaguer, villeOpenClawPiloter, villeOpenClawBasculerModele, villeOpenClawMemoireVue,
     villeOpenClawPresenceVue, villeOpenClawVerifier, villeOpenClawGet, villeOpenClawPost,
+    villeOpenClawRoutinesTick, villeOpenClawRoutineCreer, villeOpenClawRoutineLancer, villeOpenClawRoutinesVue,
+    villeOpenClawRoutineModifier, villeRoutineDepuisTexte,
   }
 }

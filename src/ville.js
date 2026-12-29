@@ -60,7 +60,7 @@ async function api(path, body) {
 }
 
 let dialog, mounted = false
-let state = { tab: 'personnages', char: null, channel: null, org: null, chars: [], canaux: [], taches: [], approbations: [], executions: [], livrables: [], modeles: null, edict: null, messages: [], memory: [], livraisons: null, busy: false, error: '', notice: '' }
+let state = { tab: 'personnages', char: null, channel: null, org: null, chars: [], canaux: [], taches: [], approbations: [], routines: [], executions: [], livrables: [], modeles: null, edict: null, messages: [], memory: [], livraisons: null, busy: false, error: '', notice: '' }
 let refreshTimer = null
 let renderedKey = null
 const NEAR_BOTTOM_PX = 40
@@ -131,7 +131,7 @@ async function load() {
     state.canaux = canaux.canaux
     if (state.tab === 'taches') {
       const t = await api('/taches')
-      state.taches = t.taches; state.approbations = t.approbations
+      state.taches = t.taches; state.approbations = t.approbations; state.routines = t.routines || []
     }
     if (state.tab === 'journal') {
       const j = await api('/executions')
@@ -151,6 +151,7 @@ async function refreshThread({ forceBottom = false } = {}) {
       if (state.busy) return
       state.current = d.personnage; state.bureau = d.bureau
       state.messages = d.messages; state.memory = d.memoire; state.execs = d.executions; state.livrables = d.livrables
+      state.routines = d.routines || []
       state.livraisons = d.livraisons || { count: 0, items: [] }
     } else if (state.channel) {
       const d = await api('/messages?channel=' + encodeURIComponent(state.channel))
@@ -196,7 +197,7 @@ function messagesHtml(list, group = false, whoName = '') {
     const who = m.role === 'user' ? 'Vous' : esc(agentName)
     const cls = m.role === 'user' ? 'msg mine' : 'msg'
     const role = (!group && m.role !== 'user' && state.current?.role) ? `<span class="msgRole">${esc(state.current.role)}</span>` : ''
-    const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'sous-agent' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : m.kind === 'ordre' ? '<span class="tag">ordre</span>' : m.kind === 'rapport' ? '<span class="tag">rapport</span>' : m.kind === 'cycle' ? '<span class="tag">cycle autonome</span>' : ''
+    const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'sous-agent' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : m.kind === 'routine' ? '<span class="tag">routine</span>' : m.kind === 'ordre' ? '<span class="tag">ordre</span>' : m.kind === 'rapport' ? '<span class="tag">rapport</span>' : m.kind === 'cycle' ? '<span class="tag">cycle autonome</span>' : ''
     const reasoning = m.meta?.reasoning ? `<details class="reasoning"><summary>raisonnement</summary><div class="reasoningBody">${esc(smoothText(m.meta.reasoning))}</div></details>` : ''
     const toolList = Array.isArray(m.meta?.tools) ? m.meta.tools : []
     const tools = toolList.length ? `<div class="toolTrace" role="list" aria-label="Outils appelés">${toolList.map(t => {
@@ -205,7 +206,11 @@ function messagesHtml(list, group = false, whoName = '') {
       const res = String(t.resume || t.summary || '').slice(0, 360)
       return `<div class="toolStep ${t.ok ? 'ok' : 'ko'}" role="listitem"><b>${t.ok ? '✓' : (t.refused ? '⊘' : '✗')} ${esc(nom)}</b>${t.ms != null ? `<small>${esc(String(t.ms))} ms</small>` : ''}${args ? `<code>${esc(args)}</code>` : ''}${res ? `<span>${esc(res)}</span>` : ''}${t.refused ? '<span>refusé</span>' : (t.ok ? '' : '<span>échec</span>')}</div>`
     }).join('')}</div>` : ''
-    return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${reasoning}${tools}</div>`
+    const rt = m.meta?.routine
+    const routineLine = m.kind === 'routine' && rt && (rt.id || rt.ms != null)
+      ? `<small class="routineMeta">${[rt.id ? 'routine n°' + rt.id : null, rt.titre || null, rt.declencheur || null, rt.fin ? 'fin ' + when11(rt.fin) : null, rt.ms != null ? rt.ms + ' ms' : null, rt.cout != null ? rt.cout + ' ₳' : null, rt.prochaine_at ? 'prochain ' + when11(rt.prochaine_at) : null].filter(Boolean).map(esc).join(' · ')}</small>`
+      : ''
+    return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${routineLine}${reasoning}${tools}</div>`
   }).join('')
 }
 
@@ -239,6 +244,11 @@ function agentExtrasHtml(group, ch) {
           <input name="mission" maxlength="200" placeholder="Mission confiée" aria-label="Mission déléguée">
           <button type="submit">Déléguer</button>
         </form></details>` : ''}
+      <details class="tools"><summary>Routines planifiées · ${(state.routines || []).length}</summary>
+        <ul class="mem">${(state.routines || []).map(r => `<li data-routine="${r.id}"><small>n°${r.id} · ${esc(r.statut)} · ${esc(r.planif || '')} · prochain ${esc(when11(r.prochain_at))} · ${r.nb_executions || 0} réveil(s)${r.dernier_at ? ' · dernier ' + esc(when11(r.dernier_at)) : ''}</small><b>${esc(r.titre)}</b>
+          <div class="row"><button type="button" class="mini" data-routine-act="${r.statut === 'active' ? 'pause' : 'reprendre'}" data-routine-id="${r.id}">${r.statut === 'active' ? 'Mettre en pause' : 'Reprendre'}</button><button type="button" class="mini" data-routine-act="supprimer" data-routine-id="${r.id}">Supprimer</button><button type="button" class="mini" data-routine-act="lancer" data-routine-id="${r.id}">Lancer maintenant</button></div></li>`).join('') || '<li>Aucune routine. Demandez dans le chat : « Tous les matins à 8 h, résume-moi les dernières actualités ».</li>'}</ul>
+        <small>Créez aussi une routine en toutes lettres dans le chat : « Toutes les 5 minutes, vérifie l’état du projet » ou « Heartbeat toutes les 5 minutes : regarde s’il y a quelque chose à faire ».</small>
+      </details>
       ${(ch.permissions || []).includes('schedule') ? `<details class="tools"><summary>Planifier une tâche (approbation requise)</summary>
         <form data-form="schedule" class="rowform">
           <input name="title" maxlength="200" placeholder="Ex. Relire les notices" aria-label="Titre de la tâche">
@@ -344,7 +354,8 @@ function listView() {
     const appr = state.approbations.map(a => `<article class="appr"><b>Approbation requise</b><p>${esc(state.chars.find(c => c.id === a.personnage)?.name || a.personnage)} · ${esc(a.action)} : ${esc(a.payload.title || '')} toutes les ${esc(a.payload.everyMinutes || '—')} min</p>
       <button type="button" class="mini" data-approve="${a.payload.taskId}">Approuver</button> <button type="button" class="mini" data-reject="${a.payload.taskId}">Refuser</button></article>`).join('')
     const tasks = state.taches.map(t => `<article><b>${esc(t.title)}</b> · ${esc(state.chars.find(c => c.id === t.personnage)?.name || t.personnage)}<small>${esc(t.status)} · toutes les ${esc(t.every_minutes)} min · prochain réveil ${esc(when(t.due))}</small>${t.last_result ? `<p>${esc(t.last_result)}</p>` : ''}${['active', 'pending'].includes(t.status) ? `<button type="button" class="mini" data-cancel="${t.id}">Annuler</button>` : ''}</article>`).join('')
-    return `<div class="bar"><button type="button" class="primary" data-act="wake">Réveiller les tâches dues maintenant</button></div>${appr}${tasks || '<p class="muted">Aucune tâche planifiée. Ouvrez un chef de bureau pour en planifier une.</p>'}`
+    const routines = state.routines.length ? state.routines.map(r => `<article data-routine="${r.id}"><b>Routine n°${r.id} · ${esc(r.titre)}</b> · ${esc(state.chars.find(c => c.id === r.agent)?.name || r.agent)}<small>${esc(r.statut)} · ${esc(r.planif || '')} · prochain réveil ${esc(when11(r.prochain_at))} · ${r.nb_executions || 0} réveil(s) · ${r.cout_total || 0} ₳${r.dernier_at ? ' · dernier ' + esc(when11(r.dernier_at)) : ''}</small>${r.dernier_texte ? `<p>${esc(String(r.dernier_texte).slice(0, 200))}</p>` : ''}<div class="row"><button type="button" class="mini" data-routine-act="${r.statut === 'active' ? 'pause' : 'reprendre'}" data-routine-id="${r.id}">${r.statut === 'active' ? 'Mettre en pause' : 'Reprendre'}</button><button type="button" class="mini" data-routine-act="lancer" data-routine-id="${r.id}">Lancer maintenant</button><button type="button" class="mini" data-routine-act="supprimer" data-routine-id="${r.id}">Supprimer</button></div></article>`).join('') : '<p class="muted">Aucune routine. Écrivez à un agent : « Tous les matins à 8 h, résume-moi les dernières actus ».</p>'
+    return `<div class="bar"><button type="button" class="primary" data-act="wake">Réveiller les tâches dues maintenant</button></div>${appr}${tasks || '<p class="muted">Aucune tâche planifiée. Ouvrez un chef de bureau pour en planifier une.</p>'}<h3>Routines planifiées · ${state.routines.length}</h3><p class="muted">Chaque réveil lance la vraie boucle d’outils de l’agent et laisse sa trace datée dans son fil.</p>${routines}`
   }
   if (state.tab === 'journal') {
     return `<h3>Livrables réels · ${state.livrables.length}</h3>` + (state.livrables.map(o => `<article><b>${esc(state.chars.find(c => c.id === o.personnage)?.name || o.personnage)}</b> · ${esc(o.connector)} · ${o.rows} ligne(s)<small>${esc(when(o.at))} · ${esc(o.run_id || '')}</small><p>${esc(o.summary)}</p></article>`).join('') || '<p class="muted">Aucun livrable.</p>') +
@@ -410,6 +421,19 @@ function bind() {
   dialog.querySelectorAll('[data-approve]').forEach(b => b.onclick = () => decideTask(+b.dataset.approve, 'approve'))
   dialog.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => decideTask(+b.dataset.reject, 'reject'))
   dialog.querySelectorAll('[data-cancel]').forEach(b => b.onclick = () => cancelTask(+b.dataset.cancel))
+  dialog.querySelectorAll('[data-routine-act]').forEach(b => b.onclick = async () => {
+    if (state.busy) return
+    state.busy = true; state.error = ''; state.notice = ''
+    try {
+      const action = b.dataset.routineAct
+      const r = await api('/openclaw/routines', { action: action === 'lancer' ? 'lancer' : action, id: +b.dataset.routineId })
+      state.notice = action === 'pause' ? `Routine n°${r.routine_id || b.dataset.routineId} mise en pause.` : action === 'reprendre' ? `Routine n°${r.routine?.id || b.dataset.routineId} reprise.` : action === 'supprimer' ? `Routine n°${b.dataset.routineId} supprimée.` : r.ok ? `Routine n°${r.routine_id} lancée : ${String(r.texte || '').slice(0, 160)}` : `Routine n°${r.routine_id} en échec : ${r.erreur || 'erreur'}`
+    } catch (e) { state.error = e.message } finally {
+      state.busy = false
+      if (state.tab === 'thread') refreshThread({ forceBottom: true })
+      else load()
+    }
+  })
   const compose = dialog.querySelector('#compose')
   if (compose) compose.onsubmit = async e => {
     e.preventDefault()
@@ -504,6 +528,7 @@ async function loadCurrentChar() {
   const d = await api('/personnages?id=' + encodeURIComponent(state.char))
   state.current = d.personnage; state.bureau = d.bureau
   state.messages = d.messages; state.memory = d.memoire; state.execs = d.executions; state.livrables = d.livrables
+  state.routines = d.routines || []
   state.livraisons = d.livraisons || { count: 0, items: [] }
 }
 async function decideTask(id, action) {

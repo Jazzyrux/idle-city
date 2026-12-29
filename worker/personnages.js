@@ -461,6 +461,12 @@ async function villeChat(db, env, body) {
     const ch = chars.find(c => c.id === id)
     if (!ch) return { status: 404, body: { error: 'Personnage inconnu' } }
     const userMsg = await villeAddMessage(db, { channel, personnage: ch.id, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
+    // Routines OpenClaw : créer, voir, mettre en pause, reprendre, lancer ou supprimer depuis le chat.
+    const routineAction = typeof villeRoutineDepuisTexte === 'function' ? villeRoutineDepuisTexte(text) : null
+    if (routineAction) {
+      const rr = await villeRoutineChat(db, env, ch, channel, text, routineAction)
+      return { status: rr.status || 200, body: rr.body }
+    }
     if (/^\/souviens\s+/i.test(text)) {
       const note = text.replace(/^\/souviens\s+/i, '').trim()
       await villeRemember(db, ch.id, note, 'longue', 'proprietaire')
@@ -523,6 +529,8 @@ async function villeWake(db, env) {
   try { if (typeof villeBacklogReprisesBudget === 'function') await villeBacklogReprisesBudget(db, { at: Date.now() }) } catch {}
   // Phase 3 §20.4 : les missions autonomes dues s'exécutent à chaque réveil réel (toutes les 60 s en production).
   try { if (typeof villeOrgEtendueTick === 'function') await villeOrgEtendueTick(db, Date.now(), { env }) } catch {}
+  // Routines OpenClaw dues : chaque réveil lance la vraie boucle d'outils et laisse sa trace datée.
+  try { if (typeof villeOpenClawRoutinesTick === 'function') results.push(...(await villeOpenClawRoutinesTick(db, env, { at: Date.now() })).executes.map(x => ({ id: x.id, personnage: x.agent, title: x.titre, ok: x.ok, summary: `routine n°${x.id}·${x.outils || 0} outil(s)`, nextDue: x.prochain_at }))) } catch {}
   return results
 }
 
@@ -558,6 +566,7 @@ async function villeApi(req, env, url) {
           executions: (await sql(db, 'SELECT * FROM ville_executions WHERE personnage=? ORDER BY id DESC LIMIT 20', id).all()).results,
           livrables: (await sql(db, 'SELECT id,at,connector,query,summary,rows,run_id FROM ville_outputs WHERE personnage=? ORDER BY id DESC LIMIT 15', id).all()).results,
           messages: await villeHistory(db, 'person:' + id, 80),
+          routines: typeof villeOpenClawRoutineLister === 'function' ? await villeOpenClawRoutineLister(db, { agent: id, limit: 20 }).catch(() => []) : [],
           connecteurs: ch.connectors, outils: ch.tools,
         })
       }
@@ -594,7 +603,8 @@ async function villeApi(req, env, url) {
     if (pathname === '/taches') {
       const tasks = (await sql(db, 'SELECT * FROM ville_taches ORDER BY id DESC LIMIT 50').all()).results
       const approvals = (await sql(db, "SELECT * FROM ville_approbations WHERE status='pending' ORDER BY id DESC LIMIT 50").all()).results.map(a => ({ ...a, payload: JSON.parse(a.payload || '{}') }))
-      return VILLE_JSON({ taches: tasks, approbations: approvals })
+      const routines = typeof villeOpenClawRoutinesVue === 'function' ? await villeOpenClawRoutinesVue(db, { runs: 8 }).catch(() => ({ routines: [], runs: [] })) : { routines: [], runs: [] }
+      return VILLE_JSON({ taches: tasks, approbations: approvals, routines: routines.routines || [], routines_runs: routines.runs || [] })
     }
     { const starnet = await villeStarnetGet(db, pathname); if (starnet) return VILLE_JSON(starnet) }
     if (pathname === '/executions') {

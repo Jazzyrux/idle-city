@@ -34,3 +34,5 @@ if(process.env.EDICT_CYCLE_ON==='1')startEdictCycleLoop({request:(path,options)=
 else console.log('[cycle] désactivé : EDICT_CYCLE_ON=1 requis, aucune passe planifiée')
 // La ville STARNET avance côté serveur même sans navigateur ouvert (simulation déterministe, aucun appel d'IA).
 if(typeof worker.trumanTick==='function')setInterval(()=>{worker.trumanTick(DB).catch(()=>{})},15000)
+// Réveils programmés OpenClaw : toutes les 10 s, les routines dues lancent la vraie boucle d'outils.
+if(typeof worker.openclawRoutinesTick==='function'){const tick=()=>worker.openclawRoutinesTick(DB,services).catch(()=>{});setTimeout(tick,4000);setInterval(tick,10000)}
