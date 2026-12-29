@@ -198,7 +198,13 @@ function messagesHtml(list, group = false, whoName = '') {
     const role = (!group && m.role !== 'user' && state.current?.role) ? `<span class="msgRole">${esc(state.current.role)}</span>` : ''
     const badge = m.kind === 'mission' ? '<span class="tag">mission</span>' : m.kind === 'groupe' ? '<span class="tag">groupe</span>' : m.kind === 'memoire' ? '<span class="tag">mémoire</span>' : m.kind === 'delegation' ? '<span class="tag">sous-agent</span>' : m.kind === 'sous-agent' ? '<span class="tag">sous-agent</span>' : m.kind === 'tache' ? '<span class="tag">réveil</span>' : m.kind === 'ordre' ? '<span class="tag">ordre</span>' : m.kind === 'rapport' ? '<span class="tag">rapport</span>' : m.kind === 'cycle' ? '<span class="tag">cycle autonome</span>' : ''
     const reasoning = m.meta?.reasoning ? `<details class="reasoning"><summary>raisonnement</summary><div class="reasoningBody">${esc(smoothText(m.meta.reasoning))}</div></details>` : ''
-    const tools = Array.isArray(m.meta?.tools) && m.meta.tools.length ? `<small class="toolTrace">${m.meta.tools.map(t => 'Outil ' + esc(t.connector) + (t.ok ? ' · ' + esc(String(t.summary || '').slice(0, 140)) : t.refused ? ' · refusé' : ' · échec')).join(' | ')}</small>` : ''
+    const toolList = Array.isArray(m.meta?.tools) ? m.meta.tools : []
+    const tools = toolList.length ? `<div class="toolTrace" role="list" aria-label="Outils appelés">${toolList.map(t => {
+      const nom = t.outil || t.connector || 'outil'
+      const args = t.args && typeof t.args === 'object' ? Object.entries(t.args).map(([k, v]) => `${k}=${String(v).slice(0, 100)}`).join(' ').slice(0, 220) : ''
+      const res = String(t.resume || t.summary || '').slice(0, 360)
+      return `<div class="toolStep ${t.ok ? 'ok' : 'ko'}" role="listitem"><b>${t.ok ? '✓' : (t.refused ? '⊘' : '✗')} ${esc(nom)}</b>${t.ms != null ? `<small>${esc(String(t.ms))} ms</small>` : ''}${args ? `<code>${esc(args)}</code>` : ''}${res ? `<span>${esc(res)}</span>` : ''}${t.refused ? '<span>refusé</span>' : (t.ok ? '' : '<span>échec</span>')}</div>`
+    }).join('')}</div>` : ''
     return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${reasoning}${tools}</div>`
   }).join('')
 }

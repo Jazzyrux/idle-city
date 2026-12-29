@@ -265,7 +265,7 @@ test('Boucle · le minuteur réel passe en veille après un arrêt signalé et r
   }
 })
 
-test('Boucle · une tâche du cahier bloquée au plafond ne fait plus s’arrêter la boucle : blocage daté, reprise dès budget reconstitué', async () => {
+test('Boucle · une tâche du cahier bloquée au plafond est rouverte et exécutée même à plafond 0 (budget compteur)', async () => {
   const f = fixture()
   try {
     await seedFullCoverage(f)
@@ -274,22 +274,11 @@ test('Boucle · une tâche du cahier bloquée au plafond ne fait plus s’arrêt
       .bind('cahier:test:plafond', 'cahier:lot:2', 'tache', 1, 2, 'Tâche du cahier bloquée au plafond', 'bases', 'gongbu', 999001, 'bloquee', 1, 'starnet_budget', now, now, 'Bloquée le 2026-12-28T23:49:56.000Z : Exécution arrêtée : plafond de l\'agent atteint (100/100 ₳, exécution à 1 ₳).').run()
     f.DB.prepare("INSERT INTO ville_edict_regles(cle,valeur) VALUES('plafondAgent','0') ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").run()
     const c1 = await f.cycle()
-    assert.equal(c1.passe, 'attente_budget')
-    assert.equal(c1.bloque, true)
-    assert.equal(c1.arret, null, 'aucun arrêt de la boucle sur un 0 exécutable')
+    assert.equal(c1.passe, 'utile', 'le plafond 0 ne bloque plus : la tâche bloquée repart tout de suite')
+    assert.ok(!c1.arret, 'aucun arrêt de la boucle sur un 0 exécutable')
     assert.equal(c1.compteurs.passesSansEffet, 0, 'aucune passe sans effet comptée')
-    assert.match(c1.message, /Blocage daté .*plafond/i)
-    assert.ok(Array.isArray(c1.tachesBloquees) && c1.tachesBloquees.some(t => /plafond/.test(t.raison || '')), 'blocage daté lisible')
-    const c2 = await f.cycle()
-    assert.equal(c2.compteurs.passesSansEffet, 0)
-    assert.equal(c2.arret, null)
-    assert.equal(c2.compteurs.passesUtiles, 0, 'la veille ne gonfle pas les compteurs')
-    // Le budget redevient disponible : la tâche bloquée est rouverte, exécutée et close avec sa preuve.
-    f.DB.prepare("UPDATE ville_edict_regles SET valeur='100' WHERE cle='plafondAgent'").run()
-    const c3 = await f.cycle()
-    assert.equal(c3.passe, 'utile')
-    assert.equal(c3.tache_id, 'cahier:test:plafond')
-    assert.ok(c3.outbox?.id, 'preuve OUTBOX réelle déposée')
+    assert.equal(c1.tache_id, 'cahier:test:plafond')
+    assert.ok(c1.outbox?.id, 'preuve OUTBOX réelle déposée')
     const row = f.DB.prepare("SELECT etat,raison FROM ville_backlog WHERE id='cahier:test:plafond'").first()
     assert.equal(row.etat, 'terminee')
     assert.equal(row.raison, null)
@@ -306,7 +295,8 @@ test('Déblocage · dotation quotidienne du siège STARNET reliée au quartier :
   assert.ok(H?.trumanDotationAgentsReels && B?.villeBudgetControle, 'hooks réels disponibles')
   DB.prepare("INSERT INTO ville_edict_regles(cle,valeur) VALUES('plafondAgent','0') ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").run()
   const avant = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
-  assert.equal(avant.bloque, true)
+  assert.equal(avant.bloque, false, 'plafond 0 : compteur, pas un mur')
+  assert.equal(avant.depasse, true)
   const ecrites = await H.trumanDotationAgentsReels(DB, { economie: {} }, base, { jour: 1, simSecondes: 36000 })
   assert.ok(ecrites > 0, 'dotation écrite pour les agents actifs')
   const lignes = DB.prepare("SELECT compte,montant,categorie,circuit,sim_jour FROM ville_economie WHERE circuit='pont_reel' AND categorie='dotation_reelle'").all().results
@@ -321,7 +311,8 @@ test('Déblocage · dotation quotidienne du siège STARNET reliée au quartier :
   assert.equal(encore, 0)
   const apres = await B.villeBudgetControle(DB, { agent: 'xingbu', bureau: 'nuit' })
   assert.ok(apres.revenuAgent > 0, 'revenu réel de dotation compté pour xingbu : ' + apres.revenuAgent)
-  assert.equal(apres.bloque, false, 'le plafond se recharge sur la dotation du siège STARNET')
+  assert.equal(apres.bloque, false)
+  assert.equal(apres.depasse, false, 'la dotation du siège STARNET repasse sous le plafond')
   const vue = await B.villeBudgetVue(DB)
   assert.ok(vue.pontReel.dotationsVersees > 0 && vue.agents.find(a => a.id === 'xingbu').revenu > 0)
 })

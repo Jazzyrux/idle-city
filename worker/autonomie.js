@@ -725,19 +725,20 @@ async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now()
     // Un rôle identifié dans l'échec donne un sous-agent rattaché à ce rôle ;
     // sans rôle identifiable, Libu crée un agent autonome dans le bureau.
     if (failedRole && await getPersonnage(db, failedRole).catch(() => null)) parent = failedRole
-    if (bureau.budgetRestant >= needs.coutSousAgent && needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents && parent) type = 'sous-agent'
-    else if (bureau.budgetRestant >= needs.coutAgent && needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
-    else if (bureau.budgetRestant >= needs.coutRobot && needs.coutRobot > 0 && needs.robotsCount < needs.capRobots) type = 'robot'
+    // Le budget est un compteur : seul le plafond de nombre d'agents/robots limite un renfort.
+    if (parent && needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents) type = 'sous-agent'
+    else if (needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
+    else if (needs.coutRobot > 0 && needs.robotsCount < needs.capRobots) type = 'robot'
     if (!type) {
-      await villeAutonomieSetEtat(db, key, { at: now, type: null, raison: 'budget ou plafond' })
+      await villeAutonomieSetEtat(db, key, { at: now, type: null, raison: 'plafond' })
       const refus = await villeAutonomieLog(db, {
         cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: t.bureau, action: 'creer_sous_agent',
         cible: 'tache:' + t.id, cible_label: t.titre || ('Tâche n°' + t.id), ref_tache: t.id,
-        motif: `Renfort refusé pour la tâche n°${t.id} bloquée (${t.raison}) : budget restant ${bureau.budgetRestant} ₳, plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots}, coûts sous-agent ${needs.coutSousAgent} ₳ · agent ${needs.coutAgent} ₳ · robot ${needs.coutRobot} ₳.`,
+        motif: `Renfort refusé pour la tâche n°${t.id} bloquée (${t.raison}) : plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots} (budget compteur : ${bureau.budgetRestant} ₳ restants, coûts sous-agent ${needs.coutSousAgent} ₳ · agent ${needs.coutAgent} ₳ · robot ${needs.coutRobot} ₳).`,
         declencheur: { tache: t.id, etat: 'bloquee', raison: t.raison, bureau: t.bureau, budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, plafondAgents: needs.capAgents, robots: needs.robotsCount, plafondRobots: needs.capRobots, coutAgent: needs.coutAgent, coutSousAgent: needs.coutSousAgent, coutRobot: needs.coutRobot },
         avant: { budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, robots: needs.robotsCount },
         apres: { budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, robots: needs.robotsCount },
-        effet: { cree: false, raison: 'budget ou plafond', tache: t.id, budgetRestant: bureau.budgetRestant },
+        effet: { cree: false, raison: 'plafond', tache: t.id, budgetRestant: bureau.budgetRestant },
         statut: 'refusee',
       })
       out.refus.push(refus)

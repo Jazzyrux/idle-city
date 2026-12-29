@@ -255,10 +255,12 @@ test('Autonomie · reprise après redémarrage : tâche sans suite relancée seu
   } finally { f.cleanup() }
 })
 
-test('Autonomie · un blocage sans budget est escaladé à Jules et le renfort est refusé avec son motif', async () => {
+test('Autonomie · un blocage est escaladé à Jules et le renfort est refusé au plafond (budget compteur)', async () => {
   const f = fixture()
   try {
     f.DB.prepare("UPDATE ville_edict_regles SET valeur='0' WHERE cle='budgetParBureau'").run()
+    f.DB.prepare("UPDATE ville_edict_regles SET valeur='0' WHERE cle='plafondAgents'").run()
+    f.DB.prepare("UPDATE ville_edict_regles SET valeur='0' WHERE cle='plafondRobots'").run()
     const now = Date.now()
     const plan = JSON.stringify([{ role: 'hubu', titre: 'Lire la source', consigne: 'Lire la source réelle' }])
     const resultats = JSON.stringify([{ role: 'hubu', ok: false, texte: 'Source indisponible' }])
@@ -280,6 +282,10 @@ test('Autonomie · un blocage sans budget est escaladé à Jules et le renfort e
     const refus = vue.decisions.find(d => d.ref_tache === taskId && d.statut === 'refusee' && ['creer_sous_agent', 'recruter', 'commander_robot'].includes(d.action))
     assert.ok(refus, 'renfort refusé journalisé avec son motif')
     assert.match(refus.motif, /Renfort refusé/)
+    assert.match(refus.motif, /plafonds agents/)
+    assert.match(refus.motif, /budget compteur/)
+    assert.match(refus.motif, /plafonds agents/)
+    assert.match(refus.motif, /budget compteur/)
     assert.equal(f.DB.prepare('SELECT COUNT(*) n FROM ville_edict_creations WHERE tache=?').bind(taskId).first().n, 0)
     assert.ok(vue.besoins.bureaux.every(b => b.budgetRestant === 0), 'budgets réels intacts')
     assert.equal(vue.counts.escalades, 1)

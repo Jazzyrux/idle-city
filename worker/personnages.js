@@ -378,39 +378,36 @@ async function villeModel(env, ch, history, question, context) {
 }
 
 async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) {
-  const posteChat = await villeDroitsVerifierPoste(db, ch.id, { contexte: 'chat ' + channel, par: ch.id })
-  if (!posteChat.ok) {
-    await villeBudgetEnregistrerExecution(db, {
-      personnage: ch.id, kind: 'chat', tool: 'poste', input: { channel, question: String(text).slice(0, 200) },
-      output: posteChat.motif, ok: false, at: Date.now(), ms: 0, bureau: ch.office || null, facturer: false,
-      budget_bloque: Boolean(posteChat.budget_bloque), cout: posteChat.budget_bloque ? 0 : null,
-      detail: posteChat.budget_bloque ? 'plafond atteint' : 'droit refusé',
-    }).catch(() => null)
-    const reply = await villeRecordReplyError(db, ch, channel, posteChat.motif)
-    return { ok: false, status: posteChat.budget_bloque ? 402 : 403, error: posteChat.motif, budget_bloque: Boolean(posteChat.budget_bloque), message: reply }
-  }
+  // Aucune permission, aucun budget, aucune approbation ne bloque une demande de Jules :
+  // l'agent exécute réellement la demande avec ses outils et rend le résultat dans le fil.
   const allHistory = await villeHistory(db, channel, 12)
   // Le message en cours est déjà stocké : on ne le renvoie pas une seconde fois comme historique.
   const history = allHistory.length && allHistory.at(-1).role === 'user' && allHistory.at(-1).body === text ? allHistory.slice(0, -1) : allHistory
-  const baseContext = await villeContext(db, env, ch)
-  const toolRun = await villeRunTools(db, env, ch, text, channel)
-  const context = [toolRun.facts.join('\n'), baseContext].filter(Boolean).join('\n')
-  const budgetChat = await villeBudgetControle(db, { agent: ch.id, bureau: ch.office || null })
-  if (budgetChat.bloque) {
-    const ex = await villeBudgetEnregistrerExecution(db, {
-      personnage: ch.id, kind: 'chat', tool: 'modele', input: { channel, question: String(text).slice(0, 200) },
-      output: budgetChat.motif, ok: false, at: Date.now(), ms: 0, bureau: ch.office || null, facturer: false,
-      budget_bloque: true, cout: 0, detail: 'plafond atteint avant le modèle',
-    }).catch(() => null)
-    const reply = await villeRecordReplyError(db, ch, channel, budgetChat.motif || 'Plafond de budget atteint.')
-    return { ok: false, status: 402, error: budgetChat.motif, budget_bloque: true, execution: ex, message: reply }
-  }
   const started = Date.now()
   try {
-    const { text: modelAnswer, model, reasoning } = await villeModel(env, ch, history, text, context)
+    let modelAnswer = '', model = ch.model || 'auto', reasoning = '', toolsTrace = [], session = 'ville-' + ch.id, competences = [], contextUsed = false
+    let toolRun = { tools: [], refusals: [], facts: [] }
+    if (env?.GATEWAY && typeof villeOcAgentBoucle === 'function') {
+      // Moteur OpenClaw réel : modèle + appels d'outils (fichiers, commandes, web, mémoire, sous-agents).
+      const r = await villeOcAgentBoucle(db, env, ch, { question: text, history, channel, session, maxEtapes: 8 })
+      if (!r.ok) {
+        const suffix = r.tools?.length ? ` (outils exécutés avant l'échec : ${r.tools.map(t => `${t.outil} ${t.ok ? 'ok' : 'échec'}`).join(', ')})` : ''
+        throw Object.assign(Error(String(r.error || 'Réponse impossible') + suffix), { status: r.status || 502 })
+      }
+      modelAnswer = r.text; model = r.model || model; reasoning = r.reasoning || ''; toolsTrace = r.tools || []; session = r.session || session; competences = r.competences || []
+      contextUsed = true
+    } else {
+      const baseContext = await villeContext(db, env, ch)
+      toolRun = await villeRunTools(db, env, ch, text, channel)
+      const context = [toolRun.facts.join('\n'), baseContext].filter(Boolean).join('\n')
+      const res = await villeModel(env, ch, history, text, context)
+      modelAnswer = res.text; model = res.model; reasoning = res.reasoning || ''; contextUsed = Boolean(context)
+      toolsTrace = toolRun.tools || []
+      for (const refusal of toolRun.refusals) if (!String(modelAnswer).toLowerCase().includes('refus')) modelAnswer += '\n\n' + refusal
+    }
     let answer = villeMessageText(modelAnswer, 8000)
-    for (const refusal of toolRun.refusals) if (!answer.toLowerCase().includes('refus')) answer += '\n\n' + refusal
-    const meta = { contextUsed: Boolean(context), tools: toolRun.tools, ...(reasoning ? { reasoning } : {}) }
+    if (!answer && toolsTrace.length) answer = `Outils exécutés : ${toolsTrace.map(t => `${t.outil} → ${t.resume}`).join(' | ')}`
+    const meta = { contextUsed, tools: toolsTrace, session, ...(competences.length ? { competences } : {}), ...(reasoning ? { reasoning } : {}) }
     let msg
     try {
       msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta })
@@ -522,6 +519,8 @@ async function villeWake(db, env) {
     await villeAddMessage(db, { channel: 'person:' + ch.id, personnage: ch.id, sender: ch.id, role: 'assistant', body: `Réveil planifié · ${task.title} : ${resultText}`, kind: 'tache', meta: { task: task.id, ok: mission.ok } })
     results.push({ id: task.id, personnage: ch.id, title: task.title, ok: mission.ok, summary: String(resultText).slice(0, 300), nextDue })
   }
+  // Déblocage budget : toute tâche bloquée sur un plafond est rouverte, le budget étant un compteur.
+  try { if (typeof villeBacklogReprisesBudget === 'function') await villeBacklogReprisesBudget(db, { at: Date.now() }) } catch {}
   // Phase 3 §20.4 : les missions autonomes dues s'exécutent à chaque réveil réel (toutes les 60 s en production).
   try { if (typeof villeOrgEtendueTick === 'function') await villeOrgEtendueTick(db, Date.now(), { env }) } catch {}
   return results

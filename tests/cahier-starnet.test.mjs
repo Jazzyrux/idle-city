@@ -158,38 +158,54 @@ test('Cahier · une tâche ouverte exécutée produit une preuve OUTBOX réelle,
   } finally { f.cleanup() }
 })
 
-test('Budget · plafond agent et budget bureau arrêtent vraiment l’agent, journal des exécutions et réessai propre', async () => {
+test('Budget · plafond agent et budget bureau restent des compteurs : chat exécuté, dépassement lisible, réessai propre', async () => {
   const f = fixture()
   try {
-    // salaireExecution: 0 isole le plafond : sans revenu de travail réel, 1 ₳ de plafond arrête l'agent.
+    // salaireExecution: 0 isole le plafond : 1 ₳ de plafond est vite dépassé, sans jamais bloquer.
     const prefs = await f.post('/api/ville/budget/regles', { coutExecution: 1, plafondAgent: 1, budgetParBureau: 300, salaireExecution: 0 })
     assert.equal(prefs.status, 200)
-    // Premier chat facturé 1 ₳ : le plafond de l'agent est atteint exactement.
     const chat1 = await f.post('/api/ville/chat', { personnage: 'libu', text: 'Bonjour, état réel du bureau ?' })
     assert.equal(chat1.status, 200, JSON.stringify(chat1.json).slice(0, 200))
     assert.equal(chat1.json.cout, 1)
     const b1 = await f.get('/api/ville/budget')
     const libu1 = b1.json.agents.find(a => a.id === 'libu')
     assert.equal(libu1.depense, 1)
-    assert.equal(libu1.bloque, true)
+    assert.equal(libu1.bloque, false, 'le budget est un compteur, jamais un mur')
+    assert.equal(libu1.depasse, true, 'le dépassement est signalé comme information')
     assert.equal(libu1.executions, 1)
-    // Deuxième chat : arrêté par le plafond de l'agent, sans réponse factice.
+    assert.equal(b1.json.counts.agentsBloques, 0)
+    assert.ok(b1.json.counts.agentsDepasses >= 1)
+    // Deuxième chat : le plafond est dépassé, le chat s'exécute quand même et reste facturé.
     const chat2 = await f.post('/api/ville/chat', { personnage: 'libu', text: 'Deuxième demande' })
-    assert.equal(chat2.status, 402)
-    assert.equal(chat2.json.budget_bloque, true)
-    assert.match(chat2.json.error, /plafond de l'agent atteint/)
-    const blocked = f.DB.prepare("SELECT * FROM ville_executions WHERE personnage='libu' AND budget_bloque=1 ORDER BY id DESC LIMIT 1").first()
-    assert.ok(blocked && blocked.ok === 0 && blocked.cout === 0 && blocked.budget_bloque === 1)
-    assert.equal(f.DB.prepare("SELECT COUNT(*) n FROM ville_depenses WHERE agent='libu'").first().n, 1, 'aucune dépense pour une exécution arrêtée')
-    // Budget du bureau à zéro : un autre agent du même bureau est aussi arrêté avec le motif bureau.
+    assert.equal(chat2.status, 200, JSON.stringify(chat2.json).slice(0, 200))
+    assert.equal(chat2.json.ok, true)
+    const libu2 = (await f.get('/api/ville/budget')).json.agents.find(a => a.id === 'libu')
+    assert.equal(libu2.depense, 2)
+    assert.equal(libu2.bloque, false)
+    assert.equal(libu2.executions, 2)
+    assert.equal(f.DB.prepare("SELECT COUNT(*) n FROM ville_depenses WHERE agent='libu'").first().n, 2)
+    // Budget du bureau à zéro : un autre agent du même bureau s'exécute aussi.
     await f.post('/api/ville/budget/regles', { plafondAgent: 100, budgetParBureau: 0 })
     const chat3 = await f.post('/api/ville/chat', { personnage: 'main', text: 'Test bureau mairie' })
-    assert.equal(chat3.status, 402)
-    assert.match(chat3.json.error, /budget du bureau épuisé/)
-    const blockedBureau = f.DB.prepare("SELECT * FROM ville_executions WHERE budget_bloque=1 AND output LIKE '%budget du bureau%' ORDER BY id DESC LIMIT 1").first()
-    assert.ok(blockedBureau)
-    // Réessai propre : on relève le plafond, l'ancienne ligne reste immuable, une nouvelle ligne naît.
+    assert.equal(chat3.status, 200, JSON.stringify(chat3.json).slice(0, 200))
+    assert.equal(chat3.json.ok, true)
+    const b3 = (await f.get('/api/ville/budget')).json
+    const mairie3 = b3.bureaux.find(b => b.bureau === 'mairie')
+    assert.equal(mairie3.agentsBloques, 0)
+    assert.ok(mairie3.depense >= 1, 'la dépense du bureau est comptée même avec un budget de 0 ₳')
+    assert.equal(mairie3.restantEffectif, 0)
+    assert.ok(b3.agents.find(a => a.id === 'libu').depasse, 'libu reste signalé au-dessus de son plafond de 1 ₳')
+    assert.equal(b3.counts.agentsBloques, 0)
+    assert.ok(b3.counts.agentsDepasses >= 1)
+    // Réessai propre : un échec réel du modèle reste immuable, le réessai crée une nouvelle ligne.
     await f.post('/api/ville/budget/regles', { plafondAgent: 100, budgetParBureau: 300 })
+    const modele = f.env.VILLE_MODEL
+    f.env.VILLE_MODEL = async () => { throw Error('modèle temporairement indisponible') }
+    const fail = await f.post('/api/ville/chat', { personnage: 'libu', text: 'Demande qui échoue vraiment' })
+    assert.equal(fail.status, 502)
+    f.env.VILLE_MODEL = modele
+    const blocked = f.DB.prepare("SELECT * FROM ville_executions WHERE personnage='libu' AND ok=0 ORDER BY id DESC LIMIT 1").first()
+    assert.ok(blocked)
     const beforeOld = f.DB.prepare('SELECT * FROM ville_executions WHERE id=?').bind(blocked.id).first()
     const retry = await f.post('/api/ville/executions/reessayer', { id: blocked.id })
     assert.equal(retry.status, 200, JSON.stringify(retry.json).slice(0, 300))
@@ -197,7 +213,7 @@ test('Budget · plafond agent et budget bureau arrêtent vraiment l’agent, jou
     assert.equal(retry.json.retry_de, blocked.id)
     assert.equal(retry.json.tentative, 2)
     assert.equal(retry.json.execution.personnage, 'libu')
-    assert.equal(retry.json.execution.tool, blocked.tool)
+    assert.equal(retry.json.execution.tool, 'mock-starnet', 'le modèle réel du réessai est tracé')
     assert.equal(retry.json.execution.ok, true)
     assert.equal(retry.json.execution.cout, 1)
     const afterOld = f.DB.prepare('SELECT * FROM ville_executions WHERE id=?').bind(blocked.id).first()
@@ -276,7 +292,7 @@ test('Écran · budget, recrutements, tâches du cahier et heures UTC+11 sont vi
   try {
     const droits = (await f.get('/api/ville/droits')).json
     const prod = piecesOverviewHtml(droits, { items: [], total: 0 })
-    assert.match(prod, /Budget réel · plafond qui arrête l'agent/)
+    assert.match(prod, /Budget réel · compteur de dépense/)
     assert.match(prod, /Dépenses par agent/)
     assert.match(prod, /Journal des exécutions/)
     assert.match(prod, /Recrutements · dossier, entrevue, décision/)

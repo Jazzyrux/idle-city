@@ -197,10 +197,12 @@ async function villeBacklogRafraichirEtats(db, now = Date.now()) {
 }
 
 // Tâches ouvertes exécutables : le seul travail que la boucle peut prendre dans le backlog.
+// Une tâche bloquée pour un motif de budget/plafond reste actionnable : le budget est un compteur.
 async function villeBacklogActionnables(db) {
   const rows = await villeBacklogRows(db)
   const byId = new Map(rows.map(r => [r.id, r]))
-  return rows.filter(r => r.kind === 'tache' && r.etat !== 'terminee' && r.etat !== 'bloquee' && Number(r.executable) === 1 && r.verif)
+  const bloqueBudget = r => r.etat === 'bloquee' && /plafond|budget/i.test(String(r.raison || ''))
+  return rows.filter(r => r.kind === 'tache' && r.etat !== 'terminee' && (r.etat !== 'bloquee' || bloqueBudget(r)) && Number(r.executable) === 1 && r.verif)
     .map(r => {
       const mission = byId.get(r.parent) || null
       const lot = mission ? byId.get(mission.parent) : null
@@ -209,16 +211,14 @@ async function villeBacklogActionnables(db) {
     .sort((a, b) => (Number(Boolean(a.raison)) - Number(Boolean(b.raison))) || (a.lot - b.lot) || (a.mission_rang - b.mission_rang) || (a.rang - b.rang) || String(a.id).localeCompare(String(b.id)))
 }
 
-// Reprise datée : une tâche bloquée au plafond ou au budget est rouverte dès que le budget
-// de son agent et de son bureau est de nouveau disponible (journée simulée, revenus, dotation).
+// Réouverture : une tâche bloquée sur un plafond ou un budget n'est plus un mur — le budget
+// est un compteur de dépense, la tâche redevient actionnable immédiatement.
 async function villeBacklogReprisesBudget(db, { at = Date.now() } = {}) {
   let rouverts = 0
   const details = []
   try {
     const rows = (await sql(db, "SELECT id,agent,bureau FROM ville_backlog WHERE etat='bloquee' AND raison IS NOT NULL AND (raison LIKE '%plafond%' OR raison LIKE '%budget%') ORDER BY id LIMIT 30").all()).results || []
     for (const row of rows) {
-      const ctrl = await villeBudgetControle(db, { agent: row.agent || null, bureau: row.bureau || null })
-      if (ctrl.bloque) continue
       const r = await sql(db, "UPDATE ville_backlog SET etat='ouverte',raison=NULL,updated=? WHERE id=? AND etat='bloquee'", at, row.id).run()
       if (Number(r?.meta?.changes ?? r?.changes ?? 0) > 0) {
         rouverts++
@@ -228,8 +228,6 @@ async function villeBacklogReprisesBudget(db, { at = Date.now() } = {}) {
     }
     const trows = (await sql(db, "SELECT id,agent,motif,bureau FROM ville_taches_agents WHERE etat='bloquee' AND motif IS NOT NULL AND (motif LIKE '%plafond%' OR motif LIKE '%budget%') ORDER BY id LIMIT 30").all()).results || []
     for (const row of trows) {
-      const ctrl = await villeBudgetControle(db, { agent: row.agent || null, bureau: row.bureau || null })
-      if (ctrl.bloque) continue
       const r = await sql(db, "UPDATE ville_taches_agents SET etat='planifiee',motif=NULL,maj=? WHERE id=? AND etat='bloquee'", at, row.id).run()
       if (Number(r?.meta?.changes ?? r?.changes ?? 0) > 0) { rouverts++; details.push(row.id) }
     }
@@ -333,8 +331,8 @@ async function villeBacklogVerifier(db, verif, ctx = {}) {
       const regles = await villeBudgetRegles(db)
       const a = villeBudgetControleEtat({ depenseAgent: regles.plafondAgent, plafondAgent: regles.plafondAgent, depenseBureau: 0, budgetBureau: regles.budgetParBureau, cout: regles.coutExecution })
       const b = villeBudgetControleEtat({ depenseAgent: 0, plafondAgent: regles.plafondAgent, depenseBureau: regles.budgetParBureau, budgetBureau: regles.budgetParBureau, cout: regles.coutExecution })
-      const ok = a.bloque && b.bloque && /plafond/.test(a.raison || '') && /bureau/.test(b.raison || '')
-      return { ok, preuve: { plafondAgent: regles.plafondAgent, budgetParBureau: regles.budgetParBureau, coutExecution: regles.coutExecution, arretAgent: { bloque: a.bloque, raison: a.raison }, arretBureau: { bloque: b.bloque, raison: b.raison } } }
+      const ok = a.depasse && b.depasse && !a.bloque && !b.bloque && /plafond/.test(a.raison || '') && /bureau/.test(b.raison || '')
+      return { ok, preuve: { plafondAgent: regles.plafondAgent, budgetParBureau: regles.budgetParBureau, coutExecution: regles.coutExecution, compteur: true, depassementAgent: { depasse: a.depasse, bloque: a.bloque, raison: a.raison }, depassementBureau: { depasse: b.depasse, bloque: b.bloque, raison: b.raison } } }
     }
     if (verif === 'starnet_journal_executions') {
       const vue = await villeBudgetVue(db)
@@ -388,6 +386,8 @@ async function villeBacklogVerifier(db, verif, ctx = {}) {
     if (t4) return t4
     const tranche2 = typeof villeTranche2Verifier === 'function' ? await villeTranche2Verifier(db, verif, ctx) : null
     if (tranche2) return tranche2
+    const monde = typeof villeMondeJouableVerifier === 'function' ? await villeMondeJouableVerifier(db, verif, ctx) : null
+    if (monde) return monde
     return { ok: false, preuve: { erreur: 'Vérificateur inconnu : ' + (verif || '—') } }
   } catch (e) {
     return { ok: false, preuve: { erreur: String(e?.message || e).slice(0, 300) } }
@@ -399,7 +399,7 @@ async function villeBacklogExecuterTache(db, env, task, { cycle = null, at = nul
   const row = await sql(db, 'SELECT * FROM ville_backlog WHERE id=?', String(task?.id || '')).first()
   if (!row) return { ok: false, motif: 'Tâche du cahier introuvable : ' + (task?.id || '—') }
   if (row.etat === 'terminee') return { ok: false, motif: 'Tâche déjà terminée : ' + row.id }
-  if (row.etat === 'bloquee') return { ok: false, deja_bloquee: true, motif: 'Tâche bloquée, non retentée : ' + (row.raison || row.id), raison: row.raison || null }
+  if (row.etat === 'bloquee' && !/plafond|budget/i.test(String(row.raison || ''))) return { ok: false, deja_bloquee: true, motif: 'Tâche bloquée, non retentée : ' + (row.raison || row.id), raison: row.raison || null }
   if (!Number(row.executable) || !row.verif) return { ok: false, motif: 'Tâche non exécutable : ' + row.id }
   const mission = await sql(db, 'SELECT * FROM ville_backlog WHERE id=?', row.parent).first()
   const lot = mission ? await sql(db, 'SELECT * FROM ville_backlog WHERE id=?', mission.parent).first() : null
@@ -416,15 +416,8 @@ async function villeBacklogExecuterTache(db, env, task, { cycle = null, at = nul
       detail: droit.budget_bloque ? 'plafond atteint' : 'droit refusé',
     })
     if (droit.budget_bloque) {
-      const iso = new Date(now).toISOString()
-      const raison = `Bloquée le ${iso} : ${droit.motif || 'plafond de budget atteint.'}`.slice(0, 500)
-      await sql(db, "UPDATE ville_backlog SET etat='bloquee',raison=?,fin=?,updated=? WHERE id=? AND etat!='terminee'", raison, now, now, row.id).run()
-      await sql(db, "UPDATE ville_backlog SET etat='bloquee',raison=?,fin=?,updated=? WHERE parent=? AND kind='sous-tache' AND etat!='terminee'", raison, now, now, row.id).run()
-      await villeBacklogRafraichirEtats(db, now).catch(() => null)
-      return {
-        ok: false, bloque: true, budget_bloque: true, bloque_etat: true, bloque_le: iso, raison,
-        motif: droit.motif || 'Droit refusé', execution: ex,
-      }
+      // Le budget est un compteur : aucune tâche n'est bloquée pour un plafond ou un budget.
+      return { ok: false, bloque: true, budget_bloque: false, motif: droit.motif || 'Droit refusé', execution: ex }
     }
     return { ok: false, bloque: true, budget_bloque: false, motif: droit.motif || 'Droit refusé', execution: ex }
   }

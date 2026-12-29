@@ -139,20 +139,7 @@ async function villeOpenClawTelegramTest(db, env = null, { at = Date.now() } = {
 // Conversation WebChat réelle. Avec un modèle configuré, elle passe par le chat existant.
 // Sans modèle, la réponse est construite uniquement depuis les faits réels lus en base.
 async function villeOpenClawFallbackChat(db, env, ch, channel, text) {
-  const poste = await villeDroitsVerifierPoste(db, ch.id, { contexte: 'chat WebChat', par: ch.id })
-  if (!poste.ok) {
-    await villeBudgetEnregistrerExecution(db, {
-      personnage: ch.id, kind: 'chat', tool: 'webchat', input: { channel, question: text.slice(0, 200) },
-      output: poste.motif, ok: false, at: Date.now(), ms: 0, bureau: ch.office || null, facturer: false,
-      budget_bloque: Boolean(poste.budget_bloque), cout: poste.budget_bloque ? 0 : null,
-      detail: poste.budget_bloque ? 'plafond atteint' : 'droit refusé',
-    }).catch(() => null)
-    return { ok: false, status: poste.budget_bloque ? 402 : 403, error: poste.motif, budget_bloque: Boolean(poste.budget_bloque) }
-  }
-  const budget = await villeBudgetControle(db, { agent: ch.id, bureau: ch.office || null })
-  if (budget.bloque) {
-    return { ok: false, status: 402, error: budget.motif || 'Plafond de budget atteint.', budget_bloque: true }
-  }
+  // Aucune permission ni budget ne bloque le chat : la réponse vient de la base réelle.
   const started = Date.now()
   await villeAddMessage(db, { channel, personnage: ch.id, sender: 'proprietaire', role: 'user', body: text, kind: 'chat', meta: { webchat: true } })
   try {
@@ -325,8 +312,7 @@ async function villeOpenClawMoteur(db, env = {}, body = {}) {
       const stepStart = Date.now()
       let stepOk = false, sortie = '', lignes = 0, budgetBloque = false
       try {
-        const budget = await villeBudgetControle(db, { agent: agentId, bureau: ch.office || null })
-        if (budget.bloque) { budgetBloque = true; throw Object.assign(Error(budget.motif || 'Budget bloqué.'), { budget_bloque: true }) }
+        // Le budget est un compteur : aucune étape n'est bloquée par un plafond.
         const r = await villeReadConnector(db, outil, question)
         sortie = String(r?.summary || 'Résultat réel mesuré.').slice(0, 700)
         lignes = Number(r?.rows || 0)

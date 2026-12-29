@@ -53,6 +53,13 @@
 .reasoning summary{min-height:44px;font-size:12.5px;color:#ffd99b}
 .reasoningBody{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.45;color:#cfe2e0;padding:2px 0 6px;max-height:220px;overflow:auto}
 .msg small{display:block;margin-top:5px;color:#8fc4bd;font-size:11px}
+.toolTrace{display:grid;gap:5px;margin-top:7px;max-width:100%}
+.toolStep{border:1px solid #2a5364;border-left:3px solid #84ebce;border-radius:9px;background:#0d2633;padding:6px 8px;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.toolStep.ko{border-left-color:#ffc08f}
+.toolStep b{font-size:12.5px;color:#b6f8e2;margin-right:6px}
+.toolStep small{display:inline;margin:0 0 0 4px;color:#8fc4bd;font-size:11px}
+.toolStep code{display:block;margin-top:3px;color:#ffd99b;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}
+.toolStep span{display:block;margin-top:3px;color:#cfe7e3;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .tag{display:inline-block;padding:1px 7px;border-radius:999px;background:#173d4a;color:#a6efd8;font-size:11px;margin-left:4px}
 .errline{color:#ffc08f;font-size:13px;margin:2px 0}
 .okline{color:#84ebce;font-size:13px;margin:2px 0}

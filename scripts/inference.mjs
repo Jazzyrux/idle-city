@@ -109,7 +109,11 @@ function readContent(data) {
   if (Array.isArray(content)) content = content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? '')).filter(Boolean).join('\n')
   if ((content == null || content === '') && typeof choice?.text === 'string') content = choice.text
   if ((content == null || content === '') && typeof data?.output_text === 'string') content = data.output_text
-  return typeof content === 'string' && content.trim() ? content : ''
+  // Un tour d'outil peut n'avoir aucun texte : seuls les appels de fonctions comptent.
+  const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls.filter(t => t && (t.function?.name || t.name)) : []
+  if (Array.isArray(content)) content = content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? '')).filter(Boolean).join('\n')
+  if (typeof content === 'string' && content.trim()) return content
+  return toolCalls.length ? '[tool_calls]' : ''
 }
 
 async function writeDecisionJournal(db, { at, action, de, vers, raison }) {
@@ -144,6 +148,7 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     if (p.apiKey) headers.authorization = 'Bearer ' + p.apiKey
     const body = { model: p.model, messages, max_tokens: Math.max(256, Number(options?.maxTokens ?? globalThis.process?.env?.IDLE_GATEWAY_MAX_TOKENS) || DEFAULT_MAX_TOKENS) }
     if (typeof options?.session === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(options.session)) body.user = options.session
+    if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
     let response
     try {
       response = await fetchImpl(providerUrl.get(p.name), {

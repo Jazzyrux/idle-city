@@ -1,0 +1,385 @@
+// Idle City · moteur d'agent réel (OpenClaw) : la demande entre, l'agent raisonne avec
+// le modèle réel et appelle de vrais outils (fichiers, commandes, web, pages, mémoire,
+// sous-agents). Chaque appel et son résultat sont tracés en base et visibles dans le fil.
+// Aucun budget, plafond, approbation ni permission n'arrête une demande.
+
+function villeOcBuiltin(name) {
+  try { return globalThis.process?.getBuiltinModule?.(name) || null } catch { return null }
+}
+function villeOcRacine() {
+  const p = villeOcBuiltin('node:path')
+  const root = p ? p.resolve(String(globalThis.process?.env?.ATLAS_DATA_ROOT || globalThis.process?.cwd?.() || '.')) : '.'
+  return root
+}
+function villeOcDossierAgent(ch) {
+  const p = villeOcBuiltin('node:path'), fs = villeOcBuiltin('node:fs')
+  const root = p ? p.join(villeOcRacine(), '.starnet-workspace', 'agents', String(ch?.id || 'agent').replace(/[^a-zA-Z0-9_-]/g, '_')) : '.'
+  try { fs?.mkdirSync?.(root, { recursive: true }) } catch {}
+  return root
+}
+const VILLE_OC_SECRETS = /(^|\/)(\.env(\.|$)|\.git(\/|$)|node_modules(\/|$)|backups(\/|$)|\.idle[^/]*|data\/atlas\/)/i
+function villeOcChemin(ch, chemin, { ecriture = false } = {}) {
+  const p = villeOcBuiltin('node:path')
+  if (!p) throw Error('Système de fichiers indisponible dans ce runtime.')
+  const brut = String(chemin || '').trim()
+  if (!brut) throw Error('Chemin manquant.')
+  if (brut.includes('\0')) throw Error('Chemin invalide.')
+  const base = villeOcRacine()
+  const cible = p.resolve(base, brut)
+  const rel = p.relative(base, cible).replace(/\\/g, '/')
+  if (rel.startsWith('..') || p.isAbsolute(rel)) throw Error('Chemin hors du projet refusé : ' + brut)
+  if (VILLE_OC_SECRETS.test(rel)) throw Error('Chemin protégé refusé : ' + rel)
+  if (ecriture && rel === '') throw Error('Écriture sur la racine refusée.')
+  return { cible, rel, base }
+}
+
+function villeOcHtmlTexte(html) {
+  return String(html || '')
+    .replace(/<(script|style|noscript|svg|head)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#x27;|&#39;|&apos;/gi, "'").replace(/&#(\d+);/g, (_, n) => { try { return String.fromCodePoint(Number(n)) } catch { return ' ' } })
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => { try { return String.fromCodePoint(parseInt(n, 16)) } catch { return ' ' } })
+    .replace(/\s+/g, ' ').trim()
+}
+function villeOcUrlPublique(raw) {
+  let u
+  try { u = new URL(String(raw || '').trim()) } catch { throw Error('URL invalide : ' + String(raw || '').slice(0, 120)) }
+  if (!/^https?:$/.test(u.protocol)) throw Error('Seules les URL http(s) sont autorisées.')
+  const h = u.hostname.toLowerCase()
+  if (u.username || u.password) throw Error('URL avec identifiants refusée.')
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || h === '[::1]' || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^0\./.test(h)) throw Error('Adresse locale ou privée refusée : ' + h)
+  return u
+}
+async function villeOcFetch(url, { timeout = 15000, headers = {} } = {}) {
+  const fetchImpl = globalThis.fetch
+  let cible = String(url)
+  for (let i = 0; i < 4; i++) {
+    const u = villeOcUrlPublique(cible)
+    const r = await fetchImpl(u.href, { redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36', 'accept-language': 'fr-FR,fr;q=0.9', ...headers }, signal: AbortSignal.timeout(timeout) })
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location')
+      if (!loc) throw Error('Redirection sans adresse.')
+      cible = new URL(loc, u.href).href
+      continue
+    }
+    if (!r.ok) throw Error('HTTP ' + r.status + ' sur ' + u.hostname)
+    const type = String(r.headers.get('content-type') || '')
+    const texte = await r.text()
+    return { url: u.href, type, texte }
+  }
+  throw Error('Trop de redirections.')
+}
+
+// Schémas d'outils au format OpenAI function-calling (envoyés au modèle réel).
+function villeOcAgentSchemas() {
+  return [
+    { type: 'function', function: { name: 'lire_fichier', description: 'Lire un fichier texte réel du projet ou du dossier de travail de l’agent.', parameters: { type: 'object', properties: { chemin: { type: 'string', description: 'Chemin relatif du fichier, ex. package.json ou notes.txt' }, limite: { type: 'integer', description: 'Nombre maximum de caractères renvoyés (défaut 6000).' } }, required: ['chemin'] } } },
+    { type: 'function', function: { name: 'ecrire_fichier', description: 'Écrire un fichier réel dans le projet (le contenu est relu après écriture).', parameters: { type: 'object', properties: { chemin: { type: 'string', description: 'Chemin relatif, ex. notes/resultat.txt' }, contenu: { type: 'string', description: 'Contenu texte complet du fichier.' } }, required: ['chemin', 'contenu'] } } },
+    { type: 'function', function: { name: 'lister_fichiers', description: 'Lister les fichiers et dossiers réels d’un dossier du projet.', parameters: { type: 'object', properties: { dossier: { type: 'string', description: 'Dossier relatif (défaut .).' } } } } },
+    { type: 'function', function: { name: 'executer_commande', description: 'Exécuter une vraie commande shell dans le conteneur du projet et renvoyer sortie et code de sortie.', parameters: { type: 'object', properties: { commande: { type: 'string', description: 'Commande shell, ex. node -v ou npm test' }, delai_ms: { type: 'integer', description: 'Délai maximum en millisecondes (défaut 15000, max 60000).' } }, required: ['commande'] } } },
+    { type: 'function', function: { name: 'recherche_web', description: 'Chercher réellement sur le web et renvoyer les titres, adresses et extraits trouvés.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Mots-clés de recherche.' } }, required: ['requete'] } } },
+    { type: 'function', function: { name: 'lire_page', description: 'Ouvrir une page web réelle (http/https public) et en extraire le titre et le texte lisible.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Adresse http(s) publique.' }, limite: { type: 'integer', description: 'Nombre maximum de caractères (défaut 4000).' } }, required: ['url'] } } },
+    { type: 'function', function: { name: 'memoire_ecrire', description: 'Enregistrer un souvenir durable pour cet agent.', parameters: { type: 'object', properties: { texte: { type: 'string', description: 'Information à retenir.' } }, required: ['texte'] } } },
+    { type: 'function', function: { name: 'memoire_lire', description: 'Relire les souvenirs de l’agent, filtrés par mots-clés si fournis.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Mots-clés facultatifs.' } } } } },
+    { type: 'function', function: { name: 'sous_agent', description: 'Confier une mission à un autre agent (sous-agent réel) et recevoir sa réponse.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant d’un agent de la ville (facultatif).' }, mission: { type: 'string', description: 'Demande précise confiée au sous-agent.' } }, required: ['mission'] } } },
+  ]
+}
+const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent']
+
+function villeOcCompetences(question) {
+  let liste = []
+  try {
+    const raw = (typeof files !== 'undefined' && files['/data/openclaw/competences.json']) || null
+    if (raw) liste = JSON.parse(raw).competences || []
+  } catch {}
+  if (!liste.length) {
+    try {
+      const fs = villeOcBuiltin('node:fs'), p = villeOcBuiltin('node:path')
+      if (fs && p) {
+        const f = p.join(villeOcRacine(), 'public', 'data', 'openclaw', 'competences.json')
+        if (fs.existsSync(f)) liste = (JSON.parse(fs.readFileSync(f, 'utf8')).competences || [])
+      }
+    } catch {}
+  }
+  const q = String(question || '').toLowerCase()
+  return liste.filter(c => (c.declencheurs || []).some(m => new RegExp(String(m), 'i').test(q)))
+}
+
+async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
+  const fs = villeOcBuiltin('node:fs'), p = villeOcBuiltin('node:path')
+  if (nom === 'lire_fichier') {
+    if (!fs) throw Error('Système de fichiers indisponible.')
+    const { cible, rel } = villeOcChemin(ch, args?.chemin)
+    const st = fs.statSync(cible)
+    if (st.isDirectory()) throw Error(`${rel} est un dossier : utilise lister_fichiers.`)
+    const limite = Math.max(200, Math.min(20000, Number(args?.limite) || 6000))
+    const brut = fs.readFileSync(cible)
+    const texte = brut.subarray(0, Math.min(brut.length, limite * 4)).toString('utf8').slice(0, limite)
+    return { ok: true, resume: `${rel} · ${brut.length} octet(s) lus${brut.length > texte.length ? ` · extrait ${texte.length} caractères` : ''}`, sortie: texte }
+  }
+  if (nom === 'lister_fichiers') {
+    if (!fs) throw Error('Système de fichiers indisponible.')
+    const { cible, rel } = villeOcChemin(ch, args?.dossier || '.')
+    const st = fs.statSync(cible)
+    if (!st.isDirectory()) throw Error(`${rel || '.'} n’est pas un dossier.`)
+    const entries = fs.readdirSync(cible, { withFileTypes: true }).slice(0, 200)
+    const lignes = entries.map(e => {
+      let taille = ''
+      try { if (e.isFile()) taille = ' (' + fs.statSync(p.join(cible, e.name)).size + ' o)' } catch {}
+      return (e.isDirectory() ? e.name + '/' : e.name) + taille
+    })
+    return { ok: true, resume: `${rel || '.'} · ${entries.length} entrée(s)`, sortie: lignes.join('\n') || '(dossier vide)' }
+  }
+  if (nom === 'ecrire_fichier') {
+    if (!fs) throw Error('Système de fichiers indisponible.')
+    const { cible, rel } = villeOcChemin(ch, args?.chemin, { ecriture: true })
+    const contenu = String(args?.contenu ?? '')
+    if (contenu.length > 200000) throw Error('Contenu trop long (200000 caractères maximum).')
+    fs.mkdirSync(p.dirname(cible), { recursive: true })
+    const tmp = cible + '.tmp-' + Date.now()
+    fs.writeFileSync(tmp, contenu)
+    fs.renameSync(tmp, cible)
+    const relu = fs.readFileSync(cible, 'utf8')
+    return { ok: relu === contenu, resume: `${rel} écrit et relu · ${Buffer.byteLength(relu)} octet(s)`, sortie: relu === contenu ? `Fichier ${rel} écrit (${Buffer.byteLength(relu)} octets), relecture identique.` : 'Écriture incomplète : relecture différente.' }
+  }
+  if (nom === 'executer_commande') {
+    const cp = villeOcBuiltin('node:child_process')
+    if (!cp) throw Error('Commandes indisponibles dans ce runtime.')
+    const commande = String(args?.commande || '').trim()
+    if (!commande) throw Error('Commande vide.')
+    const delai = Math.max(1000, Math.min(60000, Number(args?.delai_ms) || 15000))
+    const cwd = villeOcDossierAgent(ch)
+    const r = await new Promise(resolve => {
+      cp.execFile('bash', ['-lc', commande], { cwd, timeout: delai, maxBuffer: 1024 * 1024, env: { PATH: globalThis.process?.env?.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: cwd, LANG: 'C.UTF-8' } }, (error, stdout, stderr) => {
+        resolve({ code: error ? (Number.isInteger(error.code) ? error.code : 1) : 0, timedOut: Boolean(error?.killed), stdout: String(stdout || ''), stderr: String(stderr || ''), error: error && !stdout && !stderr ? String(error.message || error) : '' })
+      })
+    })
+    const sortie = [r.stdout, r.stderr, r.error].filter(Boolean).join('\n').trim().slice(0, 6000)
+    const ok = r.code === 0 && !r.timedOut
+    return { ok, resume: `commande « ${commande.slice(0, 120)} » · code ${r.timedOut ? 'délai dépassé' : r.code} · ${sortie ? sortie.split('\n')[0].slice(0, 120) : 'aucune sortie'}`, sortie: sortie || `(code ${r.code}, aucune sortie)` }
+  }
+  if (nom === 'recherche_web') {
+    const requete = String(args?.requete || '').trim().slice(0, 300)
+    if (!requete) throw Error('Requête vide.')
+    const { texte } = await villeOcFetch('https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(requete), { timeout: 12000 })
+    const liens = [...texte.matchAll(/<a[^>]*href="([^"]+)"[^>]*class=['"]result-link['"][^>]*>([\s\S]*?)<\/a>/g)]
+    const snippets = [...texte.matchAll(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/g)].map(m => villeOcHtmlTexte(m[1]))
+    const resultats = []
+    for (let i = 0; i < liens.length && resultats.length < 5; i++) {
+      let href = liens[i][1].replace(/&amp;/g, '&')
+      try { const u = new URL(href, 'https://duckduckgo.com'); const uddg = u.searchParams.get('uddg'); if (uddg) href = uddg } catch { continue }
+      if (!/^https?:\/\//.test(href)) continue
+      resultats.push({ titre: villeOcHtmlTexte(liens[i][2]), url: href, extrait: snippets[i] || '' })
+    }
+    if (!resultats.length) throw Error('Aucun résultat web trouvé pour « ' + requete.slice(0, 80) + ' ».')
+    return { ok: true, resume: `${resultats.length} résultat(s) web pour « ${requete.slice(0, 80)} »`, sortie: resultats.map((r, i) => `${i + 1}. ${r.titre}\n${r.url}\n${r.extrait}`).join('\n\n') }
+  }
+  if (nom === 'lire_page') {
+    const limite = Math.max(300, Math.min(12000, Number(args?.limite) || 4000))
+    const { url, texte, type } = await villeOcFetch(args?.url, { timeout: 15000 })
+    const titre = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(texte) || [])[1]
+    let contenu = /json|text\/plain/i.test(type) ? String(texte).trim() : villeOcHtmlTexte(texte)
+    contenu = contenu.slice(0, limite)
+    if (!contenu) throw Error('Page sans texte lisible.')
+    const t = titre ? villeOcHtmlTexte(titre).slice(0, 200) : url
+    return { ok: true, resume: `${url} · ${t} · ${contenu.length} caractères lus`, sortie: `Titre : ${t}\nURL : ${url}\n\n${contenu}` }
+  }
+  if (nom === 'memoire_ecrire') {
+    const texte = String(args?.texte || '').trim().slice(0, 800)
+    if (!texte) throw Error('Souvenir vide.')
+    await villeRemember(db, ch.id, texte, 'longue', 'outil:memoire')
+    return { ok: true, resume: `souvenir enregistré (${texte.length} caractères)`, sortie: 'Souvenir enregistré : ' + texte }
+  }
+  if (nom === 'memoire_lire') {
+    const q = String(args?.requete || '').trim().toLowerCase()
+    const rows = await villeMemory(db, ch.id, 40)
+    const hits = q ? rows.filter(m => String(m.body || '').toLowerCase().includes(q)) : rows
+    return { ok: true, resume: `${hits.length} souvenir(s) relus`, sortie: hits.slice(0, 12).map(m => `- ${m.body}`).join('\n') || 'Aucun souvenir enregistré.' }
+  }
+  if (nom === 'sous_agent') {
+    if ((ctx.profondeur || 0) >= 1) throw Error('Profondeur de sous-agents limitée à 1.')
+    const mission = String(args?.mission || '').trim().slice(0, 1200)
+    if (!mission) throw Error('Mission vide.')
+    const chars = await getPersonnages(db)
+    const actifs = chars.filter(c => c && c.id !== ch.id && c.actif !== false && c.retire !== true)
+    const demande = String(args?.agent || '').trim().toLowerCase()
+    const cible = (demande && (chars.find(c => c.id === demande || String(c.name || '').toLowerCase() === demande))) || actifs.sort((a, b) => String(a.id) === 'taizi' ? -1 : String(b.id) === 'taizi' ? 1 : 0)[0]
+    if (!cible) throw Error('Aucun autre agent disponible pour déléguer.')
+    const session = `sous-${ch.id}-${cible.id}-${Date.now()}`
+    const r = await villeOcAgentBoucle(db, env, cible, { question: mission, history: [], channel: ctx.channel || ('person:' + ch.id), session, profondeur: (ctx.profondeur || 0) + 1, sousAgent: true })
+    if (!r.ok) throw Error(r.error || 'Le sous-agent a échoué.')
+    return { ok: true, resume: `sous-agent ${cible.name || cible.id} · ${r.tools?.length || 0} outil(s) · ${(r.text || '').slice(0, 120)}`, sortie: `Réponse de ${cible.name || cible.id} : ${r.text || ''}` }
+  }
+  throw Error('Outil inconnu : ' + nom)
+}
+
+function villeOcArgsTrace(args) {
+  const out = {}
+  for (const [k, v] of Object.entries(args || {})) out[k] = typeof v === 'string' ? v.slice(0, 300) : v
+  return out
+}
+async function villeOcTracerEtape(db, ch, nom, args, resultat, { started, ms, session, executionId }) {
+  let etapeId = null
+  try {
+    const ins = await sql(db, 'INSERT INTO ville_openclaw_etapes(session,execution_id,agent,outil,entree,sortie,ok,ms,cout,at,compacte) VALUES(?,?,?,?,?,?,?,?,?,?,0)',
+      session, executionId ?? null, ch.id, nom, JSON.stringify(villeOcArgsTrace(args)).slice(0, 900), String(resultat.sortie || '').slice(0, 4000), resultat.ok ? 1 : 0, ms, 0, started).run()
+    etapeId = ins.meta?.last_row_id ?? null
+  } catch {}
+  return etapeId
+}
+async function villeOcAgentOutil(db, env, ch, nom, args, ctx = {}) {
+  const started = Date.now()
+  let ok = false, sortie = '', resume = ''
+  try {
+    const r = await villeOcExecuterOutil(db, env, ch, nom, args && typeof args === 'object' ? args : {}, ctx)
+    ok = r.ok !== false
+    sortie = String(r.sortie ?? r.resume ?? '')
+    resume = String(r.resume ?? sortie)
+  } catch (e) {
+    sortie = 'Échec : ' + String(e?.message || e).slice(0, 400)
+    resume = sortie
+  }
+  const ms = Math.max(0, Date.now() - started)
+  let executionId = null
+  try {
+    const ex = await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind: 'outil', tool: nom, input: { ...villeOcArgsTrace(args), session: ctx.session || null, channel: ctx.channel || null },
+      output: sortie.slice(0, 900), ok, at: started, ms, bureau: ch.office || null, facturer: false, detail: 'outil agent ' + nom,
+    }).catch(() => null)
+    executionId = ex?.id ?? null
+  } catch {}
+  const etapeId = await villeOcTracerEtape(db, ch, nom, args, { ok, sortie }, { started, ms, session: ctx.session || ('ville-' + ch.id), executionId })
+  return { ok, sortie, resume: resume.slice(0, 400), ms, execution_id: executionId, etape_id: etapeId }
+}
+
+// Extrait une demande d'outil écrite en JSON quand le fournisseur ne fait pas de tool_calls natifs.
+function villeOcDirective(raw) {
+  const texte = String(raw || '').trim()
+  if (!texte) return null
+  const candidats = [texte]
+  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(texte)
+  if (fenced) candidats.push(fenced[1].trim())
+  const a = texte.indexOf('{'), b = texte.lastIndexOf('}')
+  if (a >= 0 && b > a) candidats.push(texte.slice(a, b + 1))
+  for (const c of candidats) {
+    try {
+      const o = JSON.parse(c)
+      if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.outil === 'string' && VILLE_OC_OUTILS_NOMS.includes(o.outil)) {
+        return [{ id: 'txt-' + Date.now(), type: 'function', function: { name: o.outil, arguments: JSON.stringify(o.arguments || o.args || {}) } }]
+      }
+    } catch {}
+  }
+  return null
+}
+
+// Appel modèle compatible OpenAI, avec outils natifs. Reprend les erreurs de la passerelle
+// telles quelles pour que le fil affiche un échec honnête quand le modèle est indisponible.
+async function villeOcModele(env, ch, messages, { session, tools = null } = {}) {
+  if (!env?.GATEWAY) throw Object.assign(Error('Aucun modèle configuré : définissez la passerelle ou la rotation de fournisseurs.'), { status: 503 })
+  const options = { session }
+  if (tools && tools.length) { options.tools = tools; options.tool_choice = 'auto' }
+  let r
+  try { r = await env.GATEWAY(ch.profile ?? 0, messages, options) }
+  catch (error) { throw Object.assign(Error('Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160)), { status: 503 }) }
+  if (!r?.ok) {
+    let detail = ''
+    try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
+    if (r?.status === 504) throw Object.assign(Error(detail || 'Le modèle n’a pas répondu à temps (délai dépassé).'), { status: 504 })
+    if (/^tous les fournisseurs sont épuisés/i.test(detail)) throw Object.assign(Error(detail), { status: 503 })
+    throw Object.assign(Error(detail ? 'Passerelle OpenClaw : ' + detail : 'Passerelle OpenClaw indisponible (HTTP ' + (r?.status ?? '—') + ').'), { status: 503 })
+  }
+  const data = await r.json().catch(() => null)
+  const message = data?.choices?.[0]?.message || {}
+  let raw = message.content
+  if (Array.isArray(raw)) raw = raw.map(x => typeof x === 'string' ? x : (x?.text ?? x?.content ?? '')).filter(Boolean).join('\n')
+  if ((raw == null || raw === '') && typeof data?.choices?.[0]?.text === 'string') raw = data.choices[0].text
+  if ((raw == null || raw === '') && typeof data?.output_text === 'string') raw = data.output_text
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls.filter(t => t && (t.function?.name || t.name)) : []
+  const parsed = villeModelContent(raw, message)
+  if (!parsed.text && !toolCalls.length) {
+    const reason = parsed.reasoning ? 'Le modèle a rendu un raisonnement sans réponse finale' : 'Réponse vide du modèle'
+    throw Object.assign(Error(reason), { status: 502 })
+  }
+  return { text: parsed.text, reasoning: parsed.reasoning || '', raw: String(raw ?? ''), model: data?.model || ch.model || 'auto', tool_calls: toolCalls }
+}
+
+// Boucle d'agent : modèle → appels d'outils réels → résultats → réponse finale.
+// `session` est stable par agent pour le fil courant (sessions isolées par agent).
+async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel = '', session = null, profondeur = 0, sousAgent = false, maxEtapes = 8 } = {}) {
+  try { if (typeof villeOpenClawEnsure === 'function') await villeOpenClawEnsure(db) } catch {}
+  const q = String(question || '').trim()
+  if (!q) return { ok: false, status: 400, error: 'Message vide.' }
+  const sess = String(session || ('ville-' + ch.id)).slice(0, 120)
+  const dossier = villeOcDossierAgent(ch)
+  const competences = villeOcCompetences(q)
+  const schemas = villeOcAgentSchemas()
+  const baseContext = await villeContext(db, env, ch).catch(() => '')
+  let memoireOc = []
+  try { memoireOc = (await sql(db, 'SELECT contenu FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT 5', ch.id).all()).results || [] } catch {}
+  const lignes = []
+  lignes.push(`Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament || '—'} Façon de parler : ${ch.speech || '—'} Consigne : ${ch.instruction || '—'}`)
+  lignes.push(`Date : ${new Date().toISOString()}. Dossier de travail de l’agent : ${dossier}. Racine du projet : ${villeOcRacine()}.`)
+  lignes.push('Tu es un agent réel de type OpenClaw : la demande du propriétaire doit être EXÉCUTÉE avec de vrais outils, pas seulement commentée. Appelle les outils nécessaires (fichiers, commandes, recherche web, lecture de page, mémoire, sous-agent), lis chaque résultat réel, puis rends une réponse finale en français, simple, courte et vérifiable. Ne prétends jamais avoir exécuté une action sans résultat d’outil réel. Cite les valeurs réelles renvoyées par les outils.')
+  lignes.push('Outils disponibles : ' + schemas.map(s => `${s.function.name}(${Object.keys(s.function.parameters.properties || {}).join(', ')})`).join(' ; '))
+  lignes.push('Appelle les outils avec les appels de fonctions natifs. Si les appels natifs ne sont pas disponibles, réponds uniquement par un objet JSON {"outil":"nom","arguments":{...}} pour appeler un outil.')
+  if (competences.length) lignes.push('Compétences actives : ' + competences.map(c => `${c.label} — ${c.instruction}`).join(' | '))
+  if (baseContext) lignes.push('Faits réels disponibles :', baseContext)
+  if (memoireOc.length) lignes.push('Mémoire récente de l’agent : ' + memoireOc.map(m => String(m.contenu || '').slice(0, 300)).join(' | '))
+  if (history.length) lignes.push('Historique récent de la conversation :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.sender || 'Agent')} : ${String(m.body || '').slice(0, 500)}`))
+  lignes.push('Message du propriétaire : ' + q)
+  const messages = [{ role: 'user', content: lignes.join('\n').slice(-9000) }]
+  const trace = []
+  let model = ch.model || 'auto', reasoning = ''
+  let texteFinal = ''
+  const started = Date.now()
+  try {
+    for (let etape = 0; etape < Math.max(1, maxEtapes); etape++) {
+      const rep = await villeOcModele(env, ch, messages, { session: sess, tools: schemas })
+      model = rep.model || model
+      if (rep.reasoning) reasoning = reasoning ? reasoning + '\n' + rep.reasoning : rep.reasoning
+      let calls = rep.tool_calls
+      if (!calls.length && rep.text) calls = villeOcDirective(rep.raw) || []
+      if (!calls.length) { texteFinal = rep.text; break }
+      messages.push({ role: 'assistant', content: rep.text && !villeOcDirective(rep.raw) ? rep.text : '', tool_calls: calls })
+      for (const call of calls) {
+        const nom = String(call.function?.name || call.name || '').trim()
+        let args = {}
+        try { const a = call.function?.arguments ?? call.arguments; args = typeof a === 'string' ? JSON.parse(a || '{}') : (a || {}) } catch {}
+        const res = await villeOcAgentOutil(db, env, ch, nom, args, { session: sess, channel, profondeur })
+        trace.push({ outil: nom, args: villeOcArgsTrace(args), ok: res.ok, resume: res.resume, ms: res.ms, execution_id: res.execution_id, etape_id: res.etape_id })
+        messages.push({ role: 'tool', tool_call_id: String(call.id || ('appel-' + trace.length)), name: nom, content: String(res.sortie || res.resume || '').slice(0, 6000) })
+      }
+      if (etape === Math.max(1, maxEtapes) - 1) {
+        texteFinal = `J'ai exécuté ${trace.length} outil(s) réel(s) (${trace.map(t => t.outil).join(', ')}) ; le modèle n'a pas rendu de réponse finale. Voici les résultats : ` + trace.slice(-3).map(t => t.resume).join(' | ')
+      }
+    }
+  } catch (error) {
+    const message = villeMessageText(error?.message || error, 240)
+    // Si des outils réels ont déjà tourné, on garde leur trace dans le message d'échec.
+    return { ok: false, status: error?.status || 502, error: message, tools: trace, model, session: sess, ms: Date.now() - started }
+  }
+  if (!texteFinal && !trace.length) {
+    return { ok: false, status: 502, error: 'Réponse vide du modèle', tools: trace, model, session: sess, ms: Date.now() - started }
+  }
+  const duree = Math.max(0, Date.now() - started)
+  try {
+    await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)
+      ON CONFLICT(id) DO UPDATE SET agent=excluded.agent,canal=excluded.canal,question=excluded.question,contexte=excluded.contexte,resultat=excluded.resultat,
+        statut=excluded.statut,at=excluded.at,fin=excluded.fin,ms=excluded.ms,cout=excluded.cout`,
+      sess, ch.id, String(channel || 'chat').slice(0, 60), q.slice(0, 600),
+      JSON.stringify({ memoire_lue: memoireOc.length, competences: competences.map(c => c.code), etapes: trace.length, sous_agent: Boolean(sousAgent) }).slice(0, 2000),
+      JSON.stringify({ ok: true, texte: String(texteFinal).slice(0, 1200), outils: trace.map(t => ({ outil: t.outil, ok: t.ok, ms: t.ms, etape_id: t.etape_id })) }).slice(0, 4000),
+      'termine', started, Date.now(), duree, 0).run()
+    await sql(db, 'UPDATE ville_openclaw_presence SET session=?,statut=?,at=?,maj=? WHERE agent=?', sess, 'actif', Date.now(), Date.now(), ch.id).run()
+  } catch {}
+  if (trace.length) {
+    try {
+      const contenu = `Demande « ${q.slice(0, 150)} » → ${trace.map(t => `${t.outil}: ${String(t.resume || '').slice(0, 120)}`).join(' | ').slice(0, 600)}`
+      await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,at) VALUES(?,?,?,?,?,?)',
+        ch.id, sess, trace.at(-1)?.execution_id ?? null, contenu, `session:${sess} · étapes ${trace.map(t => t.etape_id).filter(Boolean).join(',')}`, Date.now()).run()
+    } catch {}
+  }
+  return { ok: true, text: String(texteFinal || ''), tools: trace, model, reasoning, session: sess, ms: duree, competences: competences.map(c => c.code) }
+}

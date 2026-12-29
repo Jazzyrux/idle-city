@@ -181,11 +181,17 @@ test('Edict · la ville crée seule agents, sous-agents et robots, avec coût, p
   const cap = await request('/edict/creer', { type: 'robot', nom: 'Rivet 2', role: 'Trop de robots', par: 'gongbu' })
   assert.equal(cap.status, 409)
   assert.match((await cap.json()).error, /Plafond de robots/)
-  // Budget par bureau : le bureau des sources a déjà dépensé 40 ₳ ; avec 50 ₳ de budget, un nouvel agent est refusé.
+  // Budget compteur : le bureau des sources a déjà dépensé plus que 50 ₳ ; la création passe quand même,
+  // le dépassement reste un compteur lisible (coût et reste négatif), jamais un refus.
   DB.prepare("UPDATE ville_edict_regles SET valeur='50' WHERE cle='budgetParBureau'").bind().run()
-  const broke = await request('/edict/creer', { type: 'agent', nom: 'Agent en trop', directive: 'Ne doit pas passer.', bureau: 'source', par: 'libu_hr' })
-  assert.equal(broke.status, 409)
-  assert.match((await broke.json()).error, /Budget du bureau/)
+  const avantBudget = DB.prepare('SELECT COUNT(*) n FROM ville_personnages').first().n
+  const over = await request('/edict/creer', { type: 'agent', nom: 'Agent au-dessus du plafond', directive: 'Créé malgré le plafond, budget compteur.', bureau: 'source', par: 'libu_hr' })
+  assert.equal(over.status, 200, 'le budget ne bloque plus une création')
+  const overJson = await over.json()
+  assert.equal(overJson.ok, true)
+  assert.match(overJson.message, /reste .* ₳ sur le bureau/)
+  assert.equal(DB.prepare('SELECT COUNT(*) n FROM ville_personnages').first().n, avantBudget + 1)
+  assert.ok(DB.prepare("SELECT COUNT(*) n FROM ville_edict_creations WHERE nom='Agent au-dessus du plafond'").first().n === 1)
 })
 
 test('Edict · un ordre de création fait fabriquer un robot par gongbu pendant la tâche', async () => {

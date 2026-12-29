@@ -149,22 +149,22 @@ function budgetHtml(b) {
   const executions = Array.isArray(b.executions) ? b.executions : []
   const depenses = Array.isArray(b.depenses) ? b.depenses : []
   return `<section class="pieceSection" id="ecranBudget">
-    <h3>Budget réel · plafond qui arrête l'agent</h3>
+    <h3>Budget réel · compteur de dépense</h3>
     <p class="muted">Coût par exécution ${esc(coutDash(r.coutExecution))} · plafond par agent ${esc(coutDash(r.plafondAgent))} · budget par bureau ${esc(coutDash(r.budgetParBureau))} · dépense totale ${esc(coutDash(c.depenseTotale))}.</p>
     <div class="pieceList">${bureaux.map(x => `<article class="pieceCard">
       <b>${esc(dash(x.label || x.bureau))}</b>
-      <small>Dépense ${esc(coutDash(x.depense))} / ${esc(coutDash(x.budget))} · reste ${esc(coutDash(x.restant))} · ${esc(countDash(x.agents))} agent(s)${x.agentsBloques ? ' · ' + esc(countDash(x.agentsBloques)) + ' bloqué(s)' : ''}</small>
+      <small>Dépense ${esc(coutDash(x.depense))} / ${esc(coutDash(x.budget))} · reste ${esc(coutDash(x.restant))} · ${esc(countDash(x.agents))} agent(s)${x.agentsDepasses ? ' · ' + esc(countDash(x.agentsDepasses)) + ' au-dessus du plafond (information)' : ''}</small>
     </article>`).join('') || '<p class="muted">Aucun bureau réel.</p>'}</div>
     <h4>Dépenses par agent</h4>
     <div class="pieceList">${agents.map(a => `<article class="pieceJournal">
-      <b>${esc(dash(a.name))}${a.bloque ? ' · <span class="pieceTag">plafond atteint</span>' : ''}</b>
+      <b>${esc(dash(a.name))}${a.depasse ? ' · <span class="pieceTag">dépassement (information)</span>' : ''}</b>
       <small>${esc(dash(a.bureau_label))} · dépense ${esc(coutDash(a.depense))} / plafond ${esc(coutDash(a.plafond))} · reste ${esc(coutDash(a.reste))} · bureau ${esc(coutDash(a.depense_bureau))} / ${esc(coutDash(a.budget_bureau))} · ${esc(countDash(a.executions))} exécution(s)</small>
     </article>`).join('') || '<p class="muted">Aucun agent réel.</p>'}</div>
     <h4>Dernières dépenses</h4>
     <div class="pieceList">${depenses.slice(0, 8).map(x => `<article class="pieceJournal"><b>${esc(dash(x.agent_nom || x.agent))} · ${esc(coutDash(x.cout))}</b><small>${esc(whenDash(x.at))} · ${esc(dash(x.bureau_label || x.bureau))} · ${esc(dash(x.type))}${x.detail ? ' · ' + esc(x.detail) : ''}</small></article>`).join('') || '<p class="muted">Aucune dépense enregistrée.</p>'}</div>
     <h4>Journal des exécutions · ${esc(countDash(executions.length))}</h4>
     <div class="pieceList">${executions.slice(0, 20).map(e => `<article class="pieceJournal" data-execution="${esc(e.id)}">
-      <b>${esc(dash(e.agent_nom || e.personnage))} · ${esc(dash(e.kind))}${e.tool ? ' / ' + esc(e.tool) : ''} · ${e.ok ? 'réussie' : (e.budget_bloque ? 'arrêtée par le plafond' : 'en échec')}</b>
+      <b>${esc(dash(e.agent_nom || e.personnage))} · ${esc(dash(e.kind))}${e.tool ? ' / ' + esc(e.tool) : ''} · ${e.ok ? 'réussie' : (e.budget_bloque ? 'plafond dépassé (information)' : 'en échec')}</b>
       <small>${esc(whenDash(e.at))} · ${esc(dash(e.bureau_label || e.bureau))} · coût ${esc(e.cout == null ? DASH : coutDash(e.cout))}${e.tentative ? ' · tentative ' + esc(e.tentative) : ''}${e.retry_de ? ' · réessai de n°' + esc(e.retry_de) : ''}${e.output ? ' · ' + esc(String(e.output).slice(0, 140)) : ''}</small>
       ${e.reessayable ? `<div class="pieceFileActions"><button type="button" class="btn small ghost" data-exec-reessayer="${esc(e.id)}">Réessayer proprement</button></div>` : ''}
     </article>`).join('') || '<p class="muted">Aucune exécution journalisée.</p>'}</div>
@@ -515,7 +515,7 @@ export function officeDroitsHtml(bureaux) {
   const budgets = Array.isArray(d.budget?.bureaux) ? d.budget.bureaux.filter(b => ids.includes(b.bureau)) : []
   const budgetAgents = Array.isArray(d.budget?.agents) ? d.budget.agents.filter(a => ids.includes(a.office)) : []
   return `<section class="officeDroits">
-    ${budgets.length ? `<article class="pieceOfficeCard"><b>Budget réel du bureau</b>${budgets.map(b => `<small>${esc(dash(b.label))} · dépense ${esc(coutDash(b.depense))} / ${esc(coutDash(b.budget))} · reste ${esc(coutDash(b.restant))}${b.agentsBloques ? ' · ' + esc(countDash(b.agentsBloques)) + ' agent(s) arrêté(s) par le plafond' : ''}</small>`).join('')}${budgetAgents.map(a => `<small>${esc(dash(a.name))} : ${esc(coutDash(a.depense))} / ${esc(coutDash(a.plafond))}${a.bloque ? ' · plafond atteint' : ''}</small>`).join('')}</article>` : ''}
+    ${budgets.length ? `<article class="pieceOfficeCard"><b>Budget réel du bureau</b>${budgets.map(b => `<small>${esc(dash(b.label))} · dépense ${esc(coutDash(b.depense))} / ${esc(coutDash(b.budget))} · reste ${esc(coutDash(b.restant))}${b.agentsDepasses ? ' · ' + esc(countDash(b.agentsDepasses)) + ' agent(s) au-dessus du plafond (information)' : ''}</small>`).join('')}${budgetAgents.map(a => `<small>${esc(dash(a.name))} : ${esc(coutDash(a.depense))} / ${esc(coutDash(a.plafond))}${a.depasse ? ' · dépassement (information)' : ''}</small>`).join('')}</article>` : ''}
     <h3>Baie d’approbation</h3>
     <article class="pieceOfficeCard"><b>Actions sensibles</b><small>En attente ${esc(countDash(d.approbations?.counts?.en_attente))} · exécutées ${esc(countDash(d.approbations?.counts?.executee))} · refusées ${esc(countDash(d.approbations?.counts?.refusee))} · seuil ${esc(coutDash(d.approbations?.seuil))}</small><small>Connexions des outils : ${(d.connexions?.outils || []).map(o => `${o.label || o.outil} ${ETAT_CONNEXION[o.etat] || o.etat}`).join(' · ') || DASH}</small></article>
     <h3>Droits de la pièce</h3>

@@ -10,6 +10,7 @@ export function openClaw(env){
   const maxTokens=Math.max(256,Number(env.IDLE_GATEWAY_MAX_TOKENS??process.env.IDLE_GATEWAY_MAX_TOKENS)||1600)
   const body={model:'openclaw/idle-'+i,messages,max_tokens:maxTokens}
   if(typeof options?.session==='string'&&/^[a-zA-Z0-9:_-]{1,100}$/.test(options.session))body.user=options.session
+  if(Array.isArray(options?.tools)&&options.tools.length){body.tools=options.tools;if(options.tool_choice)body.tool_choice=options.tool_choice}
   const timeout=Number(env.IDLE_GATEWAY_TIMEOUT_MS??process.env.IDLE_GATEWAY_TIMEOUT_MS)||150000
   // Le modèle réellement configuré est tracé, même si OpenClaw renvoie son alias de profil.
   const configured=env.ATLAS_MODEL?('atlas/'+String(env.ATLAS_MODEL).trim().replace(/^atlas\//,'')):null

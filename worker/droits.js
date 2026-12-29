@@ -183,11 +183,8 @@ async function villeDroitsPiecePourAgent(db, agentId, { sansBudget = false } = {
   const piece = await sql(db, 'SELECT * FROM ville_pieces WHERE id=?', poste.piece).first()
   if (!piece) return { ok: false, motif: `Pièce introuvable pour le poste de ${ch.name || agentId}.`, agent: ch, poste, piece: null, outils: [] }
   const cap = await villeDroitsPieceCapacites(db, piece.id)
+  // Le budget est un compteur de dépense : il n'arrête plus aucune exécution.
   const budget = await villeBudgetControle(db, { agent: agentId, bureau: ch.office || null })
-  if (!sansBudget && budget.bloque) return {
-    ok: false, budget_bloque: true, motif: budget.motif || 'Plafond de budget atteint.',
-    agent: ch, poste, piece, outils: cap.outils, objets: cap.objets, capacites: cap.capacites, budget,
-  }
   return { ok: true, agent: ch, poste, piece, outils: cap.outils, objets: cap.objets, capacites: cap.capacites, budget }
 }
 

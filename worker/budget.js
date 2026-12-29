@@ -91,7 +91,9 @@ async function villeBudgetRevenuBureau(db, bureau, periode = null) {
   return Math.max(0, total)
 }
 
-// Contrôle pur, utilisé par le vrai chemin d'exécution et par la preuve du cahier.
+// Compteur de dépense : le budget en ₳ mesure ce qui est dépensé et ce qu'il reste.
+// Il n'arrête plus aucune exécution : `bloque` reste toujours faux et `depasse` signale
+// un dépassement comme une information lisible (datée dans les bilans et à l'écran).
 function villeBudgetControleEtat({ depenseAgent = 0, plafondAgent = null, revenuAgent = 0, depenseBureau = 0, budgetBureau = null, revenuBureau = 0, cout = 0 } = {}) {
   const da = Number(depenseAgent) || 0, db = Number(depenseBureau) || 0, c = Math.max(0, Number(cout) || 0)
   const ra = Math.max(0, Number(revenuAgent) || 0), rb = Math.max(0, Number(revenuBureau) || 0)
@@ -99,14 +101,19 @@ function villeBudgetControleEtat({ depenseAgent = 0, plafondAgent = null, revenu
   const pb = budgetBureau == null ? null : Number(budgetBureau)
   const paEff = pa == null ? null : pa + ra
   const pbEff = pb == null ? null : pb + rb
-  let ok = true
-  let raison = null
-  if (paEff != null && (da >= paEff || da + c > paEff)) { ok = false; raison = `plafond de l'agent atteint (${da}/${paEff} ₳, exécution à ${c} ₳${ra > 0 ? `, dont ${ra} ₳ de revenus de travail réel` : ''})` }
-  else if (pbEff != null && (db >= pbEff || db + c > pbEff)) { ok = false; raison = `budget du bureau épuisé (${db}/${pbEff} ₳, exécution à ${c} ₳${rb > 0 ? `, dont ${rb} ₳ de revenus de travail réel` : ''})` }
+  const depasseAgent = paEff != null && (da >= paEff || da + c > paEff)
+  const depasseBureau = pbEff != null && (db >= pbEff || db + c > pbEff)
+  const raison = depasseAgent
+    ? `plafond de l'agent dépassé (${da}/${paEff} ₳, exécution à ${c} ₳${ra > 0 ? `, dont ${ra} ₳ de revenus de travail réel` : ''})`
+    : depasseBureau
+      ? `budget du bureau dépassé (${db}/${pbEff} ₳, exécution à ${c} ₳${rb > 0 ? `, dont ${rb} ₳ de revenus de travail réel` : ''})`
+      : null
   return {
-    ok, bloque: !ok, raison,
+    ok: true, bloque: false, depasse: depasseAgent || depasseBureau, depasseAgent, depasseBureau, raison,
     depenseAgent: da, plafondAgent: pa, revenuAgent: ra, plafondEffectifAgent: paEff, resteAgent: paEff == null ? null : Math.max(0, paEff - da),
+    depassementAgent: paEff == null ? 0 : Math.max(0, da - paEff),
     depenseBureau: db, budgetBureau: pb, revenuBureau: rb, budgetEffectifBureau: pbEff, resteBureau: pbEff == null ? null : Math.max(0, pbEff - db),
+    depassementBureau: pbEff == null ? 0 : Math.max(0, db - pbEff),
     cout: c,
   }
 }
@@ -121,7 +128,7 @@ async function villeBudgetControle(db, { agent = null, bureau = null, cout = nul
   const revenuBureau = b ? await villeBudgetRevenuBureau(db, b, periode) : 0
   const c = cout == null ? regles.coutExecution : Math.max(0, Number(cout) || 0)
   const etat = villeBudgetControleEtat({ depenseAgent, plafondAgent: regles.plafondAgent, revenuAgent, depenseBureau, budgetBureau: regles.budgetParBureau, revenuBureau, cout: c })
-  return { ...etat, agent: agent || null, bureau: b, regles, periode, cout: c, motif: etat.raison ? `Exécution arrêtée : ${etat.raison}.` : null }
+  return { ...etat, agent: agent || null, bureau: b, regles, periode, cout: c, motif: etat.raison ? `Budget compteur : ${etat.raison} — la production continue.` : null }
 }
 
 async function villeBudgetDebiter(db, { agent = null, bureau = null, type = 'execution', ref = null, tache = null, cout = null, detail = null, at = Date.now() } = {}) {
@@ -197,13 +204,13 @@ async function villeBudgetVue(db) {
       const dep = depAgent.get(c.id) || 0
       const rev = revAgent.get(c.id) || 0
       const plafondEffectif = regles.plafondAgent + rev
-      return { id: c.id, name: c.name || c.id, depense: dep, plafond: regles.plafondAgent, revenu: rev, plafondEffectif, reste: Math.max(0, plafondEffectif - dep), bloque: dep >= plafondEffectif }
+      return { id: c.id, name: c.name || c.id, depense: dep, plafond: regles.plafondAgent, revenu: rev, plafondEffectif, reste: Math.max(0, plafondEffectif - dep), bloque: false, depasse: dep >= plafondEffectif }
     })
     return {
       bureau: b.id, label: b.label, building: b.building, room: b.room,
       budget: regles.budgetParBureau, revenu, budgetEffectif, depense,
       restant: Math.max(0, regles.budgetParBureau - depense), restantEffectif: Math.max(0, budgetEffectif - depense),
-      agents: agents.length, agentsBloques: agents.filter(a => a.bloque).length,
+      agents: agents.length, agentsBloques: 0, agentsDepasses: agents.filter(a => a.depasse).length,
     }
   })
   const agents = chars.map(c => {
@@ -224,7 +231,7 @@ async function villeBudgetVue(db) {
       depense_bureau: depB, budget_bureau: regles.budgetParBureau, revenu_bureau: revB, budget_bureau_effectif: budgetEffectif,
       reste_bureau: Math.max(0, budgetEffectif - depB), reste_bureau_base: Math.max(0, regles.budgetParBureau - depB),
       executions: ex.total, succes: ex.ok,
-      bloque: dep >= plafondEffectif || depB >= budgetEffectif,
+      bloque: false, depasse: dep >= plafondEffectif || depB >= budgetEffectif,
       actif: c.actif !== false && c.retire !== true,
     }
   }).sort((a, b) => String(a.name).localeCompare(String(b.name)))
@@ -270,7 +277,8 @@ async function villeBudgetVue(db) {
       executions: executions.length,
       echecs: executions.filter(e => !e.ok).length,
       bloquesBudget: executions.filter(e => e.budget_bloque).length,
-      agentsBloques: agents.filter(a => a.bloque).length,
+      agentsBloques: 0,
+      agentsDepasses: agents.filter(a => a.depasse).length,
       paiementsTravailReel: pontReel.executionsPayees,
     },
   }

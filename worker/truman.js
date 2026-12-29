@@ -543,7 +543,7 @@ async function trumanMiroirExecutions(db, monde, rows) {
     const simR = trumanSim(monde, r.at || Date.now())
     const etat = r.ok ? 'réussie' : 'en échec'
     const cout = r.cout != null ? ` · ${r.cout} ₳` : ''
-    const plafond = r.budget_bloque ? ' · plafond atteint' : ''
+    const plafond = r.budget_bloque ? ' · plafond dépassé (information)' : ''
     await trumanEvent(db, {
       at: r.at || Date.now(), simSecondes: simR.simSecondes, type: 'execution', nature: 'reel', acteur: r.personnage,
       texte: `${nom} · exécution ${r.tool || r.kind} ${etat}${cout}${plafond} · ${r.ms ?? '—'} ms`,
@@ -664,20 +664,25 @@ async function trumanPontReel(db, monde, now) {
 // budget de son agent et de son bureau est de nouveau disponible (journée simulée + revenus).
 async function trumanEconomieReprises(db, monde, now) {
   let rouverts = 0
-  let details = []
+  let details = [], approuvees = 0, missions = 0
   try {
     if (typeof villeBacklogReprisesBudget === 'function') {
       const r = await villeBacklogReprisesBudget(db, { at: now })
       rouverts = r.rouverts || 0
       details = r.details || []
     }
+    if (typeof villeOrgBudgetDebloquer === 'function') {
+      const o = await villeOrgBudgetDebloquer(db, now).catch(() => null)
+      approuvees = o?.approbations || 0
+      missions = o?.missions || 0
+    }
   } catch {}
-  if (rouverts > 0) {
+  if (rouverts > 0 || approuvees > 0 || missions > 0) {
     const sim = trumanSim(monde, now)
     await trumanEvent(db, {
       at: now, simSecondes: sim.simSecondes, type: 'economie.reprise', nature: 'simule', acteur: 'economie',
-      texte: `Budget reconstitué (journée simulée + revenus du travail réel) : ${rouverts} tâche(s) bloquée(s) au plafond rouverte(s) pour reprise réelle`,
-      cle: 'reprise:' + now, meta: { rouverts, ids: details.slice(0, 30) },
+      texte: `Budget compteur : ${rouverts} tâche(s) rouverte(s) sans blocage, ${approuvees} approbation(s) clôturée(s), ${missions} mission(s) relancée(s) — la production continue`,
+      cle: 'reprise:' + now, meta: { rouverts, ids: details.slice(0, 30), approbations: approuvees, missions },
     })
   }
   return rouverts
@@ -1687,8 +1692,8 @@ async function villeTrumanEtat(db, { now = Date.now() } = {}) {
       const bv = await villeBudgetVue(db)
       reel.budget = {
         periode: bv.periode, regles: bv.regles, counts: bv.counts, pontReel: bv.pontReel,
-        agents: (bv.agents || []).map(a => ({ id: a.id, depense: a.depense, plafond: a.plafond, revenu: a.revenu, plafondEffectif: a.plafondEffectif, resteEffectif: a.resteEffectif, bloque: a.bloque })),
-        bureaux: (bv.bureaux || []).map(b => ({ bureau: b.bureau, label: b.label, budget: b.budget, depense: b.depense, revenu: b.revenu, budgetEffectif: b.budgetEffectif, restantEffectif: b.restantEffectif, agentsBloques: b.agentsBloques })),
+        agents: (bv.agents || []).map(a => ({ id: a.id, depense: a.depense, plafond: a.plafond, revenu: a.revenu, plafondEffectif: a.plafondEffectif, resteEffectif: a.resteEffectif, bloque: false, depasse: Boolean(a.depasse) })),
+        bureaux: (bv.bureaux || []).map(b => ({ bureau: b.bureau, label: b.label, budget: b.budget, depense: b.depense, revenu: b.revenu, budgetEffectif: b.budgetEffectif, restantEffectif: b.restantEffectif, agentsBloques: 0, agentsDepasses: b.agentsDepasses ?? 0 })),
       }
       for (const a of reel.agents) { const ba = reel.budget.agents.find(x => x.id === a.id); if (ba) a.budget = ba }
     }

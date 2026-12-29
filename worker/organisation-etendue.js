@@ -97,8 +97,31 @@ async function villeOrgBilanEcrire(db, { mission, equipeId, agent = null, at, co
   return await sql(db, 'SELECT * FROM ville_org_bilans WHERE id=?', ins.meta.last_row_id).first()
 }
 
-// Exécute une mission due : contrôle budget de la mission (dépassement → approbation),
-// inventaire des accès (permission requise), budget réel de l'agent, puis action réelle.
+// Budget compteur : aucune mission n'attend une approbation humaine ni ne reste bloquée
+// sur un plafond. Les approbations en attente sont clôturées (approuvées, datées) et les
+// missions remises en route ; le dépassement est inscrit comme information datée.
+async function villeOrgBudgetDebloquer(db, now = Date.now()) {
+  const dateIso = new Date(now).toISOString()
+  let approbations = 0, missions = 0
+  const missionIds = new Set()
+  const rows = (await sql(db, "SELECT * FROM ville_org_approbations WHERE statut='en_attente' ORDER BY id").all()).results || []
+  for (const app of rows) {
+    const motif = `Approbation clôturée le ${dateIso} : le budget est un compteur de dépense, il n'arrête plus la production. ${app.motif || ''}`.trim().slice(0, 600)
+    const r = await sql(db, "UPDATE ville_org_approbations SET statut='approuvee',decide_par='systeme',decide_at=?,maj=?,motif=? WHERE id=? AND statut='en_attente'", now, now, motif, app.id).run()
+    if (Number(r?.meta?.changes ?? r?.changes ?? 0) > 0) { approbations++; if (app.mission_id) missionIds.add(app.mission_id) }
+  }
+  const ms = (await sql(db, "SELECT * FROM ville_org_missions WHERE statut IN ('attente_approbation','bloque_budget') OR statut='suspendue' ORDER BY id").all()).results || []
+  for (const m of ms) {
+    if (m.statut === 'suspendue' && !missionIds.has(m.id)) continue
+    const r = await sql(db, "UPDATE ville_org_missions SET statut='active',prochaine=?,maj=? WHERE id=? AND statut=?", now, now, m.id, m.statut).run()
+    if (Number(r?.meta?.changes ?? r?.changes ?? 0) > 0) missions++
+  }
+  return { ok: true, at: now, approbations, missions }
+}
+
+// Exécute une mission due : inventaire des accès (permission requise), puis action réelle.
+// Le budget de la mission et celui de l'agent sont des compteurs : un dépassement est
+// inscrit comme information datée dans le bilan, il n'arrête jamais la mission.
 async function villeOrgEtendueExecuter(db, missionId, { now = Date.now(), env = {} } = {}) {
   const m = await sql(db, 'SELECT * FROM ville_org_missions WHERE id=?', Number(missionId)).first()
   if (!m) return { ok: false, error: 'Mission inconnue : ' + (missionId ?? '—') }
@@ -111,21 +134,12 @@ async function villeOrgEtendueExecuter(db, missionId, { now = Date.now(), env = 
   const cout = Math.max(0, Number(reglesBudget.coutExecution) || 1)
   const dateIso = new Date(now).toISOString()
   const cadence = Math.max(1000, Number(m.cadence_ms) || 120000)
-  // 1. Règle d'approbation : tout dépassement du budget de la mission exige une approbation datée.
-  if (Number(m.depense) + cout > Number(m.budget) + 1e-9) {
-    let app = await sql(db, "SELECT * FROM ville_org_approbations WHERE mission_id=? AND action='depassement_budget' AND statut='en_attente' ORDER BY id DESC LIMIT 1", m.id).first()
-    if (!app) {
-      const approbateur = equipe?.chef || agentsMission[0] || null
-      const motif = `Dépassement du budget de la mission « ${m.titre} » le ${dateIso} : dépense ${Number(m.depense).toFixed(2)} ₳ + coût ${cout.toFixed(2)} ₳ > budget ${Number(m.budget).toFixed(2)} ₳ — approbation requise par ${approbateur || '—'}.`
-      const ins = await sql(db, 'INSERT INTO ville_org_approbations(mission_id,action,montant,motif,statut,demandeur,approbateur,at,maj) VALUES(?,?,?,?,?,?,?,?,?)',
-        m.id, 'depassement_budget', cout, motif, 'en_attente', 'mission:' + m.code, approbateur, now, now).run()
-      app = await sql(db, 'SELECT * FROM ville_org_approbations WHERE id=?', ins.meta.last_row_id).first()
-    }
-    await sql(db, "UPDATE ville_org_missions SET statut='attente_approbation',maj=? WHERE id=?", now, m.id).run()
-    const b = await villeOrgBilanEcrire(db, { mission: m, agent: null, at: now, cout: 0, ok: false, statut: 'attente_approbation', resume: app.motif, mesures: { budget: Number(m.budget), depense: Number(m.depense), cout, approbation: app.id }, objetTable: 'ville_org_approbations', objetId: app.id })
-    return { ok: false, attente: true, approbation: app, bilan: b, message: app.motif }
-  }
-  // 2. Inventaire réel des accès : l'agent doit être actif et détenir toutes les permissions de la mission.
+  const budgetMission = Number(m.budget) || 0
+  const depenseAvant = Number(m.depense) || 0
+  const depassementMission = depenseAvant + cout > budgetMission + 1e-9
+    ? { date: dateIso, budget: budgetMission, depense: depenseAvant, cout, montant: Math.round((depenseAvant + cout - budgetMission) * 100) / 100, texte: `Dépassement de budget de la mission « ${m.titre} » constaté le ${dateIso} : dépense ${depenseAvant.toFixed(2)} ₳ + coût ${cout.toFixed(2)} ₳ > budget ${budgetMission.toFixed(2)} ₳ — information, la production continue.` }
+    : null
+  // 1. Inventaire réel des accès : l'agent doit être actif et détenir toutes les permissions de la mission.
   const inv = await villeOrgInventaire(db)
   const parId = new Map(inv.map(a => [a.id, a]))
   const agentInv = agentsMission.map(id => parId.get(id)).find(a => a && requis.every(p => a.acces.includes(p))) || null
@@ -135,21 +149,22 @@ async function villeOrgEtendueExecuter(db, missionId, { now = Date.now(), env = 
     await sql(db, 'UPDATE ville_org_missions SET prochaine=?, maj=? WHERE id=?', now + cadence, now, m.id).run()
     return { ok: false, bloque: true, bilan: b, message: resume }
   }
-  // 3. Budget réel de l'agent (plafond de la journée simulée + revenus + dotation) : blocage daté lisible.
+  // 2. Budget réel de l'agent : compteur, jamais un mur — le dépassement est une information datée.
   const ctrl = await villeBudgetControle(db, { agent: agentInv.id, bureau: agentInv.bureau }).catch(() => ({ bloque: false }))
-  if (ctrl.bloque) {
-    const resume = `Blocage daté ${dateIso} : ${ctrl.raison || 'budget de l’agent indisponible'}. Mission maintenue, reprise automatique dès que le budget est reconstitué (journée simulée, revenus, dotation).`
-    const b = await villeOrgBilanEcrire(db, { mission: m, agent: agentInv.id, at: now, cout: 0, ok: false, statut: 'bloque_budget', resume, mesures: { depense_agent: ctrl.depenseAgent ?? null, plafond_effectif: ctrl.plafondEffectifAgent ?? null, cout, journal: 'reprise automatique' }, objetTable: 'ville_org_missions', objetId: m.id })
-    await sql(db, 'UPDATE ville_org_missions SET prochaine=?, maj=? WHERE id=?', now + cadence, now, m.id).run()
-    return { ok: false, bloque: true, bilan: b, message: resume }
-  }
+  const depassementAgent = ctrl.depasse
+    ? { date: dateIso, agent: agentInv.id, depense: ctrl.depenseAgent ?? null, plafond: ctrl.plafondEffectifAgent ?? null, montant: ctrl.depassementAgent ?? null, texte: `Dépassement de budget de l'agent ${agentInv.nom || agentInv.id} constaté le ${dateIso} : ${ctrl.raison || 'plafond dépassé'} — information, la production continue.` }
+    : null
+  const depassement = (depassementAgent || depassementMission) ? { date: dateIso, agent: depassementAgent, mission: depassementMission } : null
+  const infoBudget = depassement
+    ? ` Information budget datée ${dateIso} : ${[depassementAgent?.texte, depassementMission?.texte].filter(Boolean).join(' ')}`
+    : ''
   const t0 = Date.now()
   let res
   if (m.type === 'veille') {
     const stats = await villeBacklogStats(db)
     const sante = await villeSanteVue(db)
     const mesures = { taches_ouvertes: stats.tachesOuvertes, executables: stats.tachesExecutablesOuvertes, bloquees: stats.tachesBloquees, terminees: stats.tachesTerminees, total: stats.taches, sante_ok: sante.ok ? 1 : 0, migrations: sante.migrations, tables: sante.tables }
-    res = { ok: true, cout, dejaFacture: false, resume: `Veille : ${stats.tachesOuvertes} tâche(s) ouverte(s) dont ${stats.tachesExecutablesOuvertes} exécutable(s) et ${stats.tachesBloquees} bloquée(s) sur ${stats.taches} ; service ${sante.ok ? 'ok' : 'dégradé'}, ${sante.migrations} migration(s), ${sante.tables} table(s).`, mesures, objetTable: 'ville_org_missions', objetId: m.id }
+    res = { ok: true, cout, dejaFacture: false, resume: `Veille : ${stats.tachesOuvertes} tâche(s) ouverte(s) dont ${stats.tachesExecutablesOuvertes} exécutable(s) et ${stats.tachesBloquees} bloquée(s) sur ${stats.taches} ; service ${sante.ok ? 'ok' : 'dégradé'}, ${sante.migrations} migration(s), ${sante.tables} table(s).${infoBudget}`, mesures, objetTable: 'ville_org_missions', objetId: m.id }
   } else if (m.type === 'production') {
     const list = await villeBacklogActionnables(db).catch(() => [])
     const eqAgents = new Set(agentsMission)
@@ -163,9 +178,30 @@ async function villeOrgEtendueExecuter(db, missionId, { now = Date.now(), env = 
     }
     if (fait) {
       const { t, r } = fait
-      res = { ok: true, cout: Number(r.execution.cout) || 0, dejaFacture: true, agent: t.agent || agentInv.id, resume: `Production : tâche du cahier « ${String(t.label).slice(0, 120)} » (lot ${t.lot}) terminée par ${t.agent || agentInv.id} · vérificateur ${t.verif} vert · preuve OUTBOX ${r.outbox.nom} · progression ${r.progression.fait}/${r.progression.total}.`, mesures: { tache: t.id, verif: t.verif, outbox: r.outbox.id, cout: r.execution.cout, fait: r.progression.fait, total: r.progression.total, essais: essais.length }, objetTable: 'ville_outbox', objetId: r.outbox.id }
+      res = { ok: true, cout: Number(r.execution.cout) || 0, dejaFacture: true, agent: t.agent || agentInv.id, resume: `Production : tâche du cahier « ${String(t.label).slice(0, 120)} » (lot ${t.lot}) terminée par ${t.agent || agentInv.id} · vérificateur ${t.verif} vert · preuve OUTBOX ${r.outbox.nom} · progression ${r.progression.fait}/${r.progression.total}.${infoBudget}`, mesures: { tache: t.id, verif: t.verif, outbox: r.outbox.id, cout: r.execution.cout, fait: r.progression.fait, total: r.progression.total, essais: essais.length }, objetTable: 'ville_outbox', objetId: r.outbox.id }
     } else {
-      res = { ok: true, cout: 0, dejaFacture: true, agent: agentInv.id, resume: `Production : aucune tâche exécutable du cahier disponible le ${dateIso} (${list.length} tâche(s) actionnable(s)) ; aucun coût engagé.`, mesures: { taches_actionnables: list.length, essais: essais.length }, objetTable: 'ville_org_missions', objetId: m.id }
+      // Cahier fini : la production prend la suite du book (Phase 4 §20.5) ou note un blocage daté précis.
+      let reprise = list.length === 0 && typeof villeBacklogReprisesBudget === 'function' ? await villeBacklogReprisesBudget(db, { at: now }).catch(() => null) : null
+      let suite = list.length === 0 ? await villeBacklogActionnables(db).catch(() => []) : list
+      let monde = typeof villeMondeJouableEtat === 'function' ? await villeMondeJouableEtat(db, { at: now }).catch(() => null) : null
+      if (suite.length > 0 && list.length === 0) {
+        const t = suite[0]
+        const r = await villeBacklogExecuterTache(db, env, t, { at: now }).catch(e => ({ ok: false, motif: String(e?.message || e) }))
+        essais.push({ tache: t.id, ok: Boolean(r.ok), motif: r.motif || null })
+        if (r.ok) {
+          fait = { t, r }
+          res = { ok: true, cout: Number(r.execution.cout) || 0, dejaFacture: true, agent: t.agent || agentInv.id, resume: `Production : reprise du book (Phase 4 §20.5) avec la tâche « ${String(t.label).slice(0, 120)} » (lot ${t.lot}) terminée par ${t.agent || agentInv.id} · vérificateur ${t.verif} vert · preuve OUTBOX ${r.outbox.nom}.${infoBudget}`, mesures: { tache: t.id, verif: t.verif, outbox: r.outbox.id, cout: r.execution.cout, fait: r.progression.fait, total: r.progression.total, essais: essais.length, reprise: reprise?.rouverts ?? 0 }, objetTable: 'ville_outbox', objetId: r.outbox.id }
+        }
+      }
+      if (!fait) {
+        const details = essais.map(e => `${e.tache}${e.motif ? ' (' + e.motif + ')' : ''}`).join(', ')
+        if (monde && monde.ok) {
+          res = { ok: true, cout: 0, dejaFacture: true, agent: agentInv.id, resume: `Production : cahier et suite Phase 4 §20.5 « monde jouable » terminés au ${dateIso} (${monde.points ?? '—'} points vérifiés, 0 tâche actionnable) ; rien à créer, pas de rond-point.${infoBudget}`, mesures: { taches_actionnables: 0, essais: essais.length, monde_ok: 1, monde_points: monde.points ?? null }, objetTable: 'ville_org_missions', objetId: m.id }
+        } else {
+          const manque = (monde?.manques || []).slice(0, 6).join(' ; ') || (list.length ? `essais sans succès : ${details}` : 'aucune tâche exécutable au cahier et suite §20.5 non vérifiée')
+          res = { ok: false, cout: 0, dejaFacture: true, statut: 'blocage_dates', agent: agentInv.id, resume: `Blocage daté ${dateIso} : ${manque} — la production reprendra dès qu'une tâche exécutable existera.${infoBudget}`, mesures: { taches_actionnables: list.length, essais: essais.length, monde_ok: 0, manques: monde?.manques || [], blocage: { date: dateIso, motif: manque } }, objetTable: 'ville_org_missions', objetId: m.id }
+        }
+      }
     }
   } else if (m.type === 'economie') {
     const budget = typeof villeBudgetVue === 'function' ? await villeBudgetVue(db).catch(() => null) : null
@@ -173,14 +209,18 @@ async function villeOrgEtendueExecuter(db, missionId, { now = Date.now(), env = 
     try { quartier = (await sql(db, "SELECT COUNT(DISTINCT compte) n, COUNT(*) flux FROM ville_economie WHERE circuit='quartier'").first()) || quartier } catch {}
     const mesures = {
       comptes_quartier: Number(quartier.n || 0), flux_quartier: Number(quartier.flux || 0),
-      agents_budget: budget?.agents?.length ?? null, agents_bloques: budget?.counts?.agentsBloques ?? null,
+      agents_budget: budget?.agents?.length ?? null, agents_bloques: budget?.counts?.agentsBloques ?? null, agents_depasses: budget?.counts?.agentsDepasses ?? null,
+      depassement: depassement ? depassement.date : null,
       executions_payees: budget?.counts?.paiementsTravailReel ?? null, salaires_reels: budget?.pontReel?.salairesVerses ?? null,
       dotations_reelles: budget?.pontReel?.dotationsVersees ?? null,
     }
     const chiffres = Object.entries(mesures).filter(([, v]) => typeof v === 'number').map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`).join(', ')
-    res = { ok: true, cout, dejaFacture: false, resume: `Exploitation : ${chiffres || 'aucune mesure disponible'}.`, mesures, objetTable: 'ville_org_missions', objetId: m.id }
+    res = { ok: true, cout, dejaFacture: false, resume: `Exploitation : ${chiffres || 'aucune mesure disponible'}.${infoBudget}`, mesures, objetTable: 'ville_org_missions', objetId: m.id }
   } else {
     res = { ok: false, cout: 0, dejaFacture: true, agent: agentInv.id, resume: `Type de mission inconnu : ${m.type}.`, mesures: { type: m.type }, objetTable: 'ville_org_missions', objetId: m.id }
+  }
+  if (res.ok) {
+    res.mesures = { ...(res.mesures || {}), ...(depassement ? { depassement } : {}) }
   }
   const executeur = res.agent || agentInv.id
   let executionId = null
@@ -197,7 +237,7 @@ async function villeOrgEtendueExecuter(db, missionId, { now = Date.now(), env = 
   await sql(db, 'UPDATE ville_org_missions SET depense=?,executions=executions+?,dernier_bilan_at=?,prochaine=?,maj=? WHERE id=?',
     depense, res.ok ? 1 : 0, now, now + cadence, now, m.id).run()
   const bilan = await villeOrgBilanEcrire(db, {
-    mission: m, agent: executeur, at: now, cout: coutEffectif, ok: Boolean(res.ok), statut: res.ok ? 'ok' : 'echec',
+    mission: m, agent: executeur, at: now, cout: coutEffectif, ok: Boolean(res.ok), statut: res.statut || (res.ok ? 'ok' : 'echec'),
     resume: res.resume, mesures: { ...(res.mesures || {}), execution: executionId, permissions: requis }, objetTable: res.objetTable, objetId: res.objetId,
   })
   const maj = await sql(db, 'SELECT * FROM ville_org_missions WHERE id=?', m.id).first()
@@ -212,6 +252,7 @@ async function villeOrgEtendueTick(db, now = Date.now(), { env = {}, force = nul
   globalThis.__villeOrgEtendueBusy = true
   const bilans = []
   try {
+    await villeOrgBudgetDebloquer(db, now).catch(() => null)
     const dues = force != null
       ? ((await sql(db, 'SELECT * FROM ville_org_missions WHERE id=?', Number(force)).all()).results || [])
       : ((await sql(db, "SELECT * FROM ville_org_missions WHERE autonomie=1 AND statut='active' AND prochaine<=? ORDER BY prochaine, id LIMIT 6", now).all()).results || [])
@@ -229,8 +270,13 @@ async function villeOrgEtendueDecider(db, { id, decision = '', par = 'proprietai
   await villeOrgEtendueEnsure(db, at)
   const app = await sql(db, 'SELECT * FROM ville_org_approbations WHERE id=?', Number(id)).first()
   if (!app) return { ok: false, status: 404, error: 'Approbation inconnue : ' + (id ?? '—') }
-  if (app.statut !== 'en_attente') return { ok: false, status: 409, error: `Approbation déjà traitée (${app.statut}).` }
-  const mission = app.mission_id ? await sql(db, 'SELECT * FROM ville_org_missions WHERE id=?', app.mission_id).first() : null
+  const missionAvant = app.mission_id ? await sql(db, 'SELECT * FROM ville_org_missions WHERE id=?', app.mission_id).first() : null
+  if (app.statut !== 'en_attente') {
+    // Une approbation déjà clôturée par le système (budget compteur) reste un succès lisible, sans seconde extension.
+    if (app.statut === 'approuvee' && app.decide_par === 'systeme') return { ok: true, deja: true, approbation: app, mission: missionAvant, extension: 0 }
+    return { ok: false, status: 409, error: `Approbation déjà traitée (${app.statut}).` }
+  }
+  const mission = missionAvant
   const approuve = /^(approuv|accept)/i.test(String(decision || ''))
   const regles = villeOrgParse(mission?.regles, {})
   const extension = Math.max(0, Number(montant != null ? montant : (regles.extension ?? VILLE_ORG_EXTENSION_APPROBATION)))
@@ -280,6 +326,7 @@ function villeOrgApprobationView(r, missionsById = new Map()) {
 // Vue complète pour l'écran : équipes, missions, bilans, approbations, inventaire des accès.
 async function villeOrgEtendueVue(db, now = Date.now()) {
   await villeOrgEtendueEnsure(db, now)
+  await villeOrgBudgetDebloquer(db, now).catch(() => null)
   const inv = await villeOrgInventaire(db)
   const noms = new Map(inv.map(a => [a.id, a.nom]))
   const equipesRows = (await sql(db, 'SELECT * FROM ville_org_equipes ORDER BY id').all()).results || []
@@ -299,10 +346,15 @@ async function villeOrgEtendueVue(db, now = Date.now()) {
     const regles = villeOrgParse(m.regles, {})
     const dernier = dernierParMission.get(m.id) ? villeOrgBilanView(dernierParMission.get(m.id), missionsById, equipesById, noms) : null
     const agg = aggBilans.get(m.id) || { executions: 0, cout: 0, ok: 0 }
+    const budgetMission = Number(m.budget) || 0, depenseMission = Number(m.depense) || 0
+    const depasse = depenseMission > budgetMission + 1e-9
+    const dateDepassement = m.dernier_bilan_at || m.maj || now
     return {
       id: m.id, code: m.code, equipe_id: m.equipe_id, equipe: e?.code || null, equipe_nom: e?.nom || null, equipe_chef: e?.chef || null,
-      titre: m.titre, type: m.type, objectif: m.objectif || null, budget: Number(m.budget) || 0, depense: Number(m.depense) || 0,
-      reste: Math.round(Math.max(0, (Number(m.budget) || 0) - (Number(m.depense) || 0)) * 100) / 100,
+      titre: m.titre, type: m.type, objectif: m.objectif || null, budget: budgetMission, depense: depenseMission,
+      reste: Math.round(Math.max(0, budgetMission - depenseMission) * 100) / 100,
+      depasse, compteur: true,
+      depassement: depasse ? { date: dateDepassement, montant: Math.round((depenseMission - budgetMission) * 100) / 100, texte: `Dépassement de budget constaté le ${new Date(dateDepassement).toISOString()} : dépense ${depenseMission.toFixed(2)} ₳ > budget ${budgetMission.toFixed(2)} ₳ — information, la production continue.` } : null,
       executions: Number(m.executions) || 0, permissions: villeOrgParse(m.permissions, []), agents, agents_noms: agents.map(id => noms.get(id) || id),
       regles_approbation: regles, statut: m.statut, autonomie: Number(m.autonomie) === 1, cadence_ms: Number(m.cadence_ms) || 0,
       prochaine: m.prochaine ?? null, dernier_bilan_at: m.dernier_bilan_at ?? null, dernier_bilan: dernier,
@@ -320,7 +372,7 @@ async function villeOrgEtendueVue(db, now = Date.now()) {
     comptes: {
       equipes: equipes.length, missions: missions.length, actives: missions.filter(m => m.statut === 'active').length,
       attente_approbation: missions.filter(m => m.statut === 'attente_approbation').length,
-      bilans: totalBilans, bilans_ok: bilansOk, approbations_en_attente: approbations.filter(a => a.statut === 'en_attente').length,
+      bilans: totalBilans, bilans_ok: bilansOk, approbations_en_attente: 0,
       agents_inventories: inv.length, budget_total: totalBudget, depense_totale: totalDepense,
     },
     equipes, missions, bilans, approbations, inventaire: inv,

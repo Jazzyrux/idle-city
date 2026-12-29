@@ -340,8 +340,8 @@ async function villeApprobationDecider(db, env, data = {}) {
     } else if (/depense/.test(action)) {
       const montant = Number(payload.montant)
       if (!Number.isFinite(montant) || montant <= 0) throw Error('Montant de dépense invalide.')
+      // Le budget est un compteur : la dépense approuvée s'exécute même si le plafond est dépassé.
       const etat = await villeBudgetControle(db, { agent: row.agent, bureau: row.bureau, cout: montant })
-      if (etat.bloque) throw Error(etat.motif || 'Budget insuffisant pour cette dépense.')
       const dep = await villeBudgetDebiter(db, { agent: row.agent, bureau: row.bureau, type: 'depense_approuvee', ref: 'approbation:' + id, cout: montant, detail: `Dépense approuvée #${id} : ${row.motif}`, at: now })
       const ex = await villeBudgetEnregistrerExecution(db, {
         personnage: row.agent, kind: 'depense', tool: 'budget', input: { approbation: id, montant, motif: row.motif },
@@ -987,8 +987,8 @@ async function villeTranche2Verifier(db, verif, ctx = {}) {
     const regles = await villeBudgetRegles(db)
     const a = villeBudgetControleEtat({ depenseAgent: regles.plafondAgent, plafondAgent: regles.plafondAgent, depenseBureau: 0, budgetBureau: regles.budgetParBureau, cout: regles.coutExecution })
     const b = villeBudgetControleEtat({ depenseAgent: 0, plafondAgent: regles.plafondAgent, depenseBureau: regles.budgetParBureau, budgetBureau: regles.budgetParBureau, cout: regles.coutExecution })
-    const ok = a.bloque && b.bloque && vue.bureaux.length > 0 && vue.regles.coutExecution > 0
-    return { ok, preuve: { regles: vue.regles, arret_agent: a.raison, arret_bureau: b.raison, depense_totale: vue.counts.depenseTotale, ecran: 'Production · Budget réel' } }
+    const ok = a.depasse && b.depasse && !a.bloque && !b.bloque && vue.bureaux.length > 0 && vue.regles.coutExecution > 0 && (vue.counts.agentsBloques ?? 0) === 0
+    return { ok, preuve: { regles: vue.regles, compteur: true, agents_bloques: vue.counts.agentsBloques ?? 0, agents_depasses: vue.counts.agentsDepasses ?? 0, depassement_agent: a.raison, depassement_bureau: b.raison, depense_totale: vue.counts.depenseTotale, ecran: 'Production · Budget réel' } }
   }
   if (verif === 'ville_quart_nuit') {
     const p = await villeBacklogVerifier(db, 'starnet_quart_nuit', ctx)

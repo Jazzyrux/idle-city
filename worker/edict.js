@@ -716,8 +716,8 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
   if (!office && par) { const a = await getPersonnage(db, par); if (org.bureaux.some(b => b.id === a?.office)) office = a.office }
   office ||= org.bureaux[0]?.id || 'mairie'
   const b = org.bureaux.find(x => x.id === office)
+  // Le budget du bureau est un compteur de dépense : une création n'est jamais refusée pour budget.
   const spent = Number((await sql(db, 'SELECT COALESCE(SUM(cout),0) c FROM ville_depenses WHERE bureau=?', office).first())?.c || 0)
-  if (spent + cost > budget) return refuse(`Budget du bureau ${b?.label || office} insuffisant : ${spent}/${budget} ₳ dépensés, création à ${cost} ₳.`, 409)
   const now = Date.now()
   if (type === 'robot') {
     const name = String(nom || '').trim().slice(0, 60) || `Robot-${robotsCount + 1}`

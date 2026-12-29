@@ -410,7 +410,7 @@ function bureauxView(d) {
     const ab = agentBudget.get(p.id)
     const task = w?.task?.id != null ? `tâche n°${w.task.id}${w.task.titre ? ' · ' + w.task.titre : ''}` : DASH
     const zone = w?.zone?.key ? zoneName(w.zone) : DASH
-    return linkRow('agent', p.id, `${p.glyph || '●'} ${p.name}`, `${dash(p.role)} · ${dash(labels.get(p.office) || p.bureau)} · ${dash(p.room)} · ${dash(pa?.status || p.status)} · ${task} · ${zone}${ab ? ` · dépense ${budgetDash(ab.depense)} / ${budgetDash(ab.plafond)}${ab.bloque ? ' · plafond atteint' : ''}` : ''}`)
+    return linkRow('agent', p.id, `${p.glyph || '●'} ${p.name}`, `${dash(p.role)} · ${dash(labels.get(p.office) || p.bureau)} · ${dash(p.room)} · ${dash(pa?.status || p.status)} · ${task} · ${zone}${ab ? ` · dépense ${budgetDash(ab.depense)} / ${budgetDash(ab.plafond)}${ab.depasse ? ' · dépassement (information)' : ''}` : ''}`)
   }).join('') || empty('Aucun agent enregistré.')}</div>
   <h3>Qui travaille sur quoi</h3>
   <div class="ecranList">${working.slice(0, 12).map(a => `<article class="ecranItem">
