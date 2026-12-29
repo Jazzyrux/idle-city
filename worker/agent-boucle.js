@@ -83,9 +83,11 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'memoire_ecrire', description: 'Enregistrer un souvenir durable pour cet agent.', parameters: { type: 'object', properties: { texte: { type: 'string', description: 'Information à retenir.' } }, required: ['texte'] } } },
     { type: 'function', function: { name: 'memoire_lire', description: 'Relire les souvenirs de l’agent, filtrés par mots-clés si fournis.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Mots-clés facultatifs.' } } } } },
     { type: 'function', function: { name: 'sous_agent', description: 'Confier une mission à un autre agent (sous-agent réel) et recevoir sa réponse.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant d’un agent de la ville (facultatif).' }, mission: { type: 'string', description: 'Demande précise confiée au sous-agent.' } }, required: ['mission'] } } },
+    { type: 'function', function: { name: 'competence', description: 'Invoquer une compétence réelle du catalogue OpenClaw et recevoir son instruction réelle avant d’agir.', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code de la compétence : ' + (typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue().map(c => c.code).join(', ') : 'fichiers, code, web, memoire') } }, required: ['code'] } } },
+    { type: 'function', function: { name: 'workflow', description: 'Exécuter un workflow réel de plusieurs outils tracés (ex. etat_projet : lit package.json et liste la racine).', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code du workflow : ' + (typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef().map(w => w.code).join(', ') : 'etat_projet') } }, required: ['code'] } } },
   ]
 }
-const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent']
+const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow']
 
 // File d'attente par agent : deux demandes rapprochées passent l'une après l'autre, aucune n'est perdue.
 // Chaque résultat porte `file = { cle, rang, attente_ms, fin }` pour la trace visible.
@@ -117,20 +119,7 @@ const VILLE_OC_CTX_MAX = 12
 const VILLE_OC_COMPACTION_SEUIL = 6
 
 function villeOcCompetences(question) {
-  let liste = []
-  try {
-    const raw = (typeof files !== 'undefined' && files['/data/openclaw/competences.json']) || null
-    if (raw) liste = JSON.parse(raw).competences || []
-  } catch {}
-  if (!liste.length) {
-    try {
-      const fs = villeOcBuiltin('node:fs'), p = villeOcBuiltin('node:path')
-      if (fs && p) {
-        const f = p.join(villeOcRacine(), 'public', 'data', 'openclaw', 'competences.json')
-        if (fs.existsSync(f)) liste = (JSON.parse(fs.readFileSync(f, 'utf8')).competences || [])
-      }
-    } catch {}
-  }
+  const liste = typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue() : []
   const q = String(question || '').toLowerCase()
   return liste.filter(c => (c.declencheurs || []).some(m => new RegExp(String(m), 'i').test(q)))
 }
@@ -218,6 +207,10 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     const texte = String(args?.texte || '').trim().slice(0, 800)
     if (!texte) throw Error('Souvenir vide.')
     await villeRemember(db, ch.id, texte, 'longue', 'outil:memoire')
+    try {
+      await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,at) VALUES(?,?,?,?,?,?)',
+        ch.id, ctx.session || null, null, texte, 'outil:memoire_ecrire', Date.now()).run()
+    } catch {}
     return { ok: true, resume: `souvenir enregistré (${texte.length} caractères)`, sortie: 'Souvenir enregistré : ' + texte }
   }
   if (nom === 'memoire_lire') {
@@ -240,6 +233,15 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     if (!r.ok) throw Error(r.error || 'Le sous-agent a échoué.')
     return { ok: true, resume: `sous-agent ${cible.name || cible.id} · ${r.tools?.length || 0} outil(s) · ${(r.text || '').slice(0, 120)}`, sortie: `Réponse de ${cible.name || cible.id} : ${r.text || ''}` }
   }
+  if (nom === 'competence' || nom.startsWith('competence_')) {
+    if (typeof villeOcExecuterCompetence !== 'function') throw Error('Catalogue des compétences indisponible.')
+    const code = nom === 'competence' ? args?.code : (args?.code || nom.slice('competence_'.length))
+    return await villeOcExecuterCompetence(db, env, ch, code)
+  }
+  if (nom === 'workflow') {
+    if (typeof villeOcExecuterWorkflow !== 'function') throw Error('Workflows indisponibles.')
+    return await villeOcExecuterWorkflow(db, env, ch, args?.code, ctx)
+  }
   throw Error('Outil inconnu : ' + nom)
 }
 
@@ -259,12 +261,13 @@ async function villeOcTracerEtape(db, ch, nom, args, resultat, { started, ms, se
 }
 async function villeOcAgentOutil(db, env, ch, nom, args, ctx = {}) {
   const started = Date.now()
-  let ok = false, sortie = '', resume = ''
+  let ok = false, sortie = '', resume = '', sousOutils = null
   try {
     const r = await villeOcExecuterOutil(db, env, ch, nom, args && typeof args === 'object' ? args : {}, ctx)
     ok = r.ok !== false
     sortie = String(r.sortie ?? r.resume ?? '')
     resume = String(r.resume ?? sortie)
+    if (Array.isArray(r.sous_outils)) sousOutils = r.sous_outils
   } catch (e) {
     sortie = 'Échec : ' + String(e?.message || e).slice(0, 400)
     resume = sortie
@@ -279,7 +282,7 @@ async function villeOcAgentOutil(db, env, ch, nom, args, ctx = {}) {
     executionId = ex?.id ?? null
   } catch {}
   const etapeId = await villeOcTracerEtape(db, ch, nom, args, { ok, sortie }, { started, ms, session: ctx.session || ('ville-' + ch.id), executionId })
-  return { ok, sortie, resume: resume.slice(0, 400), ms, execution_id: executionId, etape_id: etapeId }
+  return { ok, sortie, resume: resume.slice(0, 400), ms, execution_id: executionId, etape_id: etapeId, ...(sousOutils ? { sous_outils: sousOutils } : {}) }
 }
 
 // Extrait une demande d'outil écrite en JSON quand le fournisseur ne fait pas de tool_calls natifs.
@@ -294,7 +297,7 @@ function villeOcDirective(raw) {
   for (const c of candidats) {
     try {
       const o = JSON.parse(c)
-      if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.outil === 'string' && VILLE_OC_OUTILS_NOMS.includes(o.outil)) {
+      if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.outil === 'string' && (VILLE_OC_OUTILS_NOMS.includes(o.outil) || /^competence_[a-z0-9_-]+$/i.test(o.outil))) {
         return [{ id: 'txt-' + Date.now(), type: 'function', function: { name: o.outil, arguments: JSON.stringify(o.arguments || o.args || {}) } }]
       }
     } catch {}
@@ -398,7 +401,14 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   } catch {}
   const baseContext = await villeContext(db, env, ch).catch(() => '')
   let memoireOc = []
-  try { memoireOc = (await sql(db, 'SELECT contenu FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT 5', ch.id).all()).results || [] } catch {}
+  try {
+    const oc = (await sql(db, 'SELECT id,contenu,at FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT 5', ch.id).all()).results || []
+    const ville = (await sql(db, 'SELECT id,body,at FROM ville_memoire WHERE personnage=? ORDER BY id DESC LIMIT 5', ch.id).all()).results || []
+    memoireOc = [
+      ...oc.map(m => ({ ref: 'oc-' + m.id, id: m.id, source: 'openclaw', contenu: m.contenu, at: Number(m.at) || 0 })),
+      ...ville.map(m => ({ ref: 'ville-' + m.id, id: m.id, source: 'ville', contenu: m.body, at: Number(m.at) || 0 })),
+    ].sort((a, b) => b.at - a.at || b.id - a.id).slice(0, 5)
+  } catch {}
   const lignes = []
   lignes.push(`Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament || '—'} Façon de parler : ${ch.speech || '—'} Consigne : ${ch.instruction || '—'}`)
   lignes.push(`Date : ${new Date().toISOString()}. Dossier de travail de l’agent : ${dossier}. Racine du projet : ${villeOcRacine()}.`)
@@ -406,9 +416,13 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   lignes.push('Outils disponibles : ' + schemas.map(s => `${s.function.name}(${Object.keys(s.function.parameters.properties || {}).join(', ')})`).join(' ; '))
   lignes.push('Appelle les outils avec les appels de fonctions natifs. Si les appels natifs ne sont pas disponibles, réponds uniquement par un objet JSON {"outil":"nom","arguments":{...}} pour appeler un outil.')
   if (competences.length) lignes.push('Compétences actives : ' + competences.map(c => `${c.label} — ${c.instruction}`).join(' | '))
+  const catComp = typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue() : []
+  if (catComp.length) lignes.push('Compétences du catalogue (outil competence, code obligatoire) : ' + catComp.map(c => `${c.code} — ${c.label}`).join(' | '))
+  const wfDefs = typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef() : []
+  if (wfDefs.length) lignes.push('Workflows réels (outil workflow, code obligatoire) : ' + wfDefs.map(w => `${w.code} — ${w.label} (${w.etapes.map(e => e.outil).join(' → ')})`).join(' | '))
   if (baseContext) lignes.push('Faits réels disponibles :', baseContext)
   if (engine.compaction?.resume) lignes.push('Résumé compacté de la session (étapes anciennes compactées automatiquement, le détail reste tracé) : ' + engine.compaction.resume)
-  if (memoireOc.length) lignes.push('Mémoire récente de l’agent : ' + memoireOc.map(m => String(m.contenu || '').slice(0, 300)).join(' | '))
+  if (memoireOc.length) lignes.push('Mémoire relue au début de cette demande (souvenirs réels de l’agent ; cite explicitement le souvenir pertinent dans ta réponse, par exemple « souvenir oc-12 : … ») : ' + memoireOc.map(m => `[souvenir ${m.ref}] ${String(m.contenu || '').slice(0, 300)}`).join(' | '))
   if (history.length) lignes.push('Historique récent de la conversation :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.sender || 'Agent')} : ${String(m.body || '').slice(0, 500)}`))
   lignes.push('Message du propriétaire : ' + q)
   const messages = [{ role: 'user', content: lignes.join('\n').slice(-9000) }]
@@ -433,9 +447,21 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
         const nom = String(call.function?.name || call.name || '').trim()
         let args = {}
         try { const a = call.function?.arguments ?? call.arguments; args = typeof a === 'string' ? JSON.parse(a || '{}') : (a || {}) } catch {}
-        const res = await villeOcAgentOutil(db, env, ch, nom, args, { session: sess, channel, profondeur })
+        const res = await villeOcAgentOutil(db, env, ch, nom, args, { session: sess, channel, profondeur, question: q })
         trace.push({ outil: nom, args: villeOcArgsTrace(args), ok: res.ok, resume: res.resume, ms: res.ms, execution_id: res.execution_id, etape_id: res.etape_id })
+        if (Array.isArray(res.sous_outils)) {
+          for (const so of res.sous_outils) trace.push({ outil: so.outil, args: so.args || {}, ok: so.ok, resume: so.resume, ms: so.ms, execution_id: so.execution_id, etape_id: so.etape_id, via: nom })
+        }
         messages.push({ role: 'tool', tool_call_id: String(call.id || ('appel-' + trace.length)), name: nom, content: String(res.sortie || res.resume || '').slice(0, 6000) })
+        if (typeof villeOpenClawHooksExecuter === 'function') {
+          const hr = await villeOpenClawHooksExecuter(db, ch, { evenement: 'apres_outil', outil: nom, resume: res.resume, session: sess }).catch(() => [])
+          if (hr.length) {
+            engine.hooks = engine.hooks || { apres_outil: 0, apres_reponse: 0, runs: [] }
+            engine.hooks.apres_outil += hr.length
+            for (const x of hr) engine.hooks.runs.push({ id: x.id, hook_id: x.hook_id, action: x.action, ok: x.ok, evenement: x.evenement, outil: nom })
+            if (engine.hooks.runs.length > 12) engine.hooks.runs = engine.hooks.runs.slice(-12)
+          }
+        }
       }
       // Élagage automatique du contexte en cours de boucle : garde le prompt, un résumé réel
       // des outils compactés et les derniers échanges (le détail complet reste en base).
@@ -463,6 +489,22 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   if (!texteFinal && !trace.length) {
     return { ok: false, status: 502, error: 'Réponse vide du modèle', tools: trace, model, session: sess, ms: Date.now() - started, engine }
   }
+  const memoireCitee = memoireOc.filter(m => {
+    const txt = String(texteFinal || '')
+    if (new RegExp('(^|[^a-z0-9-])' + m.ref.replace(/[^a-z0-9-]/gi, '') + '([^a-z0-9-]|$)', 'i').test(txt)) return true
+    const uniques = [...new Set(String(m.contenu || '').toLowerCase().match(/[a-z0-9àâäéèêëîïôöùûüç_-]{5,}/g) || [])]
+    if (!uniques.length) return false
+    const bas = txt.toLowerCase()
+    return uniques.filter(t => bas.includes(t)).length >= Math.min(2, uniques.length)
+  }).map(m => m.ref)
+  if (typeof villeOpenClawHooksExecuter === 'function' && texteFinal) {
+    const hr = await villeOpenClawHooksExecuter(db, ch, { evenement: 'apres_reponse', resume: texteFinal, session: sess }).catch(() => [])
+    if (hr.length) {
+      engine.hooks = engine.hooks || { apres_outil: 0, apres_reponse: 0, runs: [] }
+      engine.hooks.apres_reponse += hr.length
+      for (const x of hr) engine.hooks.runs.push({ id: x.id, hook_id: x.hook_id, action: x.action, ok: x.ok, evenement: x.evenement, outil: null })
+    }
+  }
   const duree = Math.max(0, Date.now() - started)
   try {
     await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative)
@@ -482,7 +524,7 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
         ch.id, sess, trace.at(-1)?.execution_id ?? null, contenu, `session:${sess} · étapes ${trace.map(t => t.etape_id).filter(Boolean).join(',')}`, Date.now()).run()
     } catch {}
   }
-  return { ok: true, text: String(texteFinal || ''), tools: trace, model, reasoning, session: sess, ms: duree, competences: competences.map(c => c.code), engine }
+  return { ok: true, text: String(texteFinal || ''), tools: trace, model, reasoning, session: sess, ms: duree, competences: competences.map(c => c.code), memoire_lue: memoireOc.map(m => m.ref), memoire_citee: memoireCitee, engine }
 }
 
 if (typeof globalThis !== 'undefined') {

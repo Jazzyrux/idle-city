@@ -4,26 +4,90 @@
     {
       "code": "fichiers",
       "label": "Fichiers du projet",
-      "declencheurs": ["fichier", "dossier", "lis ", "lire ", "liste", "classe", "range", "contenu de", "package.json", "notes"],
-      "instruction": "Utilise lire_fichier, lister_fichiers ou ecrire_fichier. Les chemins sont relatifs à la racine du projet ; le contenu écrit est relu pour preuve."
+      "declencheurs": [
+        "fichier",
+        "dossier",
+        "lis ",
+        "lire ",
+        "liste",
+        "classe",
+        "range",
+        "contenu de",
+        "package.json",
+        "notes"
+      ],
+      "instruction": "Utilise lire_fichier, lister_fichiers ou ecrire_fichier. Les chemins sont relatifs à la racine du projet ; le contenu écrit est relu pour preuve.",
+      "outils": [
+        "lire_fichier",
+        "lister_fichiers",
+        "ecrire_fichier"
+      ]
     },
     {
       "code": "code",
       "label": "Code et commandes",
-      "declencheurs": ["lance", "execute", "exécute", "test", "script", "commande", "code", "corrige", "npm", "node", "build"],
-      "instruction": "Utilise executer_commande pour lancer réellement la commande dans le projet, lis le code de sortie et la sortie réelle, puis corrige avec lire_fichier et ecrire_fichier si besoin."
+      "declencheurs": [
+        "lance",
+        "execute",
+        "exécute",
+        "test",
+        "script",
+        "commande",
+        "code",
+        "corrige",
+        "npm",
+        "node",
+        "build"
+      ],
+      "instruction": "Utilise executer_commande pour lancer réellement la commande dans le projet, lis le code de sortie et la sortie réelle, puis corrige avec lire_fichier et ecrire_fichier si besoin.",
+      "outils": [
+        "executer_commande",
+        "lire_fichier",
+        "ecrire_fichier"
+      ]
     },
     {
       "code": "web",
       "label": "Recherche web et pages",
-      "declencheurs": ["cherche", "recherche", "trouve", "horaires", "web", "internet", "page", "site", "url", "actualit", "résume", "resume"],
-      "instruction": "Utilise recherche_web pour trouver des sources réelles puis lire_page pour ouvrir la page utile. Cite l'adresse réellement lue et n'invente aucun horaire ni chiffre absent des pages."
+      "declencheurs": [
+        "cherche",
+        "recherche",
+        "trouve",
+        "horaires",
+        "web",
+        "internet",
+        "page",
+        "site",
+        "url",
+        "actualit",
+        "résume",
+        "resume"
+      ],
+      "instruction": "Utilise recherche_web pour trouver des sources réelles puis lire_page pour ouvrir la page utile. Cite l'adresse réellement lue et n'invente aucun horaire ni chiffre absent des pages.",
+      "outils": [
+        "recherche_web",
+        "lire_page"
+      ]
     },
     {
       "code": "memoire",
       "label": "Mémoire et délégation",
-      "declencheurs": ["souviens", "memoire", "mémoire", "retiens", "sous-agent", "délègue", "delegue", "demande à"],
-      "instruction": "Utilise memoire_ecrire pour retenir un fait durable, memoire_lire pour retrouver un souvenir, et sous_agent pour confier une mission à un autre agent."
+      "declencheurs": [
+        "souviens",
+        "memoire",
+        "mémoire",
+        "retiens",
+        "sous-agent",
+        "délègue",
+        "delegue",
+        "demande à"
+      ],
+      "instruction": "Utilise memoire_ecrire pour retenir un fait durable, memoire_lire pour retrouver un souvenir, et sous_agent pour confier une mission à un autre agent.",
+      "outils": [
+        "memoire_ecrire",
+        "memoire_lire",
+        "sous_agent"
+      ]
     }
   ]
 }

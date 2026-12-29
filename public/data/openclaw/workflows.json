@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "source": "cahier Idle City · lot 3 OpenClaw",
+  "workflows": [
+    {
+      "code": "etat_projet",
+      "label": "État réel du projet",
+      "declencheurs": ["état du projet", "etat du projet", "workflow", "vérifie le projet", "verifie le projet"],
+      "description": "Lit package.json puis liste la racine du projet avec de vrais outils tracés.",
+      "etapes": [
+        { "outil": "lire_fichier", "args": { "chemin": "package.json", "limite": 1200 } },
+        { "outil": "lister_fichiers", "args": { "dossier": "." } }
+      ]
+    },
+    {
+      "code": "note_agent",
+      "label": "Note datée de l'agent",
+      "declencheurs": ["workflow note", "écris une note", "ecris une note"],
+      "description": "Écrit une note datée dans le dossier de l'agent puis la relit.",
+      "etapes": [
+        { "outil": "ecrire_fichier", "args": { "chemin": ".starnet-workspace/agents/{agent}/note-workflow.txt", "contenu": "Note réelle du workflow note_agent pour {agent} à {date}." } },
+        { "outil": "lire_fichier", "args": { "chemin": ".starnet-workspace/agents/{agent}/note-workflow.txt" } }
+      ]
+    }
+  ]
+}

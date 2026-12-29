@@ -63,6 +63,7 @@
 .tag{display:inline-block;padding:1px 7px;border-radius:999px;background:#173d4a;color:#a6efd8;font-size:11px;margin-left:4px}
 .routineMeta{display:block;margin-top:5px;color:#ffd99b;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 .engineTrace{display:block;margin-top:4px;color:#9fd8ff;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+.memTrace{display:block;margin-top:4px;color:#b6e3b0;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 .errline{color:#ffc08f;font-size:13px;margin:2px 0}
 .okline{color:#84ebce;font-size:13px;margin:2px 0}
 .tools{border:1px solid #274653;border-radius:12px;padding:8px 10px;background:#0f2734}

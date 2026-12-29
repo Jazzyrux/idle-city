@@ -64,6 +64,7 @@ async function villeOpenClawEnsure(db) {
     await sql(db, 'INSERT OR IGNORE INTO ville_openclaw_canaux(code,label,coeur,etat,detail,maj) VALUES(?,?,?,?,?,?)',
       c.code, c.label || c.code, coeur, etat, detail, now).run()
   }
+  if (typeof villeOpenClawHooksEnsure === 'function') await villeOpenClawHooksEnsure(db)
   return { ok: true }
 }
 
@@ -576,6 +577,9 @@ async function villeOpenClawVue(db, env = null) {
   const routinesVue = typeof villeOpenClawRoutinesVue === 'function' ? await villeOpenClawRoutinesVue(db, { runs: 12 }).catch(() => ({ routines: [], runs: [] })) : { routines: [], runs: [] }
   const apiVue = typeof villeOpenClawApiClesVue === 'function' ? await villeOpenClawApiClesVue(db).catch(() => null) : null
   const blocages = typeof villeOpenClawBlocagesVue === 'function' ? await villeOpenClawBlocagesVue(db).catch(() => []) : []
+  const hooksVue = typeof villeOpenClawHooksVue === 'function' ? await villeOpenClawHooksVue(db).catch(() => ({ hooks: [], runs: [] })) : { hooks: [], runs: [] }
+  const workflows = typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef() : []
+  const competencesCat = typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue() : []
   const webhookRow = canaux.canaux.find(c => c.code === 'webhook') || null
   const webchatRow = canaux.canaux.find(c => c.code === 'webchat')
   const webchatAgent = webchatRow?.dernier_agent || ''
@@ -605,6 +609,7 @@ async function villeOpenClawVue(db, env = null) {
     a2a: { dernier_message: canaux.canaux.find(c => c.code === 'a2a')?.dernier_message ?? null, echanges: a2a },
     sessions, etapes: etapesRows.slice(0, 20).map(e => ({ ...e, ok: Number(e.ok) === 1 })), file, memoire, presence: presenceVue.presence, pilotage, compactions,
     routines: routinesVue.routines, routines_runs: routinesVue.runs,
+    hooks: hooksVue.hooks, hooks_runs: hooksVue.runs, workflows, competences: competencesCat,
     api: apiVue, blocages, webhook: webhookRow ? { jeton_configure: webhookRow.etat === 'branche', detail: webhookRow.detail || null, dernier_at: webhookRow.dernier_at ?? null, dernier_agent: webhookRow.dernier_agent || null, endpoints: ['/hooks/agent', '/hooks/wake'] } : null,
   }
 }
@@ -892,6 +897,8 @@ async function villeOpenClawGet(db, pathname, env = null) {
   if (pathname === '/openclaw/routines') return await villeOpenClawRoutinesVue(db)
   if (pathname === '/openclaw/api/cles') return await villeOpenClawApiClesVue(db)
   if (pathname === '/openclaw/blocages') return { ok: true, blocages: await villeOpenClawBlocagesVue(db) }
+  if (pathname === '/openclaw/hooks') return await villeOpenClawHooksVue(db)
+  if (pathname === '/openclaw/workflows') return { ok: true, workflows: typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef() : [], competences: typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue() : [] }
   if (pathname === '/openclaw/pilotage') return { ok: true, pilotage: (await sql(db, 'SELECT * FROM ville_openclaw_pilotage ORDER BY cle').all()).results }
   return null
 }
@@ -917,6 +924,8 @@ async function villeOpenClawPost(db, env, pathname, body = {}) {
   if (pathname === '/openclaw/modele') return wrap(await villeOpenClawBasculerModele(db, body))
   if (pathname === '/openclaw/api/cles') return wrap(await villeOpenClawApiCleCreer(db, body))
   if (pathname === '/openclaw/webhook/token') return wrap(await villeOpenClawWebhookJetonCreer(db, body))
+  if (pathname === '/openclaw/hooks') return wrap(await villeOpenClawHookCreer(db, body))
+  if (pathname === '/openclaw/hooks/statut') return wrap(await villeOpenClawHookStatut(db, body))
   if (pathname === '/openclaw/routines/tick') { const r = await villeOpenClawRoutinesTick(db, env, { at: Number.isFinite(body.at) ? body.at : Date.now(), max: body.max }); return wrap(r) }
   if (pathname === '/openclaw/routines') {
     const action = String(body.action || '').toLowerCase()
@@ -944,5 +953,7 @@ if (typeof globalThis !== 'undefined') {
     villeOpenClawApiCleCreer, villeOpenClawApiClesVue, villeOpenClawApiCleVerifier,
     villeOpenClawWebhookJetonCreer, villeOpenClawWebhookVerifier, villeOpenClawCanauxHorsAppEtat,
     villeOpenClawBlocagesVue, villeOpenAiRoute, villeOpenAiExecuter,
+    villeOpenClawHooksVue, villeOpenClawHookCreer, villeOpenClawHookStatut, villeOpenClawHooksExecuter,
+    villeOcWorkflowsDef, villeOcCompetencesCatalogue,
   }
 }

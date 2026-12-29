@@ -367,6 +367,10 @@ function openclawHtml(d) {
   const api = oc.api || { cles: [], actives: 0, configuree: false }
   const blocages = Array.isArray(oc.blocages) ? oc.blocages : []
   const webhook = oc.webhook || { jeton_configure: false }
+  const hooksOc = Array.isArray(oc.hooks) ? oc.hooks : []
+  const hooksRuns = Array.isArray(oc.hooks_runs) ? oc.hooks_runs : []
+  const workflowsOc = Array.isArray(oc.workflows) ? oc.workflows : []
+  const competencesOc = Array.isArray(oc.competences) ? oc.competences : []
   const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}">
     <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
     <small>${esc(dash(s.question))}</small>
@@ -386,6 +390,11 @@ function openclawHtml(d) {
     <p class="muted">Plugins : ${esc(countDash(plugins.length))} adaptateur(s), ${esc(countDash(plugins.filter(x => x.etat === 'branche').length))} branché(s) — ${esc(plugins.map(x => `${x.label} ${x.etat}`).join(' · ') || DASH)}</p>
     ${blocages.map(b => `<p class="muted" data-openclaw-blocage="${esc(b.code)}">Blocage daté ${esc(whenDash(b.at))} · ${esc(dash(b.code))} : ${esc(dash(b.motif))}</p>`).join('')}
     <div class="row"><button type="button" class="btn small" data-openclaw-telegram>Tester l’envoi Telegram</button></div>
+
+    <h4>Compétences, workflows et hooks</h4>
+    <p class="muted">Compétences du catalogue invocables comme outil réel : ${competencesOc.map(c => `<span data-openclaw-competence="${esc(c.code)}">${esc(c.code)}</span>`).join(', ') || DASH}. Workflows réels : ${workflowsOc.map(w => `${esc(w.code)} (${esc((w.etapes || []).length)} étape(s))`).join(' · ') || DASH}.</p>
+    <div class="pieceList">${workflowsOc.map(w => `<article class="pieceJournal" data-openclaw-workflow="${esc(w.code)}"><b>Workflow ${esc(w.code)} · ${esc(dash(w.label))}</b><small>${esc((w.etapes || []).map(e => e.outil).join(' → ') || DASH)} · ${esc(dash(w.description))}</small></article>`).join('')}</div>
+    <div class="pieceList">${hooksOc.map(h => { const runs = hooksRuns.filter(r => r.hook_id === h.id); return `<article class="pieceJournal" data-openclaw-hook="${esc(h.id)}"><b>Hook n°${esc(h.id)} · ${esc(dash(h.evenement))} → ${esc(dash(h.action))} · ${h.actif ? 'actif' : 'en pause'}</b><small>${esc(countDash(runs.length))} passage(s) tracé(s)${runs[0] ? ' · dernier ' + (runs[0].ok ? 'ok' : 'échec') + ' · ' + esc(dash(runs[0].detail)) : ''}</small></article>` }).join('') || '<p class="muted">Aucun hook. Un hook par défaut apres_outil → journal est créé automatiquement.</p>'}</div>
 
     <h4>Hors app · API OpenAI-compatible et webhook</h4>
     <p class="muted">API : ${api.configuree ? 'clé au coffre' : 'aucune clé'} · ${esc(countDash(api.actives))} clé(s) active(s) · POST /v1/chat/completions (model = agent, ex. idle-city/taizi, user = fil) · GET /v1/models. Webhook : ${webhook.jeton_configure ? 'jeton configuré' : 'jeton absent'} · POST /hooks/agent et /hooks/wake (Authorization: Bearer ou x-openclaw-token).</p>

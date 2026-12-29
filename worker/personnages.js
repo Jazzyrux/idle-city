@@ -385,7 +385,7 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
   const history = allHistory.length && allHistory.at(-1).role === 'user' && allHistory.at(-1).body === text ? allHistory.slice(0, -1) : allHistory
   const started = Date.now()
   try {
-    let modelAnswer = '', model = ch.model || 'auto', reasoning = '', toolsTrace = [], session = 'ville-' + ch.id, competences = [], contextUsed = false, engine = null
+    let modelAnswer = '', model = ch.model || 'auto', reasoning = '', toolsTrace = [], session = 'ville-' + ch.id, competences = [], contextUsed = false, engine = null, memoireLue = [], memoireCitee = []
     let toolRun = { tools: [], refusals: [], facts: [] }
     if (env?.GATEWAY && typeof villeOcAgentBoucle === 'function') {
       // Moteur OpenClaw réel : modèle + appels d'outils (fichiers, commandes, web, mémoire, sous-agents).
@@ -398,7 +398,7 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
         const suffix = r.tools?.length ? ` (outils exécutés avant l'échec : ${r.tools.map(t => `${t.outil} ${t.ok ? 'ok' : 'échec'}`).join(', ')})` : ''
         throw Object.assign(Error(String(r.error || 'Réponse impossible') + suffix), { status: r.status || 502 })
       }
-      modelAnswer = r.text; model = r.model || model; reasoning = r.reasoning || ''; toolsTrace = r.tools || []; session = r.session || session; competences = r.competences || []
+      modelAnswer = r.text; model = r.model || model; reasoning = r.reasoning || ''; toolsTrace = r.tools || []; session = r.session || session; competences = r.competences || []; memoireLue = r.memoire_lue || []; memoireCitee = r.memoire_citee || []
       contextUsed = true
     } else {
       const baseContext = await villeContext(db, env, ch)
@@ -411,7 +411,7 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
     }
     let answer = villeMessageText(modelAnswer, 8000)
     if (!answer && toolsTrace.length) answer = `Outils exécutés : ${toolsTrace.map(t => `${t.outil} → ${t.resume}`).join(' | ')}`
-    const meta = { contextUsed, tools: toolsTrace, session, ...(competences.length ? { competences } : {}), ...(reasoning ? { reasoning } : {}), ...(engine ? { engine } : {}) }
+    const meta = { contextUsed, tools: toolsTrace, session, ...(competences.length ? { competences } : {}), ...(reasoning ? { reasoning } : {}), ...(engine ? { engine, memoire_lue: memoireLue, memoire_citee: memoireCitee } : {}) }
     let msg
     try {
       msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta })

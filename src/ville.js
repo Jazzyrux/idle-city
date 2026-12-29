@@ -214,13 +214,17 @@ function messagesHtml(list, group = false, whoName = '') {
       if (cp?.declenchee) engineBits.push(`compaction auto${cp.session ? ' session' : ''}${cp.en_vol ? ' + contexte' : ''}${cp.session && cp.avant != null ? ` (${cp.avant}→${cp.apres})` : cp.avant_vol != null ? ` (${cp.avant_vol}→${cp.apres_vol})` : ''}`)
       if (eng.essais > 1) engineBits.push(`réessai ${eng.essais - 1}${(eng.retries || []).length ? ' (' + eng.retries.map(r => r.status || 'réseau').join(', ') + ')' : ''}`)
       if (eng.bascule) engineBits.push(`bascule ${eng.bascule.de || '—'} → ${eng.bascule.vers || '—'}${eng.bascule.raison ? ' · ' + eng.bascule.raison : ''}`)
+      if (eng.hooks && (eng.hooks.apres_outil || eng.hooks.apres_reponse)) engineBits.push(`hooks ${eng.hooks.apres_outil || 0} après outil · ${eng.hooks.apres_reponse || 0} après réponse`)
     }
     const engineLine = engineBits.length ? `<small class="engineTrace">${engineBits.map(esc).join(' · ')}</small>` : ''
+    const memoireLue = Array.isArray(m.meta?.memoire_lue) ? m.meta.memoire_lue : []
+    const memoireCitee = Array.isArray(m.meta?.memoire_citee) ? m.meta.memoire_citee : []
+    const memoireLine = memoireLue.length ? `<small class="memTrace">mémoire relue : ${memoireLue.map(esc).join(', ')} · citée : ${memoireCitee.length ? memoireCitee.map(esc).join(', ') : 'aucune'}</small>` : ''
     const rt = m.meta?.routine
     const routineLine = m.kind === 'routine' && rt && (rt.id || rt.ms != null)
       ? `<small class="routineMeta">${[rt.id ? 'routine n°' + rt.id : null, rt.titre || null, rt.declencheur || null, rt.fin ? 'fin ' + when11(rt.fin) : null, rt.ms != null ? rt.ms + ' ms' : null, rt.cout != null ? rt.cout + ' ₳' : null, rt.prochaine_at ? 'prochain ' + when11(rt.prochaine_at) : null].filter(Boolean).map(esc).join(' · ')}</small>`
       : ''
-    return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${engineLine}${routineLine}${reasoning}${tools}</div>`
+    return `<div class="${cls}"><div class="msgHead"><b>${who}</b>${role}${stamp}${badge}</div><div class="msgBody">${esc(smoothText(m.body))}</div>${engineLine}${memoireLine}${routineLine}${reasoning}${tools}</div>`
   }).join('')
 }
 
