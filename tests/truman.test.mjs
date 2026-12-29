@@ -50,9 +50,10 @@ test('Quartier 1 · instantané complet : bâtiments, PNJ déterministes, tram, 
 })
 
 test('Café §32.2 · cinq repas servis, le sixième attend, le réapprovisionnement sert la file', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'idle-truman-'))
-  try {
-    const DB = openDB(join(dir, 'ville.sqlite'))
+  // Base mémoire : ce scénario vérifie le service du café, pas la persistance disque ;
+  // les clients automatiques du quartier dépendent de l'horloge simulée (lenteur disque = ventes en plus).
+  const DB = openDB(':memory:')
+  {
     for (let i = 1; i <= 5; i++) {
       const out = await action(DB, { action: 'cafe.commander' })
       assert.equal(out.ok, true)
@@ -82,7 +83,7 @@ test('Café §32.2 · cinq repas servis, le sixième attend, le réapprovisionne
     const livraison = apres.journal.evenements.find(e => e.type === 'cafe.livraison' && e.nature === 'simule')
     assert.ok(livraison, 'livraison virtuelle journalisée')
     assert.ok(livraison.meta.servisFile >= 1, 'le réapprovisionnement sert d’abord la file d’attente')
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
 })
 
 test('Tram T1 §32.3 · la rame roule, dessert les quatre arrêts et ne dépasse jamais la capacité', async () => {
