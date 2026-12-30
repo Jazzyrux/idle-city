@@ -111,7 +111,7 @@ async function villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, now, p
   return { resultats, livraisons }
 }
 
-async function villeEdictAutonomousCycle(db, env = {}) {
+async function villeEdictAutonomousCycleCore(db, env = {}) {
   if (globalThis.__villeEdictCycleBusy) return { ok: false, skipped: true, reason: 'cycle déjà en cours' }
   globalThis.__villeEdictCycleBusy = true
   const started = Date.now()
@@ -140,6 +140,7 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     const plan = await villeEdictPlanMissing(db)
     const needs = await villeOrchBesoins(db, plan)
     const actionnables = await villeAutonomieActionnables(db, { plan, needs, now: started, running })
+    if (globalThis.__villeEdictCycleContexte) globalThis.__villeEdictCycleContexte.decisionUtiles = Number(actionnables.total) || 0
     const fileHierarchie = await villeHierarchyFileOuverte(db).catch(() => ({ taches: [], total: 0, executables: 0, ouvertes: 0, planifiees: 0, parBureau: {}, sousTachesPlanifiees: 0 }))
     const fileTotal = Number(fileHierarchie.total) || 0
     const fileOuvertes = Number(fileHierarchie.ouvertes) || 0
@@ -204,6 +205,21 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     }
 
     const openRows = (await sql(db, "SELECT id,etat FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') ORDER BY id").all()).results
+    // Aucun appel modèle quand rien n'a changé dans la ville : même empreinte de besoin réel,
+    // de tâches ouvertes et de fichiers → la décision déjà prise est réutilisée sans réseau.
+    const signatureCycle = villeCycleSignature({ plan, needs, actionnables, fileHierarchie, openRows, repriseBudget })
+    if (globalThis.__villeEdictCycleContexte) globalThis.__villeEdictCycleContexte.signature = signatureCycle
+    if (globalThis.__villeEdictCycleContexte?.cacheActif !== false) {
+      const precedent = await villeAutonomieGetEtat(db, 'cycle_signature', null).catch(() => null)
+      if (precedent && precedent.ok === true && precedent.signature === signatureCycle) {
+        const compteurs = await villeAutonomieCompteurs(db)
+        return {
+          ok: true, nothing: true, inchange: true, sansEffet: true, passe: 'inchange', saute: 'inchange',
+          arret: null, compteurs, actionnable: { ...actionnables },
+          message: `Rien n'a changé dans la ville depuis le cycle précédent (${precedent.at ? new Date(precedent.at).toISOString() : '—'}) — aucun appel modèle, aucune décision réécrite.`,
+        }
+      }
+    }
     const fileRepartition = Object.entries(fileHierarchie.parBureau || {})
       .sort((a, b) => (Number(b[1]) - Number(a[1])) || String(a[0]).localeCompare(String(b[0])))
       .map(([bureau, n]) => `${autonomieOfficeLabel(bureau) || bureau} ${n}`).join(', ')
@@ -231,6 +247,20 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       avant: { cycle: autoCycleId }, apres: { decision: 'orientation' }, effet: { cycle: autoCycleId, decision: true, modele: taiziDecision.model || null },
     }).catch(() => {})
     await villeEdictTrace(db, null, 'taizi', 'decision', String(taiziDecision.text).slice(0, 900), 1).catch(() => {})
+    // Quota serré : un seul appel modèle par cycle. L'orientation Taizi vient d'utiliser
+    // l'appel (ou de sortir du cache sans réseau) ; le reste est différé, rien n'est inventé.
+    const ctxCycleSerre = globalThis.__villeEdictCycleContexte || null
+    if (ctxCycleSerre?.serre && (ctxCycleSerre.appels || 0) >= ctxCycleSerre.maxAppels) {
+      const msg = `Quota serré : un seul appel modèle autorisé ce cycle (orientation taizi${taiziDecision.cache ? ' depuis le cache, 0 réseau' : ''}) — plan, revue, distribution et RH différés au prochain cycle. Aucune décision inventée.`
+      await villeAutonomieLog(db, {
+        cycle: autoCycleId, at: Date.now(), acteur: 'taizi', categorie: 'delegation', action: 'cycle_differe',
+        cible: 'cycle', cible_label: 'Cycle autonome', motif: msg.slice(0, 400), statut: 'appliquee',
+        declencheur: { modele: taiziDecision.model || null, quota_serre: true, appels: ctxCycleSerre.appels || 0 }, avant: { cycle: autoCycleId }, apres: { differe: true }, effet: { cycle: autoCycleId, differe: true },
+      }).catch(() => {})
+      await villeAutonomieCycleEnd(db, autoCycleId, { statut: 'termine', resume: msg, donnees: { nothing: false, quota_serre: true, appels: ctxCycleSerre.appels || 0 } }).catch(() => {})
+      const compteurs = await villeAutonomieCompteurs(db)
+      return { ok: true, nothing: false, quotaSerre: true, modeleAppeles: ctxCycleSerre.appels || 0, tache: null, travaux: [], livraisons: [], creations: [], resumed: [], rapport: null, message: msg, compteurs, passe: 'utile', autonome: { decisions: 0, escalatees: 0 } }
+    }
     try { projetsAvant = new Map((await sql(db, 'SELECT id,statut FROM ville_hierarchie_projets').all().results || []).map(r => [r.id, r.statut])) } catch {}
 
     // 1. Taizi regarde la file réelle : tâches Édict ouvertes sans suite, tâches d'agents ouvertes.
@@ -731,4 +761,216 @@ async function villeEdictAutonomousCycle(db, env = {}) {
   } finally {
     globalThis.__villeEdictCycleBusy = false
   }
+}
+
+// Empreinte du contexte réel de la ville : besoin mesuré, tâches ouvertes, fichiers, reprise.
+function villeCycleSignature({ plan, needs, actionnables, fileHierarchie, openRows, repriseBudget }) {
+  const payload = {
+    pending: (plan.pending || []).map(e => [e.key, (e.missing || []).length]),
+    sources: (needs.sourcesNonIntegrees || []).map(s => s.key || s.file || s.dataset),
+    taches: (needs.tachesOuvertes || []).map(t => [t.id, t.etat || null, t.ordre || null, t.agent || null]),
+    actionnables: [
+      actionnables.total || 0, actionnables.zonesEnAttente || 0, actionnables.tachesAgentsOuvertes || 0,
+      actionnables.tachesAReprendre || 0, actionnables.tachesBloquees || 0, actionnables.rhAffectationsPossibles || 0,
+      actionnables.tachesBacklogOuvertes || 0, actionnables.tachesBacklogExecutables || 0, actionnables.tachesBacklogBloquees || 0,
+    ],
+    file: [fileHierarchie.total || 0, fileHierarchie.ouvertes || 0, fileHierarchie.planifiees || 0, fileHierarchie.sousTachesPlanifiees || 0, fileHierarchie.executables || 0, fileHierarchie.parBureau || {}],
+    open: (openRows || []).map(r => [r.id, r.etat]),
+    reprise: repriseBudget?.rouverts || 0,
+  }
+  return villeDecisionHash(JSON.stringify(payload))
+}
+
+async function villeCycleConsoConfig() {
+  const defaults = { fenetre_heures: 24, budget_jetons: 60000, seuil_serre: 0.8, intervalle_base_secondes: 15, intervalle_max_secondes: 3600, cache_decisions_secondes: 21600 }
+  try {
+    const cfg = JSON.parse(files['/data/ville/bassins.json'] || '{}')
+    const c = { ...defaults, ...(cfg?.consommation || {}) }
+    for (const k of Object.keys(defaults)) { const n = Number(c[k]); if (!Number.isFinite(n) || n < 0) c[k] = defaults[k]; else c[k] = n }
+    return c
+  } catch { return defaults }
+}
+
+// Consommation réelle de jetons sur la fenêtre glissante + disponibilité fournisseur datée.
+async function villeCycleConsoEtat(db, env = {}) {
+  const c = await villeCycleConsoConfig()
+  const now = Date.now()
+  const fenetreMs = Math.max(1, c.fenetre_heures) * 3600000
+  const depuis = now - fenetreMs
+  let dispo = null, consoRuntime = null
+  try {
+    if (typeof env?.GATEWAY_CONTROL?.etat === 'function') {
+      const st = await env.GATEWAY_CONTROL.etat()
+      dispo = st?.disponibilite || st?.gateway?.disponibilite || null
+      consoRuntime = st?.consommation || st?.gateway?.consommation || null
+    }
+  } catch {}
+  if (!dispo) {
+    try {
+      const st = typeof env?.GATEWAY?.status === 'function' ? env.GATEWAY.status() : null
+      if (st?.disponibilite) dispo = st.disponibilite
+      if (st?.consommation) consoRuntime = st.consommation
+    } catch {}
+  }
+  async function lireBase() {
+    let rows = []
+    try {
+      const res = await sql(db, 'SELECT at,tokens_total,tokens_entree,tokens_sortie,ok FROM ville_inference_consommation WHERE at>=? AND at<=?', depuis, now).all()
+      rows = res?.results || []
+    } catch { rows = [] }
+    let jetons = 0, appels = 0, appelsAvecUsage = 0, premierAt = null, dernierAt = null
+    for (const r of rows) {
+      const t = Number(r.tokens_total) || 0
+      jetons += t
+      if (Number(r.ok) !== 0) appels++
+      if (t > 0) { appelsAvecUsage++; if (premierAt == null || Number(r.at) < premierAt) premierAt = Number(r.at); dernierAt = Math.max(dernierAt || 0, Number(r.at)) }
+    }
+    const budget = Math.max(0, Number(c.budget_jetons) || 0)
+    const ratio = budget > 0 ? jetons / budget : 0
+    const resetAt = premierAt != null ? premierAt + fenetreMs : null
+    return { jetons, appels, appelsAvecUsage, budget, ratio, resetAt, premierAt, dernierAt, fenetreMs }
+  }
+  const base = await lireBase()
+  let jetons = base.jetons, appels = base.appels, appelsAvecUsage = base.appelsAvecUsage
+  let budget = base.budget, ratio = base.ratio, resetAt = base.resetAt
+  let fenetreHeures = c.fenetre_heures
+  if (consoRuntime && Number.isFinite(Number(consoRuntime.jetons_fenetre ?? consoRuntime.jetons_utilises))) {
+    jetons = Number(consoRuntime.jetons_fenetre ?? consoRuntime.jetons_utilises) || 0
+    appels = Number(consoRuntime.appels) || appels
+    budget = Number(consoRuntime.budget_jetons ?? budget) || budget
+    ratio = budget > 0 ? jetons / budget : 0
+  }
+  const exp = consoRuntime?.expire_at || consoRuntime?.expire_le || null
+  if (resetAt == null && exp) resetAt = Number.isFinite(Number(exp)) ? Number(exp) : Date.parse(exp) || null
+  if (resetAt == null && typeof consoRuntime?.reset_at === 'number') resetAt = consoRuntime.reset_at
+  if (consoRuntime?.fenetre_heures) fenetreHeures = Number(consoRuntime.fenetre_heures)
+  const seuil = Number(c.seuil_serre)
+  const aucun = dispo?.aucun_disponible === true
+  const budgetEpuise = budget > 0 && jetons >= budget
+  const prochainEssai = dispo?.prochain_essai_at || null
+  const serre = aucun || budgetEpuise || (budget > 0 && ratio >= (Number.isFinite(seuil) ? seuil : 0.8))
+  return {
+    mesure: true, at: now, fenetre_heures: fenetreHeures,
+    jetons_utilises: jetons, jetons_fenetre: jetons, budget_jetons: budget, ratio, seuil_serre: seuil,
+    appels, appels_avec_usage: appelsAvecUsage, cout_moyen_decision: appelsAvecUsage > 0 ? Math.round(jetons / appelsAvecUsage) : null,
+    reset_at: resetAt, reset_iso: resetAt ? new Date(resetAt).toISOString() : null,
+    prochain_essai_at: prochainEssai, prochain_essai_iso: prochainEssai ? new Date(prochainEssai).toISOString() : null,
+    prochain_essai_heure: prochainEssai ? new Date(prochainEssai).toISOString().slice(11, 16) + ' UTC' : null,
+    disponible: dispo?.disponible ?? null, aucun_disponible: aucun, budget_epuise: budgetEpuise, serre,
+    message: dispo?.message || (budgetEpuise ? `budget de jetons atteint (${jetons}/${budget})` : 'consommation mesurée'),
+    codes: dispo?.codes || [], disponibilite: dispo,
+  }
+}
+
+async function villeEdictAutonomousCycle(db, env = {}) {
+  const now = Date.now()
+  const consoAvant = await villeCycleConsoEtat(db, env).catch(() => null)
+  const cfg = await villeCycleConsoConfig()
+  const baseMs = Math.max(1000, cfg.intervalle_base_secondes * 1000)
+  const maxMs = Math.max(baseMs, cfg.intervalle_max_secondes * 1000)
+  const resetMs = consoAvant?.reset_at ? Math.max(baseMs, consoAvant.reset_at - now) : null
+  const prochainTexte = consoAvant?.prochain_essai_iso || (consoAvant?.reset_at ? new Date(consoAvant.reset_at).toISOString() : null)
+  const ctx = {
+    serre: consoAvant?.serre === true,
+    budgetEpuise: consoAvant?.budget_epuise === true,
+    maxAppels: consoAvant?.budget_epuise ? 0 : (consoAvant?.serre ? 1 : Infinity),
+    appels: 0, cacheActif: true, decisionUtiles: 0, signature: null,
+    jetonsUtilises: consoAvant?.jetons_utilises ?? 0, budgetJetons: consoAvant?.budget_jetons ?? 0,
+    prochainEssaiTexte: prochainTexte,
+  }
+  let out
+  if (consoAvant?.budget_epuise) {
+    // Budget de jetons réellement épuisé : aucun appel, aucune écriture de cycle, aucune
+    // décision inventée ; le prochain essai est daté sur le prochain créneau de budget.
+    const iso = new Date(now).toISOString()
+    out = {
+      ok: false, nothing: false, quotaSerre: true, modeleAppeles: 0, decisions_utiles: 0,
+      error: `Échec daté ${iso} : quota de jetons atteint (${consoAvant.jetons_utilises}/${consoAvant.budget_jetons}) — prochain essai à ${prochainTexte || '—'}. Aucun appel modèle, aucune décision inventée.`,
+    }
+  } else {
+    globalThis.__villeEdictCycleContexte = ctx
+    try {
+      out = await villeEdictAutonomousCycleCore(db, env)
+    } finally {
+      if (globalThis.__villeEdictCycleContexte === ctx) globalThis.__villeEdictCycleContexte = null
+    }
+  }
+  const apres = await villeCycleConsoEtat(db, env).catch(() => consoAvant)
+  const conso = apres || consoAvant || { jetons_utilises: 0, jetons_fenetre: 0, budget_jetons: 0, ratio: 0 }
+  const mtn = Date.now()
+  let delay = baseMs
+  const retryAt = conso.prochain_essai_at && conso.prochain_essai_at > mtn ? conso.prochain_essai_at : null
+  const resetAt = conso.budget_epuise && conso.reset_at && conso.reset_at > mtn ? conso.reset_at : null
+  if (retryAt) {
+    // Retry-After long respecté : on ne rappelle pas avant la date réelle du prochain essai.
+    delay = Math.max(baseMs, Math.min(24 * 3600000, retryAt - mtn))
+  } else if (resetAt) {
+    delay = Math.max(baseMs, Math.min(24 * 3600000, resetAt - mtn))
+  } else {
+    // Fréquence réglée sur le budget de jetons mesuré : plus le quota est consommé,
+    // plus le cycle s'espace ; moins il y a de décisions utiles, plus il s'espace aussi.
+    const ratio = Math.max(0, Number(conso.ratio) || 0)
+    if (ratio > 0) delay = Math.max(delay, Math.round(baseMs / Math.max(0.05, 1 - Math.min(0.99, ratio))))
+    const utiles = Number(ctx.decisionUtiles ?? out?.actionnable?.total ?? 0) || 0
+    if (utiles <= 0) delay = Math.max(delay, maxMs)
+    else if (utiles === 1) delay = Math.max(delay, Math.round(baseMs * 2))
+    else if (utiles <= 3) delay = Math.max(delay, Math.round(baseMs * 1.5))
+    if (ratio >= (Number(conso.seuil_serre) || 0.8)) delay = Math.max(delay, Math.round(baseMs * 4))
+    // Coût moyen mesuré par décision : si le budget restant ne couvre pas les décisions
+    // utiles, on espace pour ne pas vider le budget d'un coup.
+    const restant = Math.max(0, (Number(conso.budget_jetons) || 0) - (Number(conso.jetons_utilises) || 0))
+    const coutMoyen = Number(conso.cout_moyen_decision) || 0
+    if (coutMoyen > 0 && restant > 0 && utiles > 0) {
+      const couvertes = Math.max(1, Math.floor(restant / coutMoyen))
+      if (utiles > couvertes) delay = Math.max(delay, Math.round(baseMs * Math.min(8, utiles / couvertes)))
+    }
+    delay = Math.max(baseMs, Math.min(maxMs, delay))
+  }
+  const prochainEssaiMs = retryAt || resetAt || (mtn + delay)
+  const prochainEssaiIso = new Date(prochainEssaiMs).toISOString()
+  const disponibilite = conso.disponibilite || null
+  if (out && typeof out === 'object') {
+    out.prochain_dans_ms = Math.round(delay)
+    out.intervalle_ms = Math.round(delay)
+    out.prochain_essai_ms = prochainEssaiMs
+    out.prochain_essai_at = prochainEssaiIso
+    out.prochain_essai_iso = prochainEssaiIso
+    out.prochain_essai_heure = prochainEssaiIso.slice(11, 16) + ' UTC'
+    out.modeleAppeles = ctx.appels
+    out.decisions_utiles = Number(ctx.decisionUtiles ?? out.actionnable?.total ?? 0) || 0
+    out.consommation = { ...conso, jetons_fenetre: conso.jetons_utilises, intervalle_ms: Math.round(delay), prochaine_dans_ms: Math.round(delay), prochain_essai_at: prochainEssaiIso }
+    out.etat_modele = {
+      disponible: disponibilite?.disponible ?? null,
+      aucun_disponible: disponibilite?.aucun_disponible === true,
+      prochain_essai_at: conso.prochain_essai_at || null,
+      prochain_essai_iso: conso.prochain_essai_iso || null,
+      prochain_essai_heure: conso.prochain_essai_heure || null,
+      message: disponibilite?.message || conso.message || null,
+      codes: disponibilite?.codes || conso.codes || [],
+    }
+    if (out.quotaSerre && ctx.appels >= 1) out.message = `${out.message || ''} (1 appel modèle ce cycle)`.trim()
+  }
+  // Mémoriser l'empreinte seulement après un cycle réellement productif (jamais après un échec
+  // daté, une revue rejetée ou un cycle différé) : le prochain cycle pourra sauter sans appel.
+  if (out?.ok === true && !out.inchange && !out.sansEffet && !out.quotaSerre && ctx.signature && !/Échec daté|Plan rejeté|Plan refusé|revue impossible|différé au prochain cycle/i.test(String(out.message || out.rapport || ''))) {
+    await villeAutonomieSetEtat(db, 'cycle_signature', { signature: ctx.signature, at: mtn, ok: true }).catch(() => {})
+  }
+  const resume = {
+    at: mtn, jetons_utilises: conso.jetons_utilises, jetons_fenetre: conso.jetons_utilises, budget_jetons: conso.budget_jetons,
+    ratio: conso.ratio, seuil_serre: conso.seuil_serre, appels: conso.appels, appels_cycle: ctx.appels,
+    decisions_utiles: out?.decisions_utiles ?? 0, serre: conso.serre, intervalle_ms: Math.round(delay),
+    prochain_dans_ms: Math.round(delay), prochain_essai_at: prochainEssaiIso, prochain_essai_heure: out?.prochain_essai_heure || null,
+    reset_at: conso.reset_at || null, disponible: conso.disponible, aucun_disponible: conso.aucun_disponible,
+    message: conso.message || null, codes: conso.codes || [], quota_serre: conso.serre,
+    journal: `jetons ${conso.jetons_utilises}/${conso.budget_jetons} (${Math.round((Number(conso.ratio) || 0) * 100)} %) · ${ctx.appels} appel(s) modèle ce cycle · ${out?.decisions_utiles ?? 0} décision(s) utile(s) · prochain essai à ${prochainEssaiIso}`,
+  }
+  await villeAutonomieSetEtat(db, 'dernier_cycle_adaptatif', resume).catch(() => {})
+  // Journal réel des cycles (table gateway) : chiffre mesuré et prochain essai daté.
+  try {
+    const action = out?.inchange ? 'cycle_inchange' : (out?.ok === false ? 'cycle_echec' : 'cycle_budget')
+    const detail = `${resume.journal}${out?.ok === false && out?.error ? ' · ' + String(out.error).slice(0, 220) : ''}`.slice(0, 600)
+    await sql(db, 'CREATE TABLE IF NOT EXISTS ville_gateway_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, action TEXT, detail TEXT, ok INTEGER, auteur TEXT)').run()
+    await sql(db, 'INSERT INTO ville_gateway_journal(at,action,detail,ok,auteur) VALUES(?,?,?,?,?)', mtn, action, detail, out?.ok === false ? 0 : 1, 'cycle').run()
+  } catch {}
+  return out || { ok: false, error: 'cycle sans réponse' , prochain_dans_ms: Math.round(delay), prochain_essai_at: prochainEssaiIso, consommation: conso }
 }

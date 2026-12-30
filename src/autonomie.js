@@ -141,6 +141,7 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
   if (!data) return html + `<p class="ecranEmpty">Décisions autonomes indisponibles : ${DASH}</p>`
   const c = data.counts || {}, b = data.besoins || {}
   const boucle = data.etat?.derniereBoucle
+  const adapt = data.etat?.cycleAdaptatif || null
   const arret = data.etat?.boucleArret || null
   const compteurs = data.etat?.compteursPasses || {}
   const passesUtiles = c.passesUtiles ?? compteurs.passesUtiles
@@ -159,7 +160,14 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
     <div class="card"><small>Escalades à Jules</small><b>${esc(countDash(c.escalades))}</b></div>
     <div class="card"><small>Attentes humaines</small><b>${esc(countDash(c.attentesHumaines ?? data.attentes?.humaine))}</b></div>
     <div class="card"><small>Dernière boucle</small><b>${esc(boucle?.at ? whenDash(boucle.at) : DASH)}</b></div>
-  </section>`
+    <div class="card"><small>Jetons mesurés</small><b>${esc(adapt ? countDash(adapt.jetons_utilises) + ' / ' + countDash(adapt.budget_jetons) : DASH)}</b></div>
+  </section>
+  ${adapt ? `<section class="autoSection" data-auto-cycle-adaptatif="${adapt.serre ? 'serre' : 'normal'}">
+    <h3>Consommation mesurée et fréquence du cycle</h3>
+    <p class="ecranMeta"><b>${esc(countDash(adapt.jetons_utilises))} / ${esc(countDash(adapt.budget_jetons))} jetons</b> sur ${esc(countDash(adapt.fenetre_heures ?? 24))} h (${esc(Math.round((Number(adapt.ratio) || 0) * 100))} %) · ${esc(countDash(adapt.appels_cycle ?? 0))} appel(s) modèle ce cycle · ${esc(countDash(adapt.decisions_utiles ?? 0))} décision(s) utile(s) · intervalle ${esc(Math.round((Number(adapt.intervalle_ms) || 0) / 1000))} s · ${adapt.serre ? 'quota serré : 1 seul appel modèle par cycle' : 'quota normal'}.</p>
+    <p>${adapt.aucun_disponible ? '<b>Aucun fournisseur disponible</b>' : '<b>Inférence</b>'} · ${esc(dash(adapt.message))}${adapt.prochain_essai_at ? ` · prochain essai à <time datetime="${esc(adapt.prochain_essai_at)}">${esc(adapt.prochain_essai_heure || adapt.prochain_essai_at.slice(11, 16) + ' UTC')}</time> (${esc(adapt.prochain_essai_at)})` : ''}.</p>
+    ${(adapt.codes || []).length ? `<div class="autoList">${adapt.codes.map(g => `<div class="autoBureauRow"><b>${esc(g.fournisseur)}</b><small>${(g.codes || []).map(c => `${esc(c.compte || 'principal')} : ${esc(c.http != null ? 'HTTP ' + c.http : (c.erreur || 'non mesuré'))}${c.prochain_essai_iso ? ' · prochain essai ' + esc(c.prochain_essai_iso) : ''}`).join(' · ')}</small></div>`).join('')}</div>` : ''}
+  </section>` : ''}`
   const hg = hierarchie?.goal
   const hc = hierarchie?.counts || {}
   if (hg?.id) html += `<section class="autoSection"><h3>Hiérarchie réelle du travail</h3>

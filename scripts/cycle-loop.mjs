@@ -10,10 +10,14 @@ export const AUTONOMIE_VEILLE_MS = 300000
 
 export function cycleNextDelayMs(out, error, cycleMs) {
   const text = [out?.error, out?.message, out?.rapport, error?.message].filter(Boolean).join(' ')
-  const exhausted = out?.fournisseursEpuises === true || /tous les fournisseurs sont épuisés/i.test(text)
+  const exhausted = out?.fournisseursEpuises === true || /tous les fournisseurs sont épuisés/i.test(text) || out?.etat_modele?.aucun_disponible === true
   let nextMs = cycleMs
+  // Le serveur règle la fréquence sur le budget de jetons mesuré et sur le prochain essai
+  // daté des fournisseurs (Retry-After long) : on respecte ce délai, plafonné à 24 h.
+  const serverNext = Number(out?.prochain_dans_ms ?? out?.intervalle_ms)
+  if (Number.isFinite(serverNext) && serverNext > 0) nextMs = Math.max(nextMs, Math.min(24 * 60 * 60 * 1000, serverNext))
   if (exhausted) nextMs = Math.max(nextMs, INFERENCE_EXHAUSTED_RETRY_MS)
-  else if (out && error === null && out.nothing === false && (out.livraisons?.length || 0) > 0) nextMs = Math.min(cycleMs, 15000)
+  else if (out && error === null && out.nothing === false && (out.livraisons?.length || 0) > 0 && !(Number.isFinite(serverNext) && serverNext > 0)) nextMs = Math.min(cycleMs, 15000)
   return { nextMs, exhausted }
 }
 
@@ -68,10 +72,15 @@ export function startEdictCycleLoop({ request, log = console.log, logError = con
       const arret = out?.arret && out.arret.active !== false ? out.arret : null
       const { nextMs: nextBase, exhausted } = cycleNextDelayMs(out, error, cycleMs)
       const nextMs = arret && !error ? veille : nextBase
-      if (error) logError(`[cycle ${at}] erreur après ${Date.now() - started} ms : ${String(error?.message || error)}${exhausted ? ' · fournisseurs épuisés, repos avant nouvel essai' : ''} · prochain dans ${Math.round(nextMs / 1000)} s`)
+      const conso = out?.consommation || {}
+      const jetonsTxt = Number.isFinite(Number(conso.jetons_fenetre ?? conso.jetons_utilises))
+        ? ` · jetons ${conso.jetons_fenetre ?? conso.jetons_utilises}/${conso.budget_jetons ?? '—'} (${Math.round((Number(conso.ratio) || 0) * 100)} %)`
+        : ''
+      const essaiTxt = out?.prochain_essai_at ? ` · prochain essai à ${out.prochain_essai_at}` : ''
+      if (error) logError(`[cycle ${at}] erreur après ${Date.now() - started} ms : ${String(error?.message || error)}${jetonsTxt}${essaiTxt}${exhausted ? ' · fournisseurs épuisés, repos avant nouvel essai' : ''} · prochain dans ${Math.round(nextMs / 1000)} s`)
       else {
         const c = out.compteurs || {}
-        log(`[cycle ${at}] tâche n°${out.tache ?? '—'} · ${out.sansEffet ? 'passe sans effet' : (out.nothing ? 'rien de neuf côté sources' : 'travail réel')} · ${out.livraisons?.length || 0} mesure(s) · ${out.travaux?.length || 0} livraison(s) de bureau · ${out.travail?.agents || 0} agent(s) · ${out.autonome?.decisions ?? '—'} décision(s) · passes utiles ${c.passesUtiles ?? '—'} / sans effet ${c.passesSansEffet ?? '—'} · ${Date.now() - started} ms${arret ? ` · boucle arrêtée automatiquement (${arret.motif ? String(arret.motif).slice(0, 180) : 'passes sans effet'}) · veille ${Math.round(nextMs / 1000)} s, reprise automatique si un travail réel réapparaît` : ` · prochain dans ${Math.round(nextMs / 1000)} s`}${exhausted ? ' · fournisseurs épuisés, repos avant nouvel essai' : ''}`)
+        log(`[cycle ${at}] tâche n°${out.tache ?? '—'} · ${out.inchange ? 'ville inchangée, aucun appel' : (out.quotaSerre ? 'quota serré, appel unique' : (out.sansEffet ? 'passe sans effet' : (out.nothing ? 'rien de neuf côté sources' : 'travail réel')))} · ${out.livraisons?.length || 0} mesure(s) · ${out.travaux?.length || 0} livraison(s) de bureau · ${out.travail?.agents || 0} agent(s) · ${out.autonome?.decisions ?? '—'} décision(s) · passes utiles ${c.passesUtiles ?? '—'} / sans effet ${c.passesSansEffet ?? '—'} · ${Date.now() - started} ms${jetonsTxt}${arret ? ` · boucle arrêtée automatiquement (${arret.motif ? String(arret.motif).slice(0, 180) : 'passes sans effet'}) · veille ${Math.round(nextMs / 1000)} s, reprise automatique si un travail réel réapparaît` : ` · prochain dans ${Math.round(nextMs / 1000)} s${essaiTxt}`}${exhausted ? ' · fournisseurs épuisés, repos avant nouvel essai' : ''}`)
       }
       clearTimeout(timer)
       if (!stopped) timer = setTimeout(tick, nextMs)

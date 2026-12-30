@@ -756,6 +756,33 @@ async function villeEdictJsonModel(env, ch, question, context, opts = {}) {
   }
 }
 
+// Empreinte stable d'une décision : même rôle, même question, même contexte → même clé.
+function villeDecisionHash(texte) {
+  let h1 = 0x811c9dc5, h2 = 0x1000193
+  const s = String(texte ?? '')
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
+    h2 = Math.imul(h2 + c + 1, 0x85ebca6b) >>> 0
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0') + '-' + s.length.toString(16)
+}
+function villeDecisionCacheTtlSecondes() {
+  try {
+    const cfg = JSON.parse(files['/data/ville/bassins.json'] || '{}')
+    const n = Number(cfg?.consommation?.cache_decisions_secondes)
+    if (Number.isFinite(n) && n >= 0) return n
+  } catch {}
+  return 21600
+}
+async function villeDecisionCacheTable(db) {
+  try {
+    await sql(db, `CREATE TABLE IF NOT EXISTS ville_decision_cache (
+      cle TEXT PRIMARY KEY, role TEXT, kind TEXT, empreinte TEXT, reponse TEXT NOT NULL, modele TEXT,
+      at INTEGER NOT NULL, expire_at INTEGER, hits INTEGER NOT NULL DEFAULT 0)`).run()
+  } catch {}
+}
+
 async function villeEdictModel(db, env, tache, roleId, question, context, kind = 'edict', opts = {}) {
   const role = EDICT_ALIAS(roleId)
   const ch = await getPersonnage(db, role)
@@ -777,10 +804,66 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
       await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: droit.motif, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false } }).catch(() => {})
       return { ok: false, text: droit.motif, error: droit.motif, ch, execution: null }
     }
+    // Cache persistant des décisions déjà prises : même rôle + même question + même contexte
+    // → la réponse modèle réelle est réutilisée sans nouvel appel réseau. Le contexte changeant
+    // (zone, mesures, tâches, état) change l'empreinte et redemande une décision.
+    const ctxCycle = globalThis.__villeEdictCycleContexte || null
+    const cacheable = opts.cache !== false && kind !== 'chat'
+    let cleCache = null
+    if (cacheable) {
+      await villeDecisionCacheTable(db)
+      cleCache = villeDecisionHash(JSON.stringify([role, kind, ch.role || '', ch.instruction || '', String(question || ''), String(context || ''), Number(opts.maxTokens) || 0]))
+      let row = null
+      try { row = await sql(db, 'SELECT * FROM ville_decision_cache WHERE cle=?', cleCache).first() } catch {}
+      if (row && String(row.reponse || '').trim() && (!row.expire_at || Number(row.expire_at) > Date.now())) {
+        try { await sql(db, 'UPDATE ville_decision_cache SET hits=COALESCE(hits,0)+1 WHERE cle=?', cleCache).run() } catch {}
+        const ex = await villeBudgetEnregistrerExecution(db, {
+          personnage: ch.id, kind, tool, input: { ...inputBase, modele: row.modele || ch.model || 'cache', cache: true }, output: String(row.reponse).slice(0, 900), ok: true,
+          at: started, ms: Date.now() - started, bureau, cout: 0, facturer: false, detail: 'décision en cache — contexte identique, aucun appel modèle',
+        }).catch(() => null)
+        await villeMarkActivity(db, ch.id, { status: 'done', action: actionLabel, detail: row.reponse, kind: 'edict', extra: { tache: tache ?? null, ok: true, modele: row.modele || null, cache: true } }).catch(() => {})
+        return { ok: true, text: row.reponse, model: row.modele || ch.model || 'cache', cache: true, ch, execution: ex ? { id: ex.id, cout: ex.cout, bureau: ex.bureau } : null }
+      }
+    }
+    // Quota serré ou budget de jetons atteint : un seul appel modèle par cycle, daté.
+    if (ctxCycle) {
+      if (ctxCycle.budgetEpuise) {
+        const iso = new Date().toISOString()
+        const message = `Échec daté ${iso} : quota de jetons atteint (${ctxCycle.jetonsUtilises ?? '—'}/${ctxCycle.budgetJetons ?? '—'}) — prochain essai à ${ctxCycle.prochainEssaiTexte || '—'}. Aucun appel modèle, aucune décision inventée.`
+        const ex = await villeBudgetEnregistrerExecution(db, {
+          personnage: ch.id, kind, tool, input: { ...inputBase, modele: ch.model || 'auto' }, output: message.slice(0, 900), ok: false,
+          at: started, ms: Date.now() - started, bureau, cout: 0, facturer: false, detail: 'budget de jetons atteint — appel non effectué',
+        }).catch(() => null)
+        if (tache) await villeEdictTrace(db, tache, ch.id, 'echec', message, 0).catch(() => {})
+        await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: message, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false, differe: true } }).catch(() => {})
+        return { ok: false, text: message, error: message, ch, execution: ex ? { id: ex.id, cout: ex.cout, bureau: ex.bureau } : null, differe: true, quota: true }
+      }
+      if ((ctxCycle.appels || 0) >= ctxCycle.maxAppels) {
+        const iso = new Date().toISOString()
+        const message = `Échec daté ${iso} : quota serré — un seul appel modèle par cycle, l'appel ${ch.id} est différé au prochain cycle. Aucune décision n'est inventée.`
+        const ex = await villeBudgetEnregistrerExecution(db, {
+          personnage: ch.id, kind, tool, input: { ...inputBase, modele: ch.model || 'auto' }, output: message.slice(0, 900), ok: false,
+          at: started, ms: Date.now() - started, bureau, cout: 0, facturer: false, detail: 'quota serré — un seul appel modèle par cycle, appel différé',
+        }).catch(() => null)
+        if (tache) await villeEdictTrace(db, tache, ch.id, 'echec', message, 0).catch(() => {})
+        await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: message, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false, differe: true } }).catch(() => {})
+        return { ok: false, text: message, error: message, ch, execution: ex ? { id: ex.id, cout: ex.cout, bureau: ex.bureau } : null, differe: true, quotaSerre: true }
+      }
+      ctxCycle.appels = (ctxCycle.appels || 0) + 1
+    }
     const res = ['zhongshu', 'menxia'].includes(role)
       ? await villeEdictJsonModel(env, ch, question, context, { maxTokens: opts.maxTokens ?? EDICT_PLAN_MAX_TOKENS, json: opts.json !== false && (kind === 'planification' || kind === 'revue' || role === 'menxia') })
       : await villeModel(env, ch, [], question, context, { raw: Boolean(opts.raw), ...(opts.maxTokens != null ? { maxTokens: Number(opts.maxTokens) } : {}) })
     const modelUsed = res.model || ch.model || 'auto'
+    if (cacheable && cleCache && String(res.text || '').trim()) {
+      const ttl = villeDecisionCacheTtlSecondes()
+      const expireAt = Date.now() + ttl * 1000
+      try {
+        await sql(db, `INSERT INTO ville_decision_cache(cle,role,kind,empreinte,reponse,modele,at,expire_at,hits) VALUES(?,?,?,?,?,?,?,?,0)
+          ON CONFLICT(cle) DO UPDATE SET reponse=excluded.reponse, modele=excluded.modele, at=excluded.at, expire_at=excluded.expire_at`,
+          cleCache, ch.id, kind, cleCache, String(res.text), modelUsed, Date.now(), expireAt).run()
+      } catch {}
+    }
     const ex = await villeBudgetEnregistrerExecution(db, {
       personnage: ch.id, kind, tool, input: { ...inputBase, modele: modelUsed }, output: String(res.text).slice(0, 900), ok: true,
       at: started, ms: Date.now() - started, bureau, cout: opts.sansBudget ? 0 : null, facturer: !opts.sansBudget,

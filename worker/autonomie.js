@@ -12,6 +12,8 @@ const AUTONOMIE_ACTION_LABELS = {
   escalader_jules: 'Escalade à Jules', constater: 'Constat de couverture', constater_besoin: 'Besoin mesuré', clore_bloquee: 'Blocage clos sans attente', auditer: 'Audit de nuit', approuver: 'Approbation du plan', approuver_tache: 'Tâche planifiée approuvée sans humain', refuser_approbation: 'Approbation refusée sans humain', distribuer: 'Distribution du plan',
   boucle_arretee: 'Boucle arrêtée sans effet', executer_tache: 'Tâche du cahier exécutée', plafond_bloque: 'Plafond de budget atteint', echec_tache: 'Tâche du cahier en échec',
   bascule_fournisseur: 'Bascule de fournisseur', retour_fournisseur: 'Retour de fournisseur',
+  repos_fournisseur: 'Fournisseur en repos (prochain essai daté)', prochain_essai_fournisseur: 'Prochain essai fournisseur daté',
+  cycle_differe: 'Cycle différé (quota serré)', cycle_inchange: 'Ville inchangée (aucun appel)',
 }
 
 const AUTONOMIE_CATEGORIE_LABELS = {
@@ -1699,6 +1701,7 @@ async function villeAutonomieVue(db) {
       boucleArret: boucleArret || null,
       compteursPasses: compteurs,
       seuilSansEffet: await villeAutonomieSeuilSansEffet(db),
+      cycleAdaptatif: await villeAutonomieGetEtat(db, 'dernier_cycle_adaptatif', null),
     },
   }
 }
