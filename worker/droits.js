@@ -48,20 +48,32 @@ async function villeDroitsPieceCapacites(db, pieceId) {
       t.label,t.outil,t.icone,t.description,t.fournisseur,t.version,t.touches
     FROM ville_objets o LEFT JOIN ville_objets_types t ON t.type=o.type
     WHERE o.piece=? AND o.actif=1 ORDER BY o.id`, pieceId).all()).results || []
-  const objets = rows.map(r => ({
-    id: r.id, piece: r.piece, type: r.type, label: r.label || r.type, outil: r.outil || null,
-    outil_label: r.outil ? villeDroitsOutilLabel(r.outil, catalog) : null, icone: r.icone || null, description: r.description || null,
-    fournisseur: r.fournisseur || null, version: r.version || null, touches: r.touches || null,
-    at: r.at, par: r.par || null, motif: r.motif || null,
-  }))
+  // StarNet réel : chaque type d'objet porte des grants (capId, outil, portée, consentement,
+  // réseau). Une famille désactivée dans l'outilset retire ses grants de la pièce.
+  const desactivees = typeof villeStarCapsDesactivees === 'function' ? await villeStarCapsDesactivees(db) : new Set()
+  const objets = rows.map(r => {
+    const bruts = typeof villeStarGrantsType === 'function'
+      ? villeStarGrantsType(r.type, r.outil, null)
+      : (r.outil ? [{ capId: 'outil', tool: r.outil, scope: 'execute', requiresConsent: false, network: false }] : [])
+    const grants = (bruts || []).filter(g => g && g.tool && (g.capId === 'compute' || !desactivees.has(g.capId)))
+    return {
+      id: r.id, piece: r.piece, type: r.type, label: r.label || r.type, outil: r.outil || null,
+      outils: grants.filter(g => g.capId !== 'compute').map(g => g.tool), grants,
+      outil_label: r.outil ? villeDroitsOutilLabel(r.outil, catalog) : null, icone: r.icone || null, description: r.description || null,
+      fournisseur: r.fournisseur || null, version: r.version || null, touches: r.touches || null,
+      at: r.at, par: r.par || null, motif: r.motif || null,
+    }
+  })
   const byOutil = new Map()
   for (const o of objets) {
-    if (!o.outil) continue
-    const cur = byOutil.get(o.outil) || { outil: o.outil, label: o.outil_label || o.outil, icone: o.icone || null, objets: [] }
-    cur.objets.push({ id: o.id, type: o.type, label: o.label })
-    byOutil.set(o.outil, cur)
+    for (const outil of (o.outils || [])) {
+      if (!outil) continue
+      const cur = byOutil.get(outil) || { outil, label: villeDroitsOutilLabel(outil, catalog), icone: o.icone || null, objets: [] }
+      cur.objets.push({ id: o.id, type: o.type, label: o.label })
+      byOutil.set(outil, cur)
+    }
   }
-  return { objets, outils: [...byOutil.keys()], capacites: [...byOutil.values()] }
+  return { objets, outils: [...byOutil.keys()], capacites: [...byOutil.values()], familles_desactivees: [...desactivees] }
 }
 
 async function villeDroitsPostesRows(db) {
@@ -205,7 +217,13 @@ async function villeDroitsVerifier(db, agentId, outil, { contexte = 'exécution'
   }
   const wanted = String(outil || '')
   if (!state.outils.includes(wanted)) {
-    const motif = `Droit « ${wanted} » refusé à ${state.agent?.name || agentId} : la pièce « ${state.piece.label} » ne possède aucun objet actif qui accorde cet outil (${contexte}).`
+    let motif = `Droit « ${wanted} » refusé à ${state.agent?.name || agentId} : la pièce « ${state.piece.label} » ne possède aucun objet actif qui accorde cet outil (${contexte}).`
+    if (typeof villeStarFamilleOutil === 'function' && typeof villeStarCapsDesactivees === 'function') {
+      const capId = await villeStarFamilleOutil(db, wanted)
+      if (capId && (await villeStarCapsDesactivees(db)).has(capId)) {
+        motif = `Droit « ${wanted} » refusé à ${state.agent?.name || agentId} : la famille de capacités StarNet « ${capId} » est désactivée (${contexte}).`
+      }
+    }
     if (journaliser) await villeDroitsJournaliser(db, { action: 'refus', piece: state.piece.id, agent: agentId, outil: wanted, motif, par, contexte })
     return { ...state, ok: false, motif }
   }

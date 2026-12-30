@@ -313,6 +313,16 @@ async function villeRunTools(db, env, ch, text, channel, meta = {}) {
       facts.push(droit.motif); tools.push({ connector, ok: false, refused: true, budget_bloque: Boolean(droit.budget_bloque), summary: droit.motif }); refusals.push(droit.motif)
       continue
     }
+    // Plafonds StarNet réels (run/agent/jour/global) : l'exécution est arrêtée avant de dépenser.
+    if (typeof villeStarBudgetVerifier === 'function') {
+      const reglesBudget = await villeBudgetRegles(db).catch(() => ({ coutExecution: 1 }))
+      const garde = await villeStarBudgetVerifier(db, { agent: ch.id, bureau: ch.office || null, cout: reglesBudget.coutExecution }).catch(() => ({ ok: true }))
+      if (garde.ok === false) {
+        await log(garde.motif, 0, { facturer: false, budget_bloque: true, detail: 'plafond StarNet' })
+        facts.push(garde.motif); tools.push({ connector, ok: false, refused: true, budget_bloque: true, summary: garde.motif }); refusals.push(garde.motif)
+        continue
+      }
+    }
     try {
       const result = await villeReadConnector(db, connector, intent.query)
       await log(result.summary, 1, { facturer: true, detail: 'exécution outil' })
@@ -738,6 +748,10 @@ async function villeApi(req, env, url) {
     if (from.id === to.id) return villeError('Un personnage ne peut pas se déléguer à lui-même')
     const connector = body.connector || (to.connectors || [])[0]
     if (!(to.connectors || []).includes(connector)) return villeError(`Connecteur « ${connector} » non attribué à ${to.name}`, 403)
+    // Atténuation StarNet : le sous-agent ne peut recevoir qu'un outil que son cadre possède
+    // réellement dans sa propre pièce (intersection cadre ∩ agent).
+    const droitCadre = await villeDroitsVerifier(db, from.id, connector, { contexte: `délégation ${from.id} → ${to.id}`, par: from.id })
+    if (!droitCadre.ok) return villeError(`Délégation refusée : ${droitCadre.motif}`, 403)
     const started = Date.now()
     await villeAddMessage(db, { channel: 'person:' + from.id, personnage: from.id, sender: from.id, role: 'assistant', body: `Sous-agent ${to.name} → ${body.mission || connector}`, kind: 'delegation', meta: { to: to.id, connector } })
     const mission = await runVilleMission(db, env, { personnage: to.id, connector, query: body.query || '', mission: body.mission || '', kind: 'sous-agent' })

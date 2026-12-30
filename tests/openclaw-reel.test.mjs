@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import worker from '../dist/server/index.js'
 import { openDB } from '../scripts/db.mjs'
-import { writeOpenClawProfile } from '../scripts/openclaw-profile.mjs'
+import { writeOpenClawProfile, openclawVilleMcpUrl } from '../scripts/openclaw-profile.mjs'
 import { createOpenClawProbe } from '../scripts/openclaw-probe.mjs'
 import { consoleViewHtml } from '../src/console.js'
 import { piecesOverviewHtml } from '../src/pieces.js'
@@ -87,6 +87,19 @@ test('MCP Idle City · jeton obligatoire, outils listés et vrai ordre créé av
   assert.match(row.titre, /fête de quartier/)
   const etat = await (await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ville_etat', arguments: {} } }, MCP_TOKEN)).json()
   assert.equal(JSON.parse(etat.result.content[0].text).taches, 1)
+  // Le message entrant Telegram et la confirmation de Taizi sont visibles dans le chat Idle City.
+  const fil = await worker.fetch(new Request('https://local/api/ville/messages?channel=person:taizi'), env)
+  const msgs = (await fil.json()).messages
+  const entrant = msgs.find(m => m.role === 'user' && m.sender === 'proprietaire' && /fête de quartier/.test(m.body))
+  assert.ok(entrant, 'message entrant visible dans le fil de Taizi')
+  assert.equal(entrant.meta?.source, 'openclaw-telegram')
+  const confirmation = msgs.find(m => m.role === 'assistant' && /Tâche réelle n°1/.test(m.body))
+  assert.ok(confirmation, 'confirmation de Taizi visible dans le fil')
+  assert.equal(confirmation.meta?.tache, 1)
+  assert.deepEqual(confirmation.meta?.tools, ['idle-ville__ville_ordre_creer'])
+  assert.equal(confirmation.meta?.source, 'openclaw-telegram')
+  // Le serveur MCP du profil de production pointe sur le serveur HTTP d'Idle City (3000), pas sur le gateway.
+  assert.equal(openclawVilleMcpUrl(), 'http://127.0.0.1:3000/api/ville/openclaw/mcp')
 })
 
 test('UI · état réel du moteur OpenClaw vérifié en direct, et non vérifié sans sonde', async () => {
@@ -332,6 +345,11 @@ test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâc
     const tache = await DB.prepare('SELECT id,titre,ordre,etat FROM ville_edict_taches WHERE id=?').bind(num).first()
     assert.ok(tache, 'la tâche réelle n°' + num + ' est en base')
     assert.match(tache.titre, /fête de quartier/)
+    // Le message entrant et la confirmation sont aussi visibles dans le chat Idle City de Taizi.
+    const filVille = await (await worker.fetch(new Request('https://local/api/ville/messages?channel=person:taizi'), { DB })).json()
+    assert.ok(filVille.messages.some(m => m.role === 'user' && m.sender === 'proprietaire' && /fête de quartier/.test(m.body) && m.meta?.source === 'openclaw-telegram'), 'message entrant visible dans le chat Idle City')
+    const confVille = filVille.messages.find(m => m.role === 'assistant' && /Tâche réelle n°\d+/.test(m.body))
+    assert.ok(confVille && confVille.meta?.tache === num, 'confirmation de Taizi liée à la tâche réelle dans le chat Idle City')
     assert.deepEqual(got.filter(m => Number(m.chat_id) === 99999), [], 'le chat non autorisé ne reçoit rien')
     assert.ok(modeleHits >= 2, 'le modèle a été appelé par la boucle d’agent OpenClaw (outil puis réponse)')
     assert.ok(mcpJournal.some(x => x.token === MCP_TOKEN), 'le serveur MCP Idle City a reçu le jeton du gateway')

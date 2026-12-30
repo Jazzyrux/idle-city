@@ -5,7 +5,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import {openClaw} from './gateway.mjs'
 import {createGatewayRuntime,providersFromEnv,infCompterFournisseurs,infMigrerCleEnvVault,loadInferenceConfig,bassinPourAgent} from './inference.mjs'
-import {writeOpenClawProfile,openclawTelegramFromEnv} from './openclaw-profile.mjs'
+import {writeOpenClawProfile,openclawTelegramFromEnv,openclawVilleMcpUrl} from './openclaw-profile.mjs'
 import {createOpenClawProbe} from './openclaw-probe.mjs'
 import {chatService,sessionPool} from './desk.mjs'
 import {openDB} from './db.mjs'
@@ -57,6 +57,9 @@ const home=resolve(root,'profiles')
 mkdirSync(home,{recursive:true,mode:0o700})
 const openclawPort=18789
 const openclawUrl='http://127.0.0.1:'+openclawPort
+// Le serveur HTTP d'Idle City écoute sur 3000 (voir server.listen plus bas) : le serveur MCP
+// du gateway pointe sur ce port, pas sur le port du gateway.
+const villePort=3000
 const configFile=resolve(home,'openclaw.json')
 // Jeton d'authentification du gateway : généré une fois puis conservé (fichier 0600), jamais en dur.
 function lireOuGenererJeton(path){
@@ -108,7 +111,7 @@ function miroirProfilCli(content){
 async function syncProfile(){
  try{
   const res=writeOpenClawProfile(home,{env:profileEnv,providers:runtime?.openclawConfig?.()||{direction:null,micro:[]},agents,telegram,realEngine:true,
-   mcpUrl:openclawUrl+'/api/ville/openclaw/mcp',mcpToken,gatewayPort:openclawPort,gatewayToken})
+   mcpUrl:openclawVilleMcpUrl(villePort),mcpToken,gatewayPort:openclawPort,gatewayToken})
   // Même contenu au chemin par défaut du CLI (HOME du conteneur) pour que
   // `openclaw channels status --json` mesure le gateway avec ce profil et son jeton.
   miroirProfilCli(res.content)
@@ -227,7 +230,7 @@ const server=http.createServer(async(req,res)=>{
   res.end(Buffer.from(await r.arrayBuffer()))
  }catch{res.writeHead(500).end()}
 })
-server.listen(3000,process.env.ATLAS_BIND||'127.0.0.1',()=>console.log('ATLAS READY'))
+server.listen(villePort,process.env.ATLAS_BIND||'127.0.0.1',()=>console.log('ATLAS READY'))
 void waitGateway()
 let waking=false
 setInterval(async()=>{

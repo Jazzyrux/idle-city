@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "source": {
+    "repo": "androoAGI/starnet",
+    "commit": "100e68a10801dc7a373ef09869462e92e1a0f291",
+    "licence": "MIT",
+    "fichiers": [
+      "sidecar/capability/registry.js",
+      "sidecar/capability/resolve.js",
+      "sidecar/capability/capGate.js",
+      "sidecar/capability/toolsets.js",
+      "sidecar/budget.js",
+      "sidecar/runstore.js",
+      "sidecar/deliverable-store.js"
+    ]
+  },
+  "regles": {
+    "objet": "Un objet posé actif dans la pièce accorde ses capacités à la pièce. Le décor sans grant n'accorde rien.",
+    "compute": "Adaptation Idle City : un poste attribué (ville_postes) porte la capacité compute, comme l'objet computer de StarNet. Sans poste, aucune exécution.",
+    "plafonds": "Les plafonds StarNet (run, agent, jour, global) arrêtent réellement l'exécution ; une valeur 0 ou absente laisse le scope non gouverné. Les plafonds historiques de la ville restent des compteurs.",
+    "outilsets": "Une famille de capacités désactivée retire ses grants de toutes les pièces, sauf compute."
+  },
+  "familles": [
+    { "id": "web", "label": "WEB & RÉSEAU", "desc": "Sources publiques et lectures réseau (ISTAT, CKAN, annuaire, sources)." },
+    { "id": "cabinet", "label": "CABINET & FICHIERS", "desc": "Lecture des registres et écriture des livrables OUTBOX." },
+    { "id": "orchestrator", "label": "ORCHESTRATION", "desc": "Factions, chantier, feuille de route et ordres Édict." },
+    { "id": "workbench", "label": "ATELIER D'EXÉCUTION", "desc": "Exécution et diagnostics d'exécution." },
+    { "id": "stationinfo", "label": "ÉTAT DE LA STATION", "desc": "Lecture de l'état réel de la ville." },
+    { "id": "connector", "label": "CONNECTEURS", "desc": "Baie de connecteurs et outils MCP." },
+    { "id": "memory", "label": "MÉMOIRE", "desc": "Observations datées et mémoire de la ville." },
+    { "id": "deliverable", "label": "LIVRABLES", "desc": "Nom lisible et provenance des fichiers livrés." }
+  ],
+  "_poste": [
+    { "capId": "compute", "tool": "model.chat", "scope": "execute", "requiresConsent": false, "network": true },
+    { "capId": "deliverable", "tool": "deliverable_note", "scope": "write", "requiresConsent": false, "network": false },
+    { "capId": "toolsearch", "tool": "tool.search", "scope": "read", "requiresConsent": false, "network": false }
+  ],
+  "objets": {
+    "imprimante": [
+      { "capId": "cabinet", "tool": "documents", "scope": "read", "requiresConsent": false, "network": false }
+    ],
+    "atelier": [
+      { "capId": "cabinet", "tool": "production", "scope": "write", "requiresConsent": true, "network": false }
+    ],
+    "tableau_factions": [
+      { "capId": "orchestrator", "tool": "factions", "scope": "read", "requiresConsent": false, "network": false }
+    ],
+    "serveur": [
+      { "capId": "workbench", "tool": "runtime", "scope": "execute", "requiresConsent": true, "network": true }
+    ],
+    "poste_ville": [
+      { "capId": "stationinfo", "tool": "ville", "scope": "read", "requiresConsent": false, "network": false }
+    ],
+    "baie": [
+      { "capId": "connector", "tool": "connectors", "scope": "read", "requiresConsent": false, "network": false }
+    ],
+    "tableau_chantier": [
+      { "capId": "orchestrator", "tool": "chantier", "scope": "read", "requiresConsent": false, "network": false }
+    ],
+    "registre_sources": [
+      { "capId": "web", "tool": "sources", "scope": "read", "requiresConsent": false, "network": true }
+    ],
+    "capteur_observations": [
+      { "capId": "memory", "tool": "observations", "scope": "read", "requiresConsent": false, "network": false }
+    ],
+    "sonde_mcp": [
+      { "capId": "connector", "tool": "mcp", "scope": "execute", "requiresConsent": false, "network": true }
+    ],
+    "poste_mesure": [
+      { "capId": "web", "tool": "istat", "scope": "read", "requiresConsent": false, "network": true }
+    ],
+    "carte_roadmap": [
+      { "capId": "orchestrator", "tool": "roadmap", "scope": "read", "requiresConsent": false, "network": false }
+    ],
+    "terminal_edict": [
+      { "capId": "orchestrator", "tool": "edict", "scope": "write", "requiresConsent": false, "network": false }
+    ],
+    "scanner_ckan": [
+      { "capId": "web", "tool": "ckan", "scope": "read", "requiresConsent": false, "network": true }
+    ],
+    "annuaire_entreprises": [
+      { "capId": "web", "tool": "annuaire", "scope": "read", "requiresConsent": false, "network": true }
+    ]
+  }
+}

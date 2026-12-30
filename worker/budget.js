@@ -412,6 +412,10 @@ async function villeStarnetGet(db, pathname, env = null) {
     const t2 = await villeStarnetTranche2Get(db, pathname, env)
     if (t2) return t2
   }
+  if (typeof villeStarReelGet === 'function') {
+    const reel = await villeStarReelGet(db, pathname, env)
+    if (reel) return reel
+  }
   if (pathname === '/budget') return await villeBudgetVue(db)
   if (pathname === '/recrutements') return await villeRecrutementVue(db)
   if (pathname === '/executions') {
@@ -431,13 +435,17 @@ async function villeStarnetPost(db, env, pathname, body = {}) {
     const t2 = await villeStarnetTranche2Post(db, env, pathname, body)
     if (t2) return t2
   }
+  if (typeof villeStarReelPost === 'function') {
+    const reel = await villeStarReelPost(db, env, pathname, body)
+    if (reel) return reel
+  }
   if (pathname === '/executions/reessayer') {
     const r = await villeExecutionReessayer(db, env, { id: body.id, par: body.par || 'shangshu' })
     if (r.ok) return Response.json(r, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
     return Response.json({ ...r, message: r.error }, { status: r.status || 400, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
   }
   if (pathname === '/budget/regles') {
-    const allowed = ['coutExecution', 'plafondAgent', 'budgetParBureau', 'salaireExecution', 'coutAgent', 'coutSousAgent', 'coutRobot', 'plafondAgents', 'plafondRobots', 'seuilApprobation', 'laisseNuit']
+    const allowed = ['coutExecution', 'plafondAgent', 'budgetParBureau', 'salaireExecution', 'coutAgent', 'coutSousAgent', 'coutRobot', 'plafondAgents', 'plafondRobots', 'seuilApprobation', 'laisseNuit', 'starnetPlafondRun', 'starnetPlafondAgent', 'starnetPlafondJour', 'starnetPlafondGlobal']
     for (const cle of allowed) {
       if (body[cle] === undefined || body[cle] === null) continue
       const n = Number(body[cle])

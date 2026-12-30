@@ -66,6 +66,13 @@ async function villeOpenClawMcp(req, env) {
     const tacheId = await villeEdictCreateTask(db, texte, 'proprietaire')
     const at = Date.now()
     const message = `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.`
+    // Le message entrant Telegram et la confirmation de Taizi sont visibles dans le chat Idle City
+    // (person:taizi), en plus de la réponse renvoyée par le bot dans Telegram.
+    try {
+      await villeAddMessage(db, { channel: 'person:taizi', personnage: 'taizi', sender: 'proprietaire', role: 'user', body: texte, kind: 'chat', meta: { source: 'openclaw-telegram' } })
+      await villeAddMessage(db, { channel: 'person:taizi', personnage: 'taizi', sender: 'taizi', role: 'assistant', body: message, kind: 'chat', model: 'openclaw', meta: { source: 'openclaw-telegram', tache: tacheId, tools: ['idle-ville__ville_ordre_creer'] } })
+      if (typeof villeMarkActivity === 'function') await villeMarkActivity(db, 'taizi', { status: 'working', action: 'Ordre reçu par Telegram', detail: message, ok: true, kind: 'ordre', extra: { tache: tacheId, source: 'openclaw-telegram' } }).catch(() => {})
+    } catch {}
     try {
       await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
         'taizi', 'ordre', 'openclaw-mcp', JSON.stringify({ question: texte.slice(0, 300), tache: tacheId, source: 'openclaw-telegram' }), message, 1, at, 0).run()

@@ -186,6 +186,11 @@ export function writeOpenClawProfile(rootInput, options = {}) {
   return { file: target, config, content }
 }
 
+// URL du serveur MCP local d'Idle City (le serveur HTTP écoute sur 3000).
+export function openclawVilleMcpUrl(port = 3000) {
+  return 'http://127.0.0.1:' + port + '/api/ville/openclaw/mcp'
+}
+
 const estCli = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (estCli) {
   const env = process.env

@@ -498,6 +498,33 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
     }).catch(() => null)
     return { ok: false, status: droitMission.budget_bloque ? 402 : 403, error: droitMission.motif, budget_bloque: Boolean(droitMission.budget_bloque), execution_id: null }
   }
+  // Budget réel StarNet (plafonds run/agent/jour/global, côté governement) : l'exécution est
+  // arrêtée avant tout appel réseau si un plafond est atteint ou serait dépassé.
+  if (typeof villeStarBudgetVerifier === 'function') {
+    const reglesBudget = await villeBudgetRegles(db).catch(() => ({ coutExecution: 1 }))
+    const gardeBudget = await villeStarBudgetVerifier(db, { agent: ch.id, bureau: ch.office || null, cout: reglesBudget.coutExecution }).catch(() => ({ ok: true }))
+    if (gardeBudget.ok === false) {
+      const atB = Date.now()
+      const exB = await villeBudgetEnregistrerExecution(db, {
+        personnage: ch.id, kind, tool: connector, input: { query: query || '', mission: mission || '' },
+        output: gardeBudget.motif, ok: false, at: atB, ms: 0, bureau: ch.office || null,
+        facturer: false, budget_bloque: true, cout: 0, detail: 'plafond StarNet',
+      }).catch(() => null)
+      const runIdB = 'run-' + crypto.randomUUID()
+      const runB = typeof villeStarRunEnregistrer === 'function'
+        ? await villeStarRunEnregistrer(db, {
+            runId: runIdB, agent: ch.id, bureau: ch.office || null, kind, tool: connector,
+            titre: mission || `Mission ${connector}`, outcome: 'budget', raison: 'budget', tours: 1, cout: 0,
+            ts: atB, startedAt: atB, endedAt: atB, erreur: gardeBudget.motif, artefacts: [],
+            meta: { scope: gardeBudget.blocked, detail: gardeBudget.detail, caps: gardeBudget.caps },
+          }).catch(() => null) : null
+      return {
+        ok: false, status: 402, error: gardeBudget.motif, budget_bloque: true, scope: gardeBudget.blocked,
+        run_id: runB?.runId || runIdB, execution_id: exB?.id ?? null,
+        execution: exB ? { ...exB, ok: false, budget_bloque: true, output: gardeBudget.motif } : null,
+      }
+    }
+  }
   const started = Date.now()
   let result
   try {
@@ -512,8 +539,21 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
     await sql(db, "INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,at,meta) VALUES(?,?,?,?,?,?,?,?)",
       'person:' + ch.id, ch.id, ch.id, 'assistant', reply, 'mission', Date.now(), JSON.stringify({ ok: false, connector })).run()
     await setPersonnage(db, ch.id, { status: 'blocked' })
+    const atErr = Date.now()
+    const runIdErr = 'run-' + crypto.randomUUID()
+    const livErr = typeof villeStarLivrableEnregistrer === 'function'
+      ? await villeStarLivrableEnregistrer(db, {
+          livrableId: 'liv-' + runIdErr.slice(4), runId: runIdErr, agent: ch.id, bureau: bureau?.id || ch.office || null,
+          titre: mission || `Mission ${connector}`, resume: message, statut: 'failed', kind: 'files', fichiers: [], source: 'run', keptIn: null,
+        }).catch(() => null) : null
+    const runErr = typeof villeStarRunEnregistrer === 'function'
+      ? await villeStarRunEnregistrer(db, {
+          runId: runIdErr, agent: ch.id, bureau: bureau?.id || ch.office || null, kind, tool: connector,
+          titre: mission || `Mission ${connector}`, outcome: 'error', raison: 'error', tours: 1, cout: ex?.cout ?? null,
+          ts: atErr, startedAt: started, endedAt: atErr, erreur: message, artefacts: [], livrableId: livErr?.livrable_id || null,
+        }).catch(() => null) : null
     await syncWorkspaceState(db, { force: true })
-    return { ok: false, status: 502, error: message, execution: { ok: false, message, cout: ex?.cout ?? null }, execution_id: ex?.id ?? null, cout: ex?.cout ?? null }
+    return { ok: false, status: 502, error: message, execution: { ok: false, message, cout: ex?.cout ?? null }, execution_id: ex?.id ?? null, cout: ex?.cout ?? null, run_id: runErr?.runId || runIdErr, livrable_id: livErr?.livrable_id || null }
   }
   const ms = Date.now() - started
   const ticket = crypto.randomUUID()
@@ -545,11 +585,29 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
     mesure: { resume: result.summary, lignes: result.rows || 0, connecteur: connector, requete: query || '', source: result.proof?.source || result.proof?.tool || null },
     source: result.proof?.source || result.proof?.tool || null,
   }).catch(() => null)
+  const livrable = typeof villeStarLivrableEnregistrer === 'function'
+    ? await villeStarLivrableEnregistrer(db, {
+        livrableId: 'liv-' + ticket, runId: receipt.runId, agent: ch.id, bureau: bureau?.id || ch.office || null,
+        titre: mission || `Mission ${connector}`, resume: result.summary, statut: 'kept', kind: 'files',
+        fichiers: outbox
+          ? [{ path: outbox.fichier, bytes: outbox.taille, sha256: outbox.empreinte, outbox_id: outbox.id, nom: outbox.nom }]
+          : [{ path: fileRel, bytes: markdown.length, sha256: sha }],
+        outboxId: outbox?.id ?? null, source: 'run', keptIn: outbox ? 'outbox' : null,
+      }).catch(() => null) : null
   const ex = await villeBudgetEnregistrerExecution(db, {
     personnage: ch.id, kind, tool: connector, input: { query: query || '', mission: mission || '' },
     output: result.summary, ok: true, at: started, ms, bureau: bureau?.id || ch.office || null, facturer: true,
   }).catch(() => null)
   const at = Date.now()
+  const run = typeof villeStarRunEnregistrer === 'function'
+    ? await villeStarRunEnregistrer(db, {
+        runId: receipt.runId, agent: ch.id, bureau: bureau?.id || ch.office || null, kind, tool: connector,
+        titre: mission || `Mission ${connector}`, outcome: 'done', raison: 'done', tours: 1, tokens: null, cout: ex?.cout ?? null,
+        ts: at, startedAt: started, endedAt: at, livrableId: livrable?.livrable_id || null,
+        livrableFichier: outbox?.fichier || fileRel,
+        artefacts: [{ kind: 'file', path: outbox?.fichier || fileRel, bytes: outbox?.taille ?? markdown.length }],
+        meta: { query: query || null, connector, outbox_id: outbox?.id ?? null },
+      }).catch(() => null) : null
   await sql(db, 'INSERT INTO ville_messages(channel,personnage,sender,role,body,kind,at,meta) VALUES(?,?,?,?,?,?,?,?)',
     'person:' + ch.id, ch.id, ch.id, 'assistant', `Mission accomplie · ${result.summary}`, 'mission', at,
     JSON.stringify({ ok: true, connector, outputId, runId: receipt.runId, rows: result.rows, proof: result.proof })).run()
@@ -559,5 +617,5 @@ async function runVilleMission(db, env, { personnage, connector, query, mission,
   await setPersonnage(db, ch.id, { status: 'done', lastAt: at, lastExecutionAt: at, lastAction: `Mission ${connector}`, lastOk: 1, lastResult: result.summary.slice(0, 300), history })
   await appendBayJournal(db, `${ch.name} · ${result.summary}`.slice(0, 180))
   await syncWorkspaceState(db, { force: true })
-  return { ok: true, output: { id: outputId, at, personnage: ch.id, name: ch.name, bureau: bureau?.label || ch.office, connector, query: query || '', summary: result.summary, rows: result.rows || 0, digest, proof: result.proof, file: fileRel, runId: receipt.runId, outbox, cout: ex?.cout ?? null, execution_id: ex?.id ?? null }, execution_id: ex?.id ?? null, ms }
+  return { ok: true, output: { id: outputId, at, personnage: ch.id, name: ch.name, bureau: bureau?.label || ch.office, connector, query: query || '', summary: result.summary, rows: result.rows || 0, digest, proof: result.proof, file: fileRel, runId: receipt.runId, outbox, cout: ex?.cout ?? null, execution_id: ex?.id ?? null, livrable_id: livrable?.livrable_id || null, run: run || null }, execution_id: ex?.id ?? null, ms, run_id: run?.runId || receipt.runId, livrable_id: livrable?.livrable_id || null }
 }
