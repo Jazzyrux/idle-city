@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDB } from '../scripts/db.mjs'
-import { parseProviders, createProviderGateway, inferenceGatewayFromEnv } from '../scripts/inference.mjs'
+import { parseProviders, createProviderGateway, createGatewayRuntime, inferenceGatewayFromEnv } from '../scripts/inference.mjs'
 import { cycleNextDelayMs, INFERENCE_EXHAUSTED_RETRY_MS } from '../scripts/cycle-loop.mjs'
 import worker from '../dist/server/index.js'
 
@@ -283,4 +283,76 @@ test('Inférence · liste absente : ancien comportement inchangé (GATEWAY et va
   assert.equal(data.messages.at(-1).body, 'Réponse par l’ancien chemin.')
   assert.equal(data.messages.at(-1).model, 'atlas/deepseek-v4.1-flash:free')
   assert.equal(calls.length, 1)
+})
+
+test('Inférence · direction : un raisonnement tronqué produit un nouveau tir avec un max_tokens plus grand', async () => {
+  const DB = openDB(':memory:')
+  const calls = []
+  const rt = createGatewayRuntime({
+    db: DB,
+    env: { DEEPSEEK_API_KEY: 'sk-test-raisonnement' },
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}')
+      calls.push({ url, body })
+      if (calls.length === 1) {
+        return Response.json({ model: body.model, choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: 'Raisonnement long avant le JSON du plan.' } }] })
+      }
+      return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"taches":[]}' } }] })
+    },
+  })
+  await rt.refresh('test', 'test')
+  const r = await rt.gateway(0, [{ role: 'user', content: 'Planifie la ville.' }], { agent: 'zhongshu', maxTokens: 1600 })
+  assert.equal(r.status, 200)
+  const data = await r.json()
+  assert.equal(calls.length, 2, 'un seul nouveau tir')
+  assert.equal(calls[0].body.max_tokens, 1600)
+  assert.ok(calls[1].body.max_tokens >= 8000, 'budget de relance : ' + calls[1].body.max_tokens)
+  assert.ok(calls[1].body.max_tokens > calls[0].body.max_tokens)
+  assert.equal(data.choices[0].message.content, '{"taches":[]}')
+  assert.equal(data.model, 'deepseek/deepseek-flash')
+  assert.equal(rt.gateway.status().bassins.direction.appels, 1, 'un appel logique réussi')
+})
+
+test('Inférence · direction : reasoning_content présent avec finish_reason stop déclenche aussi la relance', async () => {
+  const DB = openDB(':memory:')
+  const calls = []
+  const rt = createGatewayRuntime({
+    db: DB,
+    env: { DEEPSEEK_API_KEY: 'sk-test-raisonnement' },
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}')
+      calls.push(body)
+      if (calls.length === 1) {
+        return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '', reasoning_content: 'Le raisonnement a occupé la sortie.' } }] })
+      }
+      return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"taches":[]}' } }] })
+    },
+  })
+  await rt.refresh('test', 'test')
+  const r = await rt.gateway(0, [{ role: 'user', content: 'Planifie la ville.' }], { agent: 'zhongshu', maxTokens: 1600 })
+  assert.equal(r.status, 200)
+  assert.equal(calls.length, 2)
+  assert.ok(calls[1].max_tokens >= 8000 && calls[1].max_tokens > calls[0].max_tokens)
+  assert.equal((await r.json()).choices[0].message.content, '{"taches":[]}')
+})
+
+test('Inférence · direction : un raisonnement sans contenu final après relance échoue clairement, sans réponse vide', async () => {
+  const DB = openDB(':memory:')
+  const calls = []
+  const rt = createGatewayRuntime({
+    db: DB,
+    env: { DEEPSEEK_API_KEY: 'sk-test-raisonnement' },
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}')
+      calls.push(body)
+      return Response.json({ model: body.model, choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: 'Encore trop long.' } }] })
+    },
+  })
+  await rt.refresh('test', 'test')
+  const r = await rt.gateway(0, [{ role: 'user', content: 'Planifie la ville.' }], { agent: 'zhongshu', maxTokens: 1600 })
+  assert.equal(r.status, 502)
+  const data = await r.json()
+  assert.equal(calls.length, 2, 'une seule relance, pas de boucle')
+  assert.match(data.error.message, /raisonnement sans contenu final après relance \(max_tokens 8000\)/)
+  assert.doesNotMatch(data.error.message, /réponse vide/)
 })

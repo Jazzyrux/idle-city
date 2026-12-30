@@ -1,4 +1,35 @@
 // Idle City · Edict — API de l'écran Ordonner (Taizi, tâches, créations) et fil de Taizi.
+// Une tâche rejetée car le plan n'a pas été produit (réponse vide d'un modèle à raisonnement)
+// est reprise au même identifiant quand le même ordre est relancé, au lieu de créer un doublon.
+async function villeEdictTacheRejouable(db, ordre) {
+  const cible = String(ordre || '').trim()
+  if (!cible) return null
+  const rows = (await sql(db, "SELECT id,ordre,etat,plan FROM ville_edict_taches WHERE etat='rejetee' ORDER BY id DESC LIMIT 50").all()).results || []
+  for (const row of rows) {
+    if (String(row.ordre || '').trim() !== cible) continue
+    let plan = []
+    try { plan = JSON.parse(row.plan || '[]') } catch { plan = [] }
+    if (Array.isArray(plan) && plan.length) continue
+    const trace = (await sql(db, "SELECT role,action,detail FROM ville_edict_trace WHERE tache=? AND action IN ('echec','rejet') ORDER BY id DESC LIMIT 30", row.id).all()).results || []
+    const planVide = trace.some(x =>
+      (x.role === 'zhongshu' && x.action === 'echec' && /plan non produit|réponse vide|raisonnement|sortie tronquée|modèle/i.test(String(x.detail || ''))) ||
+      (x.role === 'menxia' && x.action === 'rejet' && /^Plan vide/i.test(String(x.detail || ''))))
+    if (planVide) return row
+  }
+  return null
+}
+
+async function villeEdictTacheReprendre(db, row) {
+  // Si l'ancienne exécution vient d'écrire son rejet et achève son nettoyage en arrière-plan,
+  // on attend sa fin réelle avant de remettre la tâche en file, pour ne pas perdre la reprise.
+  const cle = typeof villeEdictCle === 'function' && typeof villeEdictRunning !== 'undefined' ? villeEdictCle(db, row.id) : null
+  if (cle) for (let i = 0; i < 200 && villeEdictRunning.has(cle); i++) await new Promise(r => setTimeout(r, 25))
+  const now = Date.now()
+  await sql(db, 'UPDATE ville_edict_taches SET etat=?,plan=?,revue=?,revue_motif=?,distribution=?,resultats=?,rapport=?,maj=? WHERE id=?',
+    'recue', '[]', null, null, '[]', '[]', null, now, row.id).run()
+  await villeEdictTrace(db, row.id, 'taizi', 'reprise', `Ordre identique relancé : tâche n°${row.id} reprise (plan vide précédent), l'historique de trace est conservé.`, 1).catch(() => {})
+}
+
 async function villeEdictOrderReply(db, env, text) {
   const channel = 'person:taizi'
   const ch = await getPersonnage(db, 'taizi')
@@ -21,7 +52,15 @@ async function villeEdictOrderReply(db, env, text) {
   }
   await villeAddMessage(db, { channel, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
   let tacheId
-  try { tacheId = await villeEdictCreateTask(db, text, 'proprietaire') } catch { tacheId = null }
+  let reprise = false
+  const rejouable = cahier ? null : await villeEdictTacheRejouable(db, text)
+  if (rejouable) {
+    tacheId = rejouable.id
+    reprise = true
+    await villeEdictTacheReprendre(db, rejouable)
+  } else {
+    try { tacheId = await villeEdictCreateTask(db, text, 'proprietaire') } catch { tacheId = null }
+  }
   if (!tacheId) {
     const r = await villeRespond(db, env, ch, channel, text)
     return r.ok ? { status: 200, body: { ok: true, message: r.message, messages: await villeHistory(db, channel, 6) } } : { status: r.status || 502, body: { error: r.error } }
@@ -32,9 +71,11 @@ async function villeEdictOrderReply(db, env, text) {
   if (villeEdictDeliveryItems(text).length) {
     try { zoneNote = (await villeAtlasResolveOrderZone(db, text))?.note || '' } catch {}
   }
-  const answer = cahier
-    ? `Cahier des charges reçu en entier (${text.length} caractères) et enregistré sous la tâche réelle n°${tacheId}. Taizi le découpe et le distribue aux ministères ; l’avancement se voit dans l’écran Activité.`
-    : `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.${zoneNote ? ' ' + zoneNote : ''}`
+  const answer = reprise
+    ? `Tâche réelle n°${tacheId} reprise (même identifiant, historique conservé) : zhongshu replanifie avec le budget adapté, menxia contrôle, shangshu distribue aux ministères, puis rapport final.${zoneNote ? ' ' + zoneNote : ''}`
+    : cahier
+      ? `Cahier des charges reçu en entier (${text.length} caractères) et enregistré sous la tâche réelle n°${tacheId}. Taizi le découpe et le distribue aux ministères ; l’avancement se voit dans l’écran Activité.`
+      : `Tâche réelle n°${tacheId} enregistrée. Le travail continue derrière : zhongshu planifie, menxia contrôle, shangshu distribue aux ministères, puis rapport final.${zoneNote ? ' ' + zoneNote : ''}`
   const msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind: 'ordre', meta: { edict: { tache: tacheId, etat: 'recue' }, tools: [] } })
   await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
     ch.id, 'ordre', 'edict', JSON.stringify({ question: text.slice(0, 300), tache: tacheId }), answer, 1, started, Date.now() - started).run()
@@ -42,7 +83,7 @@ async function villeEdictOrderReply(db, env, text) {
   await villeMarkActivity(db, ch.id, { status: 'done', action: 'Ordre reçu · tâche n°' + tacheId, detail: text.slice(0, 200), kind: 'ordre', extra: { tache: tacheId } }).catch(() => {})
   // Lancement en arrière-plan, sans bloquer la réponse HTTP.
   setTimeout(() => { villeEdictRunSafe(db, env, tacheId, text).catch(() => {}) }, 0)
-  return { status: 200, body: { ok: true, message: msg, tache: tacheId, etat: 'recue', cahier, messages: await villeHistory(db, channel, 6) } }
+  return { status: 200, body: { ok: true, message: msg, tache: tacheId, etat: 'recue', cahier, ...(reprise ? { reprise: true } : {}), messages: await villeHistory(db, channel, 6) } }
 }
 
 // L'origine d'un POST est acceptée si elle est celle de la requête (accès direct)

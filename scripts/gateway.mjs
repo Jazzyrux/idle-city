@@ -7,7 +7,7 @@ export function openClaw(env){
  return async (i,messages,options={})=>{
   if(!Number.isInteger(i)||i<0||i>=96)throw Error('Profil invalide')
   // Une session stable par fil (champ OpenAI `user`) garde l'identifiant côté passerelle.
-  const maxTokens=Math.max(256,Number(env.IDLE_GATEWAY_MAX_TOKENS??process.env.IDLE_GATEWAY_MAX_TOKENS)||1600)
+  const maxTokens=Math.max(256,Number(options?.maxTokens??env.IDLE_GATEWAY_MAX_TOKENS??process.env.IDLE_GATEWAY_MAX_TOKENS)||1600)
   const body={model:'openclaw/idle-'+i,messages,max_tokens:maxTokens}
   if(typeof options?.session==='string'&&/^[a-zA-Z0-9:_-]{1,100}$/.test(options.session))body.user=options.session
   if(Array.isArray(options?.tools)&&options.tools.length){body.tools=options.tools;if(options.tool_choice)body.tool_choice=options.tool_choice}

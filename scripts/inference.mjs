@@ -225,6 +225,21 @@ function readContent(data) {
   return toolCalls.length ? '[tool_calls]' : ''
 }
 
+// Les modèles à raisonnement (deepseek-flash) écrivent d'abord dans reasoning_content.
+// Un contenu final vide avec finish_reason « length » ou un raisonnement présent signifie
+// que le quota de sortie a été mangé par le raisonnement : on relance une fois plus large.
+const DIRECTION_MIN_RETRY_TOKENS = 8000
+function readReasoning(data) {
+  const choice = data?.choices?.[0]
+  const message = choice?.message
+  let reasoning = message?.reasoning_content ?? message?.reasoning ?? choice?.reasoning_content ?? data?.reasoning_content
+  if (Array.isArray(reasoning)) reasoning = reasoning.map(part => typeof part === 'string' ? part : (part?.text ?? '')).filter(Boolean).join('')
+  return typeof reasoning === 'string' ? reasoning.trim() : ''
+}
+function finishReason(data) {
+  return String(data?.choices?.[0]?.finish_reason || '').trim().toLowerCase()
+}
+
 async function writeDecisionJournal(db, { at, action, de, vers, raison }) {
   if (!db || typeof db.prepare !== 'function') return
   try {
@@ -486,47 +501,64 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     }
     const modelDir = String(options?.model || '').trim() || dir.model
     const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + cle }
-    const body = { model: modelDir, messages, max_tokens: Math.max(256, Number(options?.maxTokens ?? globalThis.process?.env?.IDLE_GATEWAY_MAX_TOKENS) || DEFAULT_MAX_TOKENS) }
-    if (typeof options?.session === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(options.session)) body.user = options.session
-    if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
-    let response
-    try {
-      response = await fetchImpl(completionsUrl(dir.baseUrl), {
-        method: 'POST', redirect: 'error', headers,
-        signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)),
-        body: JSON.stringify(body),
-      })
-    } catch (error) {
-      const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
-      infEnregistrer(db, 'direction', { at: now(), ok: false })
-      return Response.json({ error: { message: `bassin direction (${modelDir}) : ${timedOut ? 'délai dépassé' : 'erreur réseau'} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
-    }
-    if (!response || !response.ok) {
-      const status = Number(response?.status) || 0
+    let maxTokens = Math.max(256, Number(options?.maxTokens ?? globalThis.process?.env?.IDLE_GATEWAY_MAX_TOKENS) || DEFAULT_MAX_TOKENS)
+    let relance = false
+    let aRaisonne = false
+    while (true) {
+      const body = { model: modelDir, messages, max_tokens: maxTokens }
+      if (typeof options?.session === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(options.session)) body.user = options.session
+      if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
+      let response
+      try {
+        response = await fetchImpl(completionsUrl(dir.baseUrl), {
+          method: 'POST', redirect: 'error', headers,
+          signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)),
+          body: JSON.stringify(body),
+        })
+      } catch (error) {
+        const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+        infEnregistrer(db, 'direction', { at: now(), ok: false })
+        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${timedOut ? 'délai dépassé' : 'erreur réseau'} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
+      }
+      if (!response || !response.ok) {
+        const status = Number(response?.status) || 0
+        let raw = ''
+        try { raw = await response.text() } catch {}
+        let json = null
+        try { json = raw ? JSON.parse(raw) : null } catch {}
+        const detail = errorDetailFromBody(raw, json)
+        const short = status === 401 || status === 403 ? `HTTP ${status} (clé refusée)`
+          : status === 402 ? 'HTTP 402 (crédit épuisé)' : status === 429 ? 'HTTP 429 (quota épuisé)'
+          : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
+        infEnregistrer(db, 'direction', { at: now(), ok: false })
+        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${short}${detail ? ' — ' + detail : ''} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
+      }
       let raw = ''
-      try { raw = await response.text() } catch {}
-      let json = null
-      try { json = raw ? JSON.parse(raw) : null } catch {}
-      const detail = errorDetailFromBody(raw, json)
-      const short = status === 401 || status === 403 ? `HTTP ${status} (clé refusée)`
-        : status === 402 ? 'HTTP 402 (crédit épuisé)' : status === 429 ? 'HTTP 429 (quota épuisé)'
-        : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
-      infEnregistrer(db, 'direction', { at: now(), ok: false })
-      return Response.json({ error: { message: `bassin direction (${modelDir}) : ${short}${detail ? ' — ' + detail : ''} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
+      let data = null
+      try { raw = await response.text(); data = JSON.parse(raw) } catch {
+        infEnregistrer(db, 'direction', { at: now(), ok: false })
+        return Response.json({ error: { message: `bassin direction (${modelDir}) : réponse illisible — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
+      }
+      if (!readContent(data)) {
+        const reasoned = Boolean(readReasoning(data))
+        if (reasoned) aRaisonne = true
+        const truncated = finishReason(data) === 'length'
+        if (!relance && (truncated || reasoned)) {
+          relance = true
+          const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
+          maxTokens = Math.max(next, maxTokens + 1)
+          continue
+        }
+        infEnregistrer(db, 'direction', { at: now(), ok: false })
+        const why = aRaisonne
+          ? `raisonnement sans contenu final${relance ? ' après relance' : ''} (max_tokens ${maxTokens})`
+          : truncated ? `sortie tronquée sans contenu final (max_tokens ${maxTokens})` : 'réponse vide'
+        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${why} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
+      }
+      const cout = coutDirectionUsd(data?.usage, dir.prix)
+      infEnregistrer(db, 'direction', { at: now(), ok: true, cout })
+      return Response.json({ ...data, model: `${dir.name}/${modelDir}` })
     }
-    let raw = ''
-    let data = null
-    try { raw = await response.text(); data = JSON.parse(raw) } catch {
-      infEnregistrer(db, 'direction', { at: now(), ok: false })
-      return Response.json({ error: { message: `bassin direction (${modelDir}) : réponse illisible — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
-    }
-    if (!readContent(data)) {
-      infEnregistrer(db, 'direction', { at: now(), ok: false })
-      return Response.json({ error: { message: `bassin direction (${modelDir}) : réponse vide — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
-    }
-    const cout = coutDirectionUsd(data?.usage, dir.prix)
-    infEnregistrer(db, 'direction', { at: now(), ok: true, cout })
-    return Response.json({ ...data, model: `${dir.name}/${modelDir}` })
   }
 
   async function appelerMicro(messages, options = {}) {

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDB } from '../scripts/db.mjs'
+import { createGatewayRuntime } from '../scripts/inference.mjs'
 import worker from '../dist/server/index.js'
 import { activiteViewHtml } from '../src/activite.js'
 import { renderEcranFiche } from '../src/outputs.js'
@@ -224,6 +225,113 @@ test('Mission · un ministère dont le modèle ne produit rien passe bloqué en 
     const html = activiteViewHtml(act, { ordre: { id: r.tache }, nature: 'tous', taches: await f.getJson('/edict/taches?id=' + r.tache) })
     assert.match(html, new RegExp('data-tache-agent="' + task.id + '" data-tache-etat="bloquee"'))
     assert.match(html, /Bloqué/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('Mission · un zhongshu à raisonnement tronqué est relancé avec un budget plus grand et livre ses fichiers OUTBOX', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-mission-'))
+  const previous = process.env.IDLE_ATLAS_DIR
+  process.env.IDLE_ATLAS_DIR = dir
+  try {
+    const DB = openDB()
+    const calls = []
+    let tirsZhongshu = 0
+    const rt = createGatewayRuntime({
+      db: DB,
+      env: { DEEPSEEK_API_KEY: 'sk-test-mission-raisonnement' },
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(init?.body || '{}')
+        const prompt = String(body.messages?.[body.messages.length - 1]?.content || '')
+        const role = (/^Tu es ([^,]+),/.exec(prompt) || [])[1] || ''
+        calls.push({ role, max_tokens: body.max_tokens, model: body.model })
+        if (role === 'Zhongshu') {
+          tirsZhongshu++
+          if (tirsZhongshu === 1) {
+            return Response.json({ model: body.model, choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: 'Je pèse les besoins réels du quartier avant de rédiger le plan.' } }] })
+          }
+          return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(PLAN) } }] })
+        }
+        if (role === 'Menxia') {
+          return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ approuve: true, motif: 'Plan concret et complet.' }) } }] })
+        }
+        if (role === 'Shangshu') {
+          return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Rapport final compilé : les 3 sous-tâches sont livrées.' } }] })
+        }
+        const texte = `# Livrable ${role}\n\nContenu réel produit par le modèle à raisonnement pour ${role}.`
+        return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: texte } }] })
+      },
+    })
+    await rt.refresh('test', 'test')
+    const env = { DB, GATEWAY: rt.gateway }
+    const request = (path, body) => worker.fetch(new Request('https://local/api/ville' + path, body ? {
+      method: 'POST', headers: { 'x-city': '1', 'content-type': 'application/json' }, body: JSON.stringify(body),
+    } : {}), env)
+    const getJson = async path => {
+      const r = await request(path)
+      assert.equal(r.status, 200, path + ' → ' + r.status)
+      return r.json()
+    }
+    const r = await (await request('/edict/ordre', { text: ORDRE })).json()
+    assert.equal(r.ok, true)
+    const t = await waitTask(getJson, r.tache)
+    assert.equal(t.etat, 'terminee')
+    assert.equal(t.resultats.length, ROLES.length)
+    assert.ok(t.resultats.every(x => x.ok === true && x.livraisons.length === 1))
+    const zh = calls.filter(c => c.role === 'Zhongshu')
+    assert.equal(zh.length, 2, 'zhongshu : un seul nouveau tir après raisonnement tronqué')
+    assert.ok(zh[0].max_tokens >= 4096, 'budget de plan demandé d’emblée : ' + zh[0].max_tokens)
+    assert.ok(zh[1].max_tokens > zh[0].max_tokens && zh[1].max_tokens >= 8000, 'relance avec max_tokens plus grand : ' + zh[1].max_tokens)
+    const mx = calls.filter(c => c.role === 'Menxia')
+    assert.ok(mx.length >= 1 && mx.every(c => c.max_tokens >= 4096), 'menxia demande aussi le budget de plan')
+    for (const role of ROLES) {
+      const capital = role.charAt(0).toUpperCase() + role.slice(1)
+      assert.equal(calls.filter(c => c.role === capital).length, 1, 'modèle appelé une fois pour ' + role)
+      const outbox = rows(DB, "SELECT * FROM ville_outbox WHERE tache=? AND agent=? AND fichier LIKE '%mission-%'", r.tache, role)
+      assert.equal(outbox.length, 1, 'fichier OUTBOX pour ' + role)
+      const res = await request('/outbox/fichier?id=' + outbox[0].id)
+      assert.equal(res.status, 200)
+      assert.match(await res.text(), new RegExp('raisonnement pour ' + capital))
+    }
+    assert.equal(rows(DB, 'SELECT COUNT(*) n FROM ville_taches_agents WHERE ordre=?', r.tache)[0].n, ROLES.length)
+  } finally {
+    if (previous === undefined) delete process.env.IDLE_ATLAS_DIR
+    else process.env.IDLE_ATLAS_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Mission · une tâche rejetée car plan vide est reprise au même numéro quand le même ordre est relancé', async () => {
+  let panne = true
+  const f = fixture({ surcharger: input => {
+    if (panne && input.personnage.id === 'zhongshu') throw Error('modèle temporairement indisponible pour le plan')
+    return undefined
+  } })
+  try {
+    await f.getJson('/edict')
+    const r1 = await (await f.request('/edict/ordre', { text: ORDRE })).json()
+    assert.equal(r1.ok, true)
+    const t1 = await waitTask(f.getJson, r1.tache)
+    assert.equal(t1.etat, 'rejetee')
+    assert.ok(t1.trace.some(x => x.role === 'zhongshu' && x.action === 'echec' && /plan non produit/.test(x.detail || '')), 'échec daté conservé')
+    assert.equal(rows(f.DB, 'SELECT COUNT(*) n FROM ville_outbox WHERE tache=?', r1.tache)[0].n, 0)
+    const nbTaches = rows(f.DB, 'SELECT COUNT(*) n FROM ville_edict_taches')[0].n
+    panne = false
+    const r2 = await (await f.request('/edict/ordre', { text: ORDRE })).json()
+    assert.equal(r2.ok, true)
+    assert.equal(r2.reprise, true, 'la réponse dit que la tâche est reprise')
+    assert.equal(r2.tache, r1.tache, 'même identifiant de tâche, aucun doublon')
+    assert.equal(rows(f.DB, 'SELECT COUNT(*) n FROM ville_edict_taches')[0].n, nbTaches)
+    const t2 = await waitTask(f.getJson, r1.tache)
+    assert.equal(t2.id, r1.tache)
+    assert.equal(t2.etat, 'terminee')
+    assert.equal(t2.resultats.length, ROLES.length)
+    assert.ok(t2.trace.some(x => x.role === 'taizi' && x.action === 'reprise'), 'reprise tracée')
+    assert.ok(t2.trace.some(x => x.role === 'zhongshu' && x.action === 'echec'), 'ancien échec daté conservé dans l’historique')
+    for (const role of ROLES) {
+      assert.equal(rows(f.DB, "SELECT COUNT(*) n FROM ville_outbox WHERE tache=? AND agent=? AND fichier LIKE '%mission-%'", r1.tache, role)[0].n, 1, 'fichier OUTBOX livré pour ' + role)
+    }
   } finally {
     f.cleanup()
   }

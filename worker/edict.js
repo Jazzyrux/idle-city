@@ -623,6 +623,9 @@ async function villeEdictRunCahier(db, env, tacheId, texte) {
 }
 
 // Plan et revue attendent du JSON brut : pas de lissage en prose.
+// Budget de sortie propre au plan : le raisonnement des modèles deepseek-flash
+// consomme une partie du quota avant le JSON, 1600 tokens ne suffisent pas.
+const EDICT_PLAN_MAX_TOKENS = 4096
 const villeEdictRunning = globalThis.__villeEdictEnCours ||= new Set()
 
 async function villeEdictRunSafe(db, env, tacheId, texte) {
@@ -633,10 +636,11 @@ async function villeEdictRunSafe(db, env, tacheId, texte) {
   finally { villeEdictRunning.delete(cle) }
 }
 
-async function villeEdictJsonModel(env, ch, question, context) {
+async function villeEdictJsonModel(env, ch, question, context, opts = {}) {
   const sys = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
+  const maxTokens = Math.max(256, Number(opts.maxTokens ?? EDICT_PLAN_MAX_TOKENS) || EDICT_PLAN_MAX_TOKENS)
   if (env?.VILLE_MODEL) {
-    const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history: [], question, context })
+    const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history: [], question, context, maxTokens })
     if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
     return { text: String(r.text).trim(), model: r.model || ch.model || 'auto' }
   }
@@ -645,7 +649,7 @@ async function villeEdictJsonModel(env, ch, question, context) {
     if (context) lines.push('Faits réels disponibles :', context)
     lines.push('Message du propriétaire : ' + question)
     const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds uniquement en JSON valide, sans texte autour et sans balises Markdown.\n\n` + lines.join('\n')
-    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id })
+    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id, maxTokens })
     if (!r?.ok) {
       let detail = ''
       try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
@@ -681,7 +685,7 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
       return { ok: false, text: droit.motif, error: droit.motif, ch, execution: null }
     }
     const res = ['zhongshu', 'menxia'].includes(role)
-      ? await villeEdictJsonModel(env, ch, question, context)
+      ? await villeEdictJsonModel(env, ch, question, context, { maxTokens: opts.maxTokens ?? EDICT_PLAN_MAX_TOKENS })
       : await villeModel(env, ch, [], question, context, { raw: Boolean(opts.raw) })
     const modelUsed = res.model || ch.model || 'auto'
     const ex = await villeBudgetEnregistrerExecution(db, {
