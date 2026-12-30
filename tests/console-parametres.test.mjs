@@ -257,9 +257,13 @@ test('Fournisseurs · test en un clic, modification (clé gardée ou remplacée)
   assert.equal(modeles.json.micro.id, idS)
   assert.equal(rt.gateway.status().bassins.direction.disponible, false)
   const taizi = await rt.gateway(0, [{ role: 'user', content: 'x' }], { agent: 'taizi' })
-  assert.equal(taizi.status, 503, 'la direction ne retombe jamais sur un fournisseur gratuit')
-  const errDir = await taizi.json()
-  assert.match(errDir.error.message, /clé payante|absente|DeepSeek/i)
+  assert.equal(taizi.status, 200, 'sans clé payante, la direction bascule sur le fournisseur gratuit qui répond')
+  assert.equal((await taizi.json()).model, 'sandbase/sandbase-free')
+  const bascule = rows(DB, "SELECT * FROM ville_autonomie_decisions WHERE action='bascule_fournisseur' ORDER BY id DESC LIMIT 1")[0]
+  assert.ok(bascule)
+  assert.match(bascule.motif, /deepseek → sandbase/)
+  assert.match(bascule.motif, /clé payante absente \(DEEPSEEK_API_KEY\)/)
+  assert.equal((await req('/agents')).json.agents.find(a => a.id === 'taizi').modele_effectif, 'sandbase-free', 'l’écran montre le modèle qui a réellement répondu')
 
   // Suppression du dernier fournisseur : plus aucun actif, gateway honnête.
   const del2 = await req('/fournisseurs/supprimer', { method: 'POST', body: { id: idS } })

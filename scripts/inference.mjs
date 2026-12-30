@@ -3,8 +3,11 @@
 // Les quotas épuisés (429, 402) mettent le fournisseur en repos, puis il redevient éligible.
 // Les bascules et retours sont écrits dans le journal des décisions autonomes existant.
 // Deux bassins séparés, classés par rôle/agent (jamais par taille de prompt) :
-// - direction : une seule clé payante DeepSeek officielle, aucune rotation, aucun repli gratuit ;
+// - direction : fournisseur payant déclaré prioritaire, puis repli mesuré sur les fournisseurs
+//   configurés qui répondent réellement (402/429/401/503 → suivant, journal avec code HTTP) ;
 // - micro-workers : rotation des fournisseurs gratuits, cooldown 60 s, attente si aucun gratuit.
+// La dernière mesure par fournisseur (HTTP réel, modèle répondu) pilote la préférence de primaire
+// du profil OpenClaw ; aucun nom de fournisseur n'est codé en dur dans la logique.
 
 import { readFileSync } from 'node:fs'
 import { createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
@@ -115,6 +118,69 @@ function infLireBassins(db) {
   if (!db || typeof db.prepare !== 'function') return out
   try { for (const r of (db.prepare('SELECT * FROM ville_inference_bassins').all()?.results || [])) out[r.bassin] = r } catch {}
   return out
+}
+
+// Mesures réelles par fournisseur et modèle effectivement répondu par bassin.
+const infTablesMesures = new WeakSet()
+function infMesuresTable(db) {
+  if (!db || typeof db.prepare !== 'function') return false
+  try {
+    if (!infTablesMesures.has(db)) {
+      db.prepare(`CREATE TABLE IF NOT EXISTS ville_inference_mesures (
+        fournisseur TEXT PRIMARY KEY, bassin TEXT, base_url TEXT, modele TEXT, http INTEGER,
+        ok INTEGER NOT NULL DEFAULT 0, modele_repondu TEXT, erreur TEXT, at INTEGER NOT NULL, maj INTEGER NOT NULL)`).run()
+      db.prepare(`CREATE TABLE IF NOT EXISTS ville_inference_effectifs (
+        bassin TEXT PRIMARY KEY, fournisseur TEXT, modele TEXT, at INTEGER NOT NULL)`).run()
+      infTablesMesures.add(db)
+    }
+    return true
+  } catch { return false }
+}
+function infMesureEnregistrer(db, { fournisseur, bassin, baseUrl = null, modele = null, http = null, ok = false, modeleRepondu = null, erreur = '', at = Date.now() } = {}) {
+  const nom = String(fournisseur || '').trim()
+  if (!nom || !infMesuresTable(db)) return
+  const code = Number.isFinite(Number(http)) && Number(http) > 0 ? Number(http) : null
+  const txt = String(erreur || '').replace(/\s+/g, ' ').trim().slice(0, 240)
+  try {
+    db.prepare(`INSERT INTO ville_inference_mesures(fournisseur,bassin,base_url,modele,http,ok,modele_repondu,erreur,at,maj)
+      VALUES(?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(fournisseur) DO UPDATE SET bassin=excluded.bassin, base_url=excluded.base_url, modele=excluded.modele,
+        http=excluded.http, ok=excluded.ok, modele_repondu=excluded.modele_repondu, erreur=excluded.erreur, at=excluded.at, maj=excluded.maj`)
+      .bind(nom, bassin || null, baseUrl || null, modele || null, code, ok ? 1 : 0, modeleRepondu || null, txt, at, at).run()
+  } catch {}
+}
+function infMesuresLire(db) {
+  const out = {}
+  if (!db || typeof db.prepare !== 'function' || !infMesuresTable(db)) return out
+  try { for (const r of (db.prepare('SELECT * FROM ville_inference_mesures').all()?.results || [])) out[r.fournisseur] = { ...r, ok: Number(r.ok) === 1, http: r.http == null ? null : Number(r.http) } } catch {}
+  return out
+}
+function infEffectifEnregistrer(db, bassin, { fournisseur, modele, at = Date.now() } = {}) {
+  if (!bassin || !fournisseur || !modele || !infMesuresTable(db)) return
+  try {
+    db.prepare(`INSERT INTO ville_inference_effectifs(bassin,fournisseur,modele,at) VALUES(?,?,?,?)
+      ON CONFLICT(bassin) DO UPDATE SET fournisseur=excluded.fournisseur, modele=excluded.modele, at=excluded.at`)
+      .bind(bassin, String(fournisseur), String(modele), at).run()
+  } catch {}
+}
+function infEffectifsLire(db) {
+  const out = {}
+  if (!db || typeof db.prepare !== 'function' || !infMesuresTable(db)) return out
+  try { for (const r of (db.prepare('SELECT * FROM ville_inference_effectifs').all()?.results || [])) out[r.bassin] = r } catch {}
+  return out
+}
+function infEffectifEffacer(db, bassin = null) {
+  if (!db || typeof db.prepare !== 'function' || !infMesuresTable(db)) return
+  try {
+    if (bassin) db.prepare('DELETE FROM ville_inference_effectifs WHERE bassin=?').bind(bassin).run()
+    else db.prepare('DELETE FROM ville_inference_effectifs').run()
+  } catch {}
+}
+function infModeleNu(modele) {
+  return String(modele || '').trim()
+    .replace(/^(?:openclaw|idle-city|idle|atlas)\//i, '')
+    .replace(/^(?:micro_[a-z0-9-]+|direction)\//i, '')
+    .replace(/^atlas\//i, '')
 }
 
 export function parseProviders(raw) {
@@ -385,7 +451,7 @@ function infTexteReponse(data) {
   if ((content == null || content === '') && typeof data?.output_text === 'string') content = data.output_text
   return typeof content === 'string' ? content.trim() : ''
 }
-async function infAppelCourt({ baseUrl, modele, cle, fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+async function infAppelCourt({ baseUrl, modele, cle, fetchImpl = globalThis.fetch, timeoutMs = 15000, maxTokens = 16 } = {}) {
   const started = Date.now()
   if (!baseUrl || !modele) return { ok: false, reponse: null, erreur: 'Base URL et modèle requis.', ms: 0 }
   const headers = { 'content-type': 'application/json' }
@@ -394,7 +460,7 @@ async function infAppelCourt({ baseUrl, modele, cle, fetchImpl = globalThis.fetc
   try {
     response = await fetchImpl(completionsUrl(baseUrl), {
       method: 'POST', redirect: 'error', headers, signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 15000)),
-      body: JSON.stringify({ model: modele, messages: [{ role: 'user', content: 'Réponds uniquement : OK' }], max_tokens: 16, stream: false }),
+      body: JSON.stringify({ model: modele, messages: [{ role: 'user', content: 'Réponds uniquement : OK' }], max_tokens: Math.max(1, Number(maxTokens) || 16), stream: false }),
     })
   } catch (error) {
     const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
@@ -462,7 +528,7 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       })
     } catch (error) {
       const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
-      return { ok: false, quota: false, short: timedOut ? 'délai dépassé' : 'erreur réseau' }
+      return { ok: false, quota: false, http: null, short: timedOut ? 'délai dépassé' : 'erreur réseau' }
     }
     if (!response || !response.ok) {
       const status = Number(response?.status) || 0
@@ -475,11 +541,11 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
         const short = status === 429 ? 'HTTP 429 (quota épuisé)' : 'HTTP 402 (crédit épuisé)'
         const hinted = retryDelayMs(response, json, startedAt)
         const cooldownMs = hinted && hinted > 0 ? Math.min(hinted, MAX_COOLDOWN_MS) : Math.round(p.cooldownSeconds * 1000)
-        return { ok: false, quota: true, short, cooldownMs, detail }
+        return { ok: false, quota: true, http: status || null, short, cooldownMs, detail }
       }
       const short = status === 401 ? 'HTTP 401 (clé refusée)' : status === 403 ? 'HTTP 403 (clé refusée)'
         : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
-      return { ok: false, quota: false, short, detail }
+      return { ok: false, quota: false, http: status || null, short, detail }
     }
     let raw = ''
     let data = null
@@ -487,125 +553,59 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       raw = await response.text()
       data = JSON.parse(raw)
     } catch {
-      return { ok: false, quota: false, short: 'réponse illisible' }
+      return { ok: false, quota: false, http: response.status || null, short: 'réponse illisible' }
     }
-    if (!readContent(data)) return { ok: false, quota: false, short: 'réponse illisible' }
-    return { ok: true, data, model }
+    if (!readContent(data)) return { ok: false, quota: false, http: response.status || null, short: 'réponse illisible' }
+    return { ok: true, data, model, http: response.status || 200, modeleRepondu: String(data?.model || model) }
   }
 
-  async function appelerDirection(messages, options = {}) {
-    if (!dir) return Response.json({ error: { message: 'Bassin direction non configuré.', type: 'direction_indisponible' } }, { status: 503 })
-    const cle = String(dir.cle || env?.[dir.cleEnv] || '').trim()
-    if (!cle) {
-      return Response.json({ error: { message: `Bassin direction indisponible : clé payante absente (${dir.cleEnv}). Aucun repli sur les fournisseurs gratuits.`, type: 'direction_indisponible' } }, { status: 503 })
-    }
-    const modelDir = String(options?.model || '').trim() || dir.model
-    const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + cle }
-    let maxTokens = Math.max(256, Number(options?.maxTokens ?? globalThis.process?.env?.IDLE_GATEWAY_MAX_TOKENS) || DEFAULT_MAX_TOKENS)
-    let relance = false
-    let aRaisonne = false
-    while (true) {
-      const body = { model: modelDir, messages, max_tokens: maxTokens }
-      if (typeof options?.session === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(options.session)) body.user = options.session
-      if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
-      let response
-      try {
-        response = await fetchImpl(completionsUrl(dir.baseUrl), {
-          method: 'POST', redirect: 'error', headers,
-          signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)),
-          body: JSON.stringify(body),
-        })
-      } catch (error) {
-        const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
-        infEnregistrer(db, 'direction', { at: now(), ok: false })
-        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${timedOut ? 'délai dépassé' : 'erreur réseau'} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
-      }
-      if (!response || !response.ok) {
-        const status = Number(response?.status) || 0
-        let raw = ''
-        try { raw = await response.text() } catch {}
-        let json = null
-        try { json = raw ? JSON.parse(raw) : null } catch {}
-        const detail = errorDetailFromBody(raw, json)
-        const short = status === 401 || status === 403 ? `HTTP ${status} (clé refusée)`
-          : status === 402 ? 'HTTP 402 (crédit épuisé)' : status === 429 ? 'HTTP 429 (quota épuisé)'
-          : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
-        infEnregistrer(db, 'direction', { at: now(), ok: false })
-        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${short}${detail ? ' — ' + detail : ''} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
-      }
-      let raw = ''
-      let data = null
-      try { raw = await response.text(); data = JSON.parse(raw) } catch {
-        if (!relance) {
-          relance = true
-          const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
-          maxTokens = Math.max(next, maxTokens + 1)
-          continue
-        }
-        infEnregistrer(db, 'direction', { at: now(), ok: false })
-        const why = `réponse illisible après relance (max_tokens ${maxTokens})`
-        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${why} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
-      }
-      if (!readContent(data)) {
-        const reasoned = Boolean(readReasoning(data))
-        if (reasoned) aRaisonne = true
-        const truncated = finishReason(data) === 'length'
-        if (!relance && (truncated || reasoned)) {
-          relance = true
-          const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
-          maxTokens = Math.max(next, maxTokens + 1)
-          continue
-        }
-        infEnregistrer(db, 'direction', { at: now(), ok: false })
-        const why = aRaisonne
-          ? `raisonnement sans contenu final${relance ? ' après relance' : ''} (max_tokens ${maxTokens})`
-          : truncated ? `sortie tronquée sans contenu final (max_tokens ${maxTokens})` : 'réponse vide'
-        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${why} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
-      }
-      const cout = coutDirectionUsd(data?.usage, dir.prix)
-      infEnregistrer(db, 'direction', { at: now(), ok: true, cout })
-      return Response.json({ ...data, model: `${dir.name}/${modelDir}` })
-    }
-  }
-
-  async function appelerMicro(messages, options = {}) {
+  async function executerMicro(messages, options = {}, { de: deInitial = null, motif: motifInitial = '', bassinEffectif = 'micro' } = {}) {
     const nowMs = now()
     if (!state.length) {
       infEnregistrer(db, 'micro', { at: nowMs, attente: true })
-      return Response.json({ error: { message: 'tous les fournisseurs sont épuisés — bassin micro en attente : aucun fournisseur gratuit configuré (IDLE_INFERENCE_PROVIDERS), aucun repli sur le bassin payant.', type: 'providers_exhausted' } }, { status: 503 })
+      return { ok: false, status: 503, exhausted: true, message: 'tous les fournisseurs sont épuisés — bassin micro en attente : aucun fournisseur gratuit configuré (IDLE_INFERENCE_PROVIDERS), aucun repli sur le bassin payant.' }
     }
     const cooling = state.filter(p => p.coolUntil > nowMs)
     const eligible = state.filter(p => p.coolUntil <= nowMs)
     if (!eligible.length) {
       const attente = Math.max(1, Math.ceil((Math.min(...state.map(p => p.coolUntil)) - nowMs) / 1000))
       infEnregistrer(db, 'micro', { at: nowMs, attente: true })
-      return Response.json({ error: { message: `tous les fournisseurs sont épuisés — en repos encore ${attente} s (${cooling.map(p => `${p.name} : ${p.lastReason || 'en repos'}`).join(', ')}) · bassin micro en attente, aucun repli sur le bassin payant`, type: 'providers_exhausted' } }, { status: 503 })
+      const cause = deInitial && motifInitial ? `${deInitial} : ${motifInitial} ; ` : ''
+      return { ok: false, status: 503, exhausted: true, message: `tous les fournisseurs sont épuisés — ${cause}en repos encore ${attente} s (${cooling.map(p => `${p.name} : ${p.lastReason || 'en repos'}`).join(', ')}) · bassin micro en attente, aucun repli sur le bassin payant` }
     }
     const failures = []
     for (const p of eligible) {
       const result = await callProvider(p, { messages, options })
-      infEnregistrer(db, 'micro', { at: now(), ok: result.ok })
+      const at = now()
+      infEnregistrer(db, 'micro', { at, ok: result.ok })
+      infMesureEnregistrer(db, { fournisseur: p.name, bassin: 'micro', baseUrl: p.baseUrl, modele: p.model, http: result.http ?? null, ok: result.ok, modeleRepondu: result.modeleRepondu || null, erreur: result.ok ? '' : (result.short || result.detail || ''), at })
       if (result.ok) {
         const wasDown = p.down
         const previous = active
         active = p.name
         p.coolUntil = 0
         p.down = false
-        if (wasDown) {
+        const modele = result.model || p.model
+        infEffectifEnregistrer(db, bassinEffectif, { fournisseur: p.name, modele, at })
+        if (deInitial) {
+          const details = [motifInitial || 'fournisseur précédent en échec']
+          for (const f of failures) details.push(`${f.name} : ${f.short}`)
+          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: deInitial, vers: p.name, raison: details.join(' ; ') })
+        } else if (wasDown) {
           const de = previous && previous !== p.name ? previous : (previous || p.name)
           const raison = `${p.name} de nouveau disponible${p.lastReason ? ` (après ${p.lastReason})` : ''}`
           p.lastReason = null
-          await writeDecisionJournal(db, { at: now(), action: 'retour_fournisseur', de, vers: p.name, raison })
+          await writeDecisionJournal(db, { at, action: 'retour_fournisseur', de, vers: p.name, raison })
         } else if (previous && previous !== p.name) {
           const first = failures[0]
           const raison = first ? `${first.short}${first.cooldownMs ? `, repos ${Math.round(first.cooldownMs / 1000)} s` : ''}` : 'fournisseur actif changé'
-          await writeDecisionJournal(db, { at: now(), action: 'bascule_fournisseur', de: previous, vers: p.name, raison })
+          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: previous, vers: p.name, raison })
         } else if (!previous && failures.length) {
           const first = failures[0]
-          await writeDecisionJournal(db, { at: now(), action: 'bascule_fournisseur', de: first.name, vers: p.name, raison: `${first.short}${first.cooldownMs ? `, repos ${Math.round(first.cooldownMs / 1000)} s` : ''}` })
+          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: first.name, vers: p.name, raison: `${first.short}${first.cooldownMs ? `, repos ${Math.round(first.cooldownMs / 1000)} s` : ''}` })
         }
         const data = result.data && typeof result.data === 'object' ? result.data : {}
-        return Response.json({ ...data, model: `${p.name}/${result.model || p.model}` })
+        return { ok: true, data, model: `${p.name}/${modele}` }
       }
       p.down = true
       p.lastReason = result.short
@@ -613,9 +613,126 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       failures.push({ name: p.name, short: result.short, cooldownMs: result.quota ? (result.cooldownMs || Math.round(p.cooldownSeconds * 1000)) : 0 })
     }
     const pieces = []
+    if (deInitial && motifInitial) pieces.push(`${deInitial} : ${motifInitial}`)
     for (const f of failures) pieces.push(`${f.name} : ${f.short}${f.cooldownMs ? `, repos ${Math.round(f.cooldownMs / 1000)} s` : ''}`)
     for (const p of cooling) pieces.push(`${p.name} : en repos (${p.lastReason || 'quota'})`)
-    return Response.json({ error: { message: `tous les fournisseurs sont épuisés — ${pieces.join(' ; ') || 'aucun fournisseur disponible'} · bassin micro en attente, aucun repli sur le bassin payant`, type: 'providers_exhausted' } }, { status: 503 })
+    return { ok: false, status: 503, exhausted: true, message: `tous les fournisseurs sont épuisés — ${pieces.join(' ; ') || 'aucun fournisseur disponible'} · bassin micro en attente, aucun repli sur le bassin payant` }
+  }
+
+  async function appelerDirection(messages, options = {}) {
+    const modelDir = String(options?.model || '').trim() || dir?.model || ''
+    const cle = dir ? String(dir.cle || env?.[dir.cleEnv] || '').trim() : ''
+    let dirFail = null
+    if (!dir) {
+      dirFail = { short: 'Bassin direction non configuré.', http: null, detail: '', cleAbsente: true }
+    } else if (!cle) {
+      dirFail = { short: `Bassin direction indisponible : clé payante absente (${dir.cleEnv}).`, http: null, detail: '', cleAbsente: true }
+      infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: null, ok: false, erreur: 'clé payante absente', at: now() })
+    } else {
+      const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + cle }
+      let maxTokens = Math.max(256, Number(options?.maxTokens ?? globalThis.process?.env?.IDLE_GATEWAY_MAX_TOKENS) || DEFAULT_MAX_TOKENS)
+      let relance = false
+      let aRaisonne = false
+      while (true) {
+        const body = { model: modelDir, messages, max_tokens: maxTokens }
+        if (typeof options?.session === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(options.session)) body.user = options.session
+        if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
+        let response
+        try {
+          response = await fetchImpl(completionsUrl(dir.baseUrl), {
+            method: 'POST', redirect: 'error', headers,
+            signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)),
+            body: JSON.stringify(body),
+          })
+        } catch (error) {
+          const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+          const short = timedOut ? 'délai dépassé' : 'erreur réseau'
+          const at = now()
+          infEnregistrer(db, 'direction', { at, ok: false })
+          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: null, ok: false, erreur: short, at })
+          dirFail = { short, http: null, detail: '', cleAbsente: false }
+          break
+        }
+        if (!response || !response.ok) {
+          const status = Number(response?.status) || 0
+          let raw = ''
+          try { raw = await response.text() } catch {}
+          let json = null
+          try { json = raw ? JSON.parse(raw) : null } catch {}
+          const detail = errorDetailFromBody(raw, json)
+          const short = status === 401 || status === 403 ? `HTTP ${status} (clé refusée)`
+            : status === 402 ? 'HTTP 402 (crédit épuisé)' : status === 429 ? 'HTTP 429 (quota épuisé)'
+            : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
+          const at = now()
+          infEnregistrer(db, 'direction', { at, ok: false })
+          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: status || null, ok: false, erreur: `${short}${detail ? ' — ' + detail : ''}`, at })
+          dirFail = { short, http: status || null, detail, cleAbsente: false }
+          break
+        }
+        let raw = ''
+        let data = null
+        try { raw = await response.text(); data = JSON.parse(raw) } catch {
+          if (!relance) {
+            relance = true
+            const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
+            maxTokens = Math.max(next, maxTokens + 1)
+            continue
+          }
+          const at = now()
+          infEnregistrer(db, 'direction', { at, ok: false })
+          const why = `réponse illisible après relance (max_tokens ${maxTokens})`
+          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: response?.status || null, ok: false, erreur: why, at })
+          dirFail = { short: why, http: response?.status || null, detail: '', cleAbsente: false }
+          break
+        }
+        if (!readContent(data)) {
+          const reasoned = Boolean(readReasoning(data))
+          if (reasoned) aRaisonne = true
+          const truncated = finishReason(data) === 'length'
+          if (!relance && (truncated || reasoned)) {
+            relance = true
+            const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
+            maxTokens = Math.max(next, maxTokens + 1)
+            continue
+          }
+          const at = now()
+          infEnregistrer(db, 'direction', { at, ok: false })
+          const why = aRaisonne
+            ? `raisonnement sans contenu final${relance ? ' après relance' : ''} (max_tokens ${maxTokens})`
+            : truncated ? `sortie tronquée sans contenu final (max_tokens ${maxTokens})` : 'réponse vide'
+          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: response?.status || null, ok: false, erreur: why, at })
+          dirFail = { short: why, http: response?.status || null, detail: '', cleAbsente: false }
+          break
+        }
+        const at = now()
+        const cout = coutDirectionUsd(data?.usage, dir.prix)
+        infEnregistrer(db, 'direction', { at, ok: true, cout })
+        infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: response.status || 200, ok: true, modeleRepondu: String(data?.model || modelDir), at })
+        infEffectifEnregistrer(db, 'direction', { fournisseur: dir.name, modele: modelDir, at })
+        return Response.json({ ...data, model: `${dir.name}/${modelDir}` })
+      }
+    }
+    if (state.length) {
+      const repli = await executerMicro(messages, { ...options, model: undefined }, {
+        de: dir?.name || 'direction',
+        motif: `${dirFail.short}${dirFail.detail ? ' — ' + dirFail.detail : ''}`,
+        bassinEffectif: 'direction',
+      })
+      if (repli.ok) return Response.json({ ...repli.data, model: repli.model })
+      return Response.json({ error: { message: repli.message, type: 'providers_exhausted' } }, { status: 503 })
+    }
+    if (dirFail.cleAbsente) {
+      const msg = dir ? dirFail.short : 'Bassin direction non configuré.'
+      return Response.json({ error: { message: msg, type: 'direction_indisponible' } }, { status: 503 })
+    }
+    const suffixe = dirFail.detail ? ' — ' + dirFail.detail : ''
+    return Response.json({ error: { message: `bassin direction (${modelDir}) : ${dirFail.short}${suffixe}`, type: 'direction_error' } }, { status: 502 })
+  }
+
+  async function appelerMicro(messages, options = {}) {
+    const res = await executerMicro(messages, options)
+    if (res.ok) return Response.json({ ...res.data, model: res.model })
+    return Response.json({ error: { message: res.message, type: 'providers_exhausted' } }, { status: 503 })
   }
 
   async function infosAgent(id) {
@@ -645,20 +762,30 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
   gateway.status = () => {
     const nowMs = now()
     const couts = infLireBassins(db)
+    const mesures = infMesuresLire(db)
+    const effectifs = infEffectifsLire(db)
+    const vueMesure = nom => {
+      const m = nom ? mesures[nom] : null
+      return m ? { ok: m.ok, http: m.http ?? null, at: m.at, modele: m.modele || null, modele_repondu: m.modele_repondu || null, erreur: m.erreur || '' } : null
+    }
     return {
       active,
-      providers: state.map(p => ({ name: p.name, model: p.model, cooling: p.coolUntil > nowMs, cooldownUntil: p.coolUntil || null, lastReason: p.lastReason || null })),
+      providers: state.map(p => ({ name: p.name, model: p.model, cooling: p.coolUntil > nowMs, cooldownUntil: p.coolUntil || null, lastReason: p.lastReason || null, mesure: vueMesure(p.name) })),
       allCooling: state.length > 0 && state.every(p => p.coolUntil > nowMs),
       bassins: {
         direction: {
           disponible: Boolean(dir && String(dir.cle || env?.[dir.cleEnv] || '').trim()), fournisseur: dir?.name || null, modele: dir?.model || null,
+          modele_effectif: effectifs.direction?.modele || dir?.model || null,
           libelle: dir?.libelle || null, base_url: dir?.baseUrl || null, prix: dir?.prix || null, modele_servi: dir?.modele_servi || null, source: dir?.source || null,
           cle_env: dir?.cleEnv || 'DEEPSEEK_API_KEY', appels: Number(couts.direction?.appels) || 0, cout_usd: Number(couts.direction?.cout_usd) || 0,
+          mesure: vueMesure(dir?.name),
         },
         micro: {
           fournisseurs: state.map(p => p.name), en_repos: state.filter(p => p.coolUntil > nowMs).map(p => p.name),
           en_attente: !state.length || state.every(p => p.coolUntil > nowMs),
+          modele_effectif: effectifs.micro?.modele || state[0]?.model || null,
           appels_gratuits: Number(couts.micro?.appels) || 0, attentes: Number(couts.micro?.attentes) || 0,
+          mesures: Object.fromEntries(state.map(p => [p.name, vueMesure(p.name)])),
         },
       },
     }
@@ -682,6 +809,8 @@ export function createGatewayRuntime(options = {}) {
   let snapshot = { direction: null, micro: [], fournisseurs: [] }
   let dernierDetail = ''
   let pourOpenClaw = { direction: null, micro: [] }
+  let effectifs = {}
+  let ciblesSonde = { direction: null, micro: [] }
   const notifier = async () => { if (typeof options.onChange === 'function') { try { await options.onChange(runtime) } catch {} } }
 
   const ctx = { db, env, cfg, fetchImpl, now, timeoutMs }
@@ -760,6 +889,11 @@ export function createGatewayRuntime(options = {}) {
     if (source === 'aucun' && direction?.cle) source = 'environnement'
     routeInference = source !== 'aucun'
     actif = (micro.length || direction) ? createProviderGateway({ providers: micro, db, fetchImpl, now, timeoutMs, config: cfg, env: { ...env }, direction }) : null
+    effectifs = infEffectifsLire(db)
+    ciblesSonde = {
+      direction: direction ? { nom: direction.nom, baseUrl: direction.baseUrl, modele: direction.model, cle: String(direction.cle || env?.[direction.cleEnv] || '').trim(), libelle: direction.libelle } : null,
+      micro: micro.map(p => ({ nom: p.name, baseUrl: p.baseUrl, modele: p.model, cle: p.apiKey || '' })),
+    }
     snapshot = {
       direction,
       micro: micro.map(p => ({ name: p.name, model: p.model, baseUrl: p.baseUrl, cooldownSeconds: p.cooldownSeconds, cle_configuree: Boolean(p.apiKey) })),
@@ -817,19 +951,66 @@ export function createGatewayRuntime(options = {}) {
       mode: routeInference ? 'bassins' : (legacy ? 'secours' : 'aucun'), dernier_rechargement: dernierRechargement,
       resume: {
         direction: dir ? {
-          nom: dir.libelle || dir.nom, slug: dir.nom, modele: dir.model, base_url: dir.baseUrl, disponible: Boolean(st.bassins?.direction?.disponible),
+          nom: dir.libelle || dir.nom, slug: dir.nom, modele: dir.model, modele_effectif: st.bassins?.direction?.modele_effectif || dir.model, base_url: dir.baseUrl, disponible: Boolean(st.bassins?.direction?.disponible),
           source: dir.source || null, cle_env: dir.cleEnv || 'DEEPSEEK_API_KEY', modele_servi: dir.modele_servi || null,
           prix: dir.prix_usd_par_million_tokens || null, appels: Number(st.bassins?.direction?.appels) || 0, cout_usd: Number(st.bassins?.direction?.cout_usd) || 0,
+          mesure: st.bassins?.direction?.mesure || null,
         } : null,
         micro: {
           fournisseurs: Array.isArray(st.bassins?.micro?.fournisseurs) ? st.bassins.micro.fournisseurs : [],
           en_repos: Array.isArray(st.bassins?.micro?.en_repos) ? st.bassins.micro.en_repos : [],
           en_attente: st.bassins?.micro?.en_attente !== false,
+          modele_effectif: st.bassins?.micro?.modele_effectif || null,
           appels_gratuits: Number(st.bassins?.micro?.appels_gratuits) || 0, attentes: Number(st.bassins?.micro?.attentes) || 0,
         },
       },
       gateway: st, journal,
     }
+  }
+
+  // Sonde réelle de chaque fournisseur au moment du démarrage/redémarrage : enregistre le code HTTP
+  // et le modèle répondu, puis fixe le modèle effectif du bassin sur le premier qui répond.
+  async function mesurerFournisseurs({ auteur = 'sonde' } = {}) {
+    await infAssurerTablesConsole(db)
+    const at = now()
+    const resultats = []
+    const sonder = async (cible, bassin) => {
+      if (!cible || !cible.baseUrl || !cible.modele) return null
+      if (bassin === 'direction' && !cible.cle) {
+        infMesureEnregistrer(db, { fournisseur: cible.nom, bassin, baseUrl: cible.baseUrl, modele: cible.modele, http: null, ok: false, erreur: 'clé payante absente', at })
+        const r = { fournisseur: cible.nom, bassin, ok: false, http: null, modele: cible.modele, erreur: 'clé payante absente' }
+        resultats.push(r)
+        return r
+      }
+      let r = await infAppelCourt({ baseUrl: cible.baseUrl, modele: cible.modele, cle: cible.cle, fetchImpl, timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000), maxTokens: 256 })
+      // Un modèle à raisonnement peut rendre HTTP 200 avec un contenu vide sur un budget court :
+      // on retente une fois plus large avant de conclure à un échec de réponse.
+      if (!r.ok && Number(r.http) === 200 && /vide|illisible/i.test(String(r.erreur || ''))) {
+        r = await infAppelCourt({ baseUrl: cible.baseUrl, modele: cible.modele, cle: cible.cle, fetchImpl, timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000), maxTokens: 2048 })
+      }
+      const mesure = { fournisseur: cible.nom, bassin, ok: Boolean(r.ok), http: r.http ?? null, modele: cible.modele, modele_repondu: r.modele || null, erreur: r.ok ? '' : (r.erreur || 'échec') }
+      infMesureEnregistrer(db, { ...mesure, baseUrl: cible.baseUrl, at })
+      resultats.push(mesure)
+      return mesure
+    }
+    const mesures = []
+    const dirMesure = await sonder(ciblesSonde.direction, 'direction')
+    if (dirMesure) mesures.push(dirMesure)
+    for (const cible of ciblesSonde.micro) {
+      const m = await sonder(cible, 'micro')
+      if (m) mesures.push(m)
+    }
+    const repond = m => Boolean(m && (m.ok || (Number(m.http) >= 200 && Number(m.http) < 300)))
+    const premierOk = (bassin) => mesures.find(m => m.bassin === bassin && repond(m)) || null
+    const dirOk = repond(dirMesure) ? dirMesure : (premierOk('direction') || premierOk('micro'))
+    if (dirOk) infEffectifEnregistrer(db, 'direction', { fournisseur: dirOk.fournisseur, modele: dirOk.modele, at })
+    const microOk = premierOk('micro')
+    if (microOk) infEffectifEnregistrer(db, 'micro', { fournisseur: microOk.fournisseur, modele: microOk.modele, at })
+    effectifs = infEffectifsLire(db)
+    const resume = mesures.map(m => `${m.fournisseur} : ${m.ok ? 'HTTP ' + (m.http || 200) : (m.http ? 'HTTP ' + m.http : (m.erreur || 'échec'))}`).join(' · ')
+    await journaliser('mesure_fournisseurs', resume || 'aucun fournisseur à mesurer', mesures.some(m => m.ok), auteur)
+    await notifier()
+    return { ok: true, at, mesures, effectifs: JSON.parse(JSON.stringify(effectifs)) }
   }
 
   function aDesFournisseurs() { return routeInference }
@@ -838,14 +1019,38 @@ export function createGatewayRuntime(options = {}) {
     gateway, refresh, restart, etat, journaliser, aDesFournisseurs, ctx,
     setLegacy(fn) { legacy = typeof fn === 'function' ? fn : null },
     classerAgent(agent = {}) { return bassinPourAgent(agent, cfg) },
-    modeleBassin(bassin) { return bassin === 'direction' ? (snapshot.direction?.model || null) : (snapshot.micro?.[0]?.model || null) },
-    openclawConfig() { return JSON.parse(JSON.stringify(pourOpenClaw)) },
+    modeleBassin(bassin) {
+      const frais = db ? infEffectifsLire(db) : null
+      const effectif = frais?.[bassin]?.modele || effectifs?.[bassin]?.modele
+      if (effectif) return effectif
+      return bassin === 'direction' ? (snapshot.direction?.model || null) : (snapshot.micro?.[0]?.model || null)
+    },
+    async noterModeleEffectif(bassin, modele) {
+      const brut = String(modele || '').trim()
+      if (!brut || /^(?:openclaw|idle-city|idle)\//i.test(brut)) return false
+      const nu = infModeleNu(brut)
+      const b = bassin === 'direction' || bassin === 'micro' ? bassin : 'micro'
+      if (!nu) return false
+      const fournisseur = effectifs?.[b]?.fournisseur || (b === 'direction' ? snapshot.direction?.nom : snapshot.micro?.[0]?.name) || 'modele'
+      infEffectifEnregistrer(db, b, { fournisseur, modele: nu, at: now() })
+      effectifs = infEffectifsLire(db)
+      return true
+    },
+    mesurerFournisseurs,
+    openclawConfig() {
+      const out = JSON.parse(JSON.stringify(pourOpenClaw))
+      const mesures = infMesuresLire(db)
+      const attacher = (p, nom) => { if (p) p.mesure = mesures[nom] ? { ok: mesures[nom].ok, http: mesures[nom].http, at: mesures[nom].at, modele: mesures[nom].modele || null, modele_repondu: mesures[nom].modele_repondu || null, erreur: mesures[nom].erreur || '' } : null }
+      if (out.direction) attacher(out.direction, out.direction.nom)
+      for (const p of out.micro || []) attacher(p, p.nom)
+      return out
+    },
     fournisseursVue: () => infRuntimeFournisseursVue(ctx),
     fournisseurAjouter: (data, auteur) => infRuntimeFournisseurAjouter(ctx, runtime, data, auteur),
     fournisseurModifier: (data, auteur) => infRuntimeFournisseurModifier(ctx, runtime, data, auteur),
     fournisseurSupprimer: (data, auteur) => infRuntimeFournisseurSupprimer(ctx, runtime, data, auteur),
     fournisseurTester: (data, auteur) => infRuntimeFournisseurTester(ctx, runtime, data, auteur),
-    modelesVue: () => infRuntimeModelesVue(ctx),
+    modelesVue: () => infRuntimeModelesVue(ctx, runtime),
     modeleEnregistrer: (data, auteur) => infRuntimeModeleEnregistrer(ctx, runtime, data, auteur),
     modeleTester: (data, auteur) => infRuntimeModeleTester(ctx, runtime, data, auteur),
     modeleChangerOutil: (args, auteur) => infRuntimeModeleChangerOutil(ctx, runtime, args, auteur),
@@ -931,6 +1136,7 @@ async function infRuntimeFournisseurAjouter(ctx, runtime, data = {}, auteur = 'p
   const cooldown = Number.isFinite(cdBrut) && cdBrut > 0 ? Math.round(cdBrut) : DEFAULT_COOLDOWN_SECONDS
   const ins = await infExec(db, 'INSERT INTO ville_inference_fournisseurs(slug,nom,base_url,modele,type,prix_entree,prix_sortie,prix_cache,cooldown_seconds,actif,at,maj) VALUES(?,?,?,?,?,?,?,?,?,1,?,?)',
     slug, nom, url.value, modele, type, pe, ps, pc, cooldown, at, at)
+  infEffectifEffacer(db)
   const id = ins?.meta?.last_row_id ?? (await infOne(db, 'SELECT id FROM ville_inference_fournisseurs WHERE slug=?', slug))?.id
   const empreinte = await infCoffreEcrireCle(db, slug, nom, cle, at)
   await runtime.journaliser('cle_ajoutee', `Clé de ${nom} rangée dans le coffre (empreinte ${empreinte.slice(0, 12)}…), fournisseur ${type}, modèle ${modele}, base ${url.value}.`, true, auteur)
@@ -990,6 +1196,7 @@ async function infRuntimeFournisseurModifier(ctx, runtime, data = {}, auteur = '
   sets.push('maj=?'); vals.push(at)
   await infExec(db, `UPDATE ville_inference_fournisseurs SET ${sets.join(',')} WHERE id=?`, ...vals, row.id)
   const cleChangee = data.cle !== undefined && String(data.cle).trim() !== ''
+  if (cleChangee || sets.some(s => /^(?:base_url|modele|type|actif)=\?/.test(s))) infEffectifEffacer(db)
   await runtime.journaliser('fournisseur_modifie', `${nom} mis à jour${cleChangee ? ' · nouvelle clé rangée au coffre (empreinte ' + String(empreinte).slice(0, 12) + '…)' : ''}${data.actif !== undefined ? (data.actif ? ' · activé' : ' · désactivé') : ''}.`, true, auteur)
   await runtime.refresh(null)
   const vue = await infRuntimeFournisseursVue(ctx)
@@ -1007,6 +1214,7 @@ async function infRuntimeFournisseurSupprimer(ctx, runtime, data = {}, auteur = 
   await infExec(db, 'DELETE FROM ville_inference_fournisseurs WHERE id=?', row.id)
   await infExec(db, "DELETE FROM ville_cles_coffre WHERE fournisseur=? AND portee='inference'", row.slug)
   await infExec(db, 'UPDATE ville_inference_modeles SET fournisseur_id=NULL, modele=NULL, maj=? WHERE fournisseur_id=?', at, row.id)
+  infEffectifEffacer(db)
   await runtime.journaliser('fournisseur_supprime', `${row.nom} supprimé avec sa clé du coffre.`, true, auteur)
   await runtime.refresh(null)
   return { ...(await infRuntimeFournisseursVue(ctx)), ok: true, supprime: row.slug, message: `${row.nom} supprimé.` }
@@ -1030,7 +1238,7 @@ async function infRuntimeFournisseurTester(ctx, runtime, data = {}, auteur = 'pr
   return { ...vue, ok: true, fournisseur: infVueFournisseur(ligne), test: { ...res, fournisseur_id: row.id, fournisseur: row.nom, modele, at } }
 }
 
-async function infRuntimeModelesVue(ctx) {
+async function infRuntimeModelesVue(ctx, runtime = null) {
   const { db, env, cfg, now } = ctx
   const rows = await infRowsFournisseurs(db)
   const views = rows.map(infVueFournisseur)
@@ -1041,18 +1249,21 @@ async function infRuntimeModelesVue(ctx) {
   const dirOptions = actifs.filter(v => v.type === 'payant')
   const microOptions = actifs.filter(v => v.type === 'gratuit')
   const dirSel = dirOptions.find(v => Number(v.id) === Number(selDir?.fournisseur_id)) || null
+  const effectifs = infEffectifsLire(db)
+  const modeleEffectifDirection = effectifs.direction?.modele || null
+  const modeleEffectifMicro = effectifs.micro?.modele || null
   const defCfg = cfg?.bassins?.direction?.fournisseur || null
   const cleEnv = String(defCfg?.cle_env || 'DEEPSEEK_API_KEY')
   const slugDefaut = infSlugify(defCfg?.nom || 'deepseek')
   const defRow = dirOptions.find(v => v.slug === slugDefaut) || dirOptions.find(v => /deepseek/i.test(v.slug + ' ' + v.nom)) || (dirOptions.length === 1 ? dirOptions[0] : null)
   const cleEnvPresente = Boolean(String(env?.[cleEnv] || '').trim())
   const direction = dirSel ? {
-    ...dirSel, fournisseur_id: dirSel.id, choisi: true, enregistre: true, modele_effectif: infTexte(selDir?.modele, 120) || dirSel.modele, options: dirOptions,
+    ...dirSel, fournisseur_id: dirSel.id, choisi: true, enregistre: true, modele_effectif: modeleEffectifDirection || infTexte(selDir?.modele, 120) || dirSel.modele, options: dirOptions,
   } : {
     id: defRow?.id ?? null, fournisseur_id: defRow?.id ?? null,
     slug: defRow?.slug || slugDefaut, nom: defRow?.nom || defCfg?.libelle || 'DeepSeek officiel', type: 'payant',
     base_url: defRow?.base_url || defCfg?.baseUrl || null, modele: defRow?.modele || defCfg?.model || 'deepseek-flash',
-    modele_effectif: defRow?.modele || defCfg?.model || 'deepseek-flash',
+    modele_effectif: modeleEffectifDirection || defRow?.modele || defCfg?.model || 'deepseek-flash',
     prix_usd_par_million_tokens: defRow?.prix_usd_par_million_tokens || defCfg?.prix_usd_par_million_tokens || null,
     modele_servi: defCfg?.modele_servi || null,
     cle_configuree: defRow ? defRow.cle_configuree : cleEnvPresente,
@@ -1063,14 +1274,30 @@ async function infRuntimeModelesVue(ctx) {
   const microSelBrut = microOptions.find(v => Number(v.id) === Number(selMicro?.fournisseur_id)) || microOptions[0] || null
   const rotation = [...microOptions]
   if (microSelBrut) rotation.sort((a, b) => Number(a.id) === Number(microSelBrut.id) ? -1 : Number(b.id) === Number(microSelBrut.id) ? 1 : Number(a.id) - Number(b.id))
+  const microEnv = providersFromEnv(env)
+  const microRepli = !microSelBrut && (effectifs.micro || microEnv.length) ? (() => {
+    const eff = effectifs.micro || null
+    const cible = (eff?.fournisseur && microEnv.find(p => p.name === eff.fournisseur)) || microEnv[0] || null
+    const nom = cible?.name || eff?.fournisseur || null
+    if (!nom) return null
+    const modele = eff?.modele || cible?.model || null
+    return {
+      id: null, fournisseur_id: null, slug: infSlugify(nom), nom, type: 'gratuit', base_url: cible?.baseUrl || null,
+      modele, modele_effectif: modeleEffectifMicro || modele,
+      prix_usd_par_million_tokens: { entree: 0, sortie: 0, cache_hit: 0 },
+      cle_configuree: Boolean(cible?.apiKey), cle_empreinte: null, etat: 'configure', dernier_test: null,
+      choisi: false, enregistre: false, source: 'environnement', options: [],
+      rotation: microEnv.map(p => ({ id: null, nom: p.name, slug: infSlugify(p.name), modele: p.model, prix_usd_par_million_tokens: { entree: 0, sortie: 0, cache_hit: 0 } })),
+    }
+  })() : null
   const micro = microSelBrut ? {
-    ...microSelBrut, fournisseur_id: microSelBrut.id, choisi: Boolean(selMicro), enregistre: Boolean(selMicro), modele_effectif: infTexte(selMicro?.modele, 120) || microSelBrut.modele,
+    ...microSelBrut, fournisseur_id: microSelBrut.id, choisi: Boolean(selMicro), enregistre: Boolean(selMicro), modele_effectif: modeleEffectifMicro || infTexte(selMicro?.modele, 120) || microSelBrut.modele,
     options: microOptions, rotation: rotation.map(v => ({ id: v.id, nom: v.nom, slug: v.slug, modele: v.modele, prix_usd_par_million_tokens: v.prix_usd_par_million_tokens })),
-  } : {
+  } : (microRepli || {
     id: null, slug: null, nom: null, type: 'gratuit', base_url: null, modele: null, modele_effectif: null,
     prix_usd_par_million_tokens: null, cle_configuree: false, cle_empreinte: null, etat: 'sans_cle', dernier_test: null,
     choisi: false, enregistre: false, options: [], rotation: [],
-  }
+  })
   return { ok: true, at: now(), direction, micro }
 }
 
@@ -1101,6 +1328,7 @@ async function infRuntimeModeleEnregistrer(ctx, runtime, data = {}, auteur = 'pr
   for (const p of prets) {
     await infExec(db, 'INSERT INTO ville_inference_modeles(bassin,fournisseur_id,modele,maj) VALUES(?,?,?,?) ON CONFLICT(bassin) DO UPDATE SET fournisseur_id=excluded.fournisseur_id, modele=excluded.modele, maj=excluded.maj',
       p.bassin, p.fournisseur_id, p.modele, at)
+    infEffectifEffacer(db, p.bassin)
   }
   const libelle = p => { const r = rows.find(x => Number(x.id) === Number(p.fournisseur_id)); return `${p.bassin} → ${r?.nom || p.fournisseur_id} / ${p.modele}` }
   await runtime.journaliser('modele_change', 'Modèle enregistré en base : ' + prets.map(libelle).join(' · ') + '.', true, auteur)

@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { openDB } from '../scripts/db.mjs'
-import { createProviderGateway, inferenceGatewayFromEnv, loadInferenceConfig, bassinPourAgent, coutDirectionUsd } from '../scripts/inference.mjs'
+import { createProviderGateway, createGatewayRuntime, inferenceGatewayFromEnv, loadInferenceConfig, bassinPourAgent, coutDirectionUsd } from '../scripts/inference.mjs'
+import { writeOpenClawProfile } from '../scripts/openclaw-profile.mjs'
 import worker from '../dist/server/index.js'
 import { piecesOverviewHtml } from '../src/pieces.js'
 
@@ -148,7 +152,7 @@ test('Bassins · micro : rotation sandbase → orcarouter → tokenharbor → va
   assert.equal(rows.direction.echecs, 0)
 })
 
-test('Bassins · DEEPSEEK_API_KEY absente : direction indisponible sans plantage, blocage daté visible, micro gratuit intact', async () => {
+test('Bassins · DEEPSEEK_API_KEY absente : la direction bascule sur le gratuit mesuré qui répond, blocage daté visible, micro intact', async () => {
   const previous = process.env.DEEPSEEK_API_KEY
   delete process.env.DEEPSEEK_API_KEY
   try {
@@ -161,16 +165,18 @@ test('Bassins · DEEPSEEK_API_KEY absente : direction indisponible sans plantage
     }
     const gateway = createProviderGateway({ providers: FREE, db: DB, config: CONFIG, env: {}, fetchImpl })
     const rd = await gateway(0, [{ role: 'user', content: 'direction sans clé' }], { agent: 'taizi' })
-    assert.equal(rd.status, 503)
-    const jd = await rd.json()
-    assert.match(jd.error.message, /Bassin direction indisponible/)
-    assert.match(jd.error.message, /DEEPSEEK_API_KEY/)
-    assert.match(jd.error.message, /Aucun repli sur les fournisseurs gratuits/)
-    assert.equal(appels.length, 0, 'aucun appel, ni payant ni gratuit, pour le bassin direction')
-    const rm = await gateway(0, [{ role: 'user', content: 'micro' }], { agent: 'zaochao' })
-    assert.equal(rm.status, 200)
+    assert.equal(rd.status, 200)
+    assert.equal((await rd.json()).model, 'sandbase/sandbase-free')
     assert.equal(appels.length, 1)
     assert.match(appels[0], /sandbase\.example/)
+    const decision = DB.prepare("SELECT * FROM ville_autonomie_decisions WHERE action='bascule_fournisseur' ORDER BY id DESC LIMIT 1").first()
+    assert.ok(decision)
+    assert.match(decision.motif, /deepseek → sandbase/)
+    assert.match(decision.motif, /clé payante absente \(DEEPSEEK_API_KEY\)/)
+    const rm = await gateway(0, [{ role: 'user', content: 'micro' }], { agent: 'zaochao' })
+    assert.equal(rm.status, 200)
+    assert.equal(appels.length, 2)
+    assert.match(appels[1], /sandbase\.example/)
     // Panneau : blocage daté direction + vue des deux bassins.
     const env = { DB, GATEWAY: gateway, DEEPSEEK_API_KEY: '' }
     const b1 = (await (await worker.fetch(new Request('https://local/api/ville/openclaw/blocages'), env)).json()).blocages
@@ -187,13 +193,13 @@ test('Bassins · DEEPSEEK_API_KEY absente : direction indisponible sans plantage
     assert.equal(vue.bassins.direction.disponible, false)
     assert.equal(vue.bassins.direction.modele, 'deepseek-flash')
     assert.equal(vue.bassins.direction.cout_usd, 0)
-    assert.equal(vue.bassins.micro.appels_gratuits, 1)
+    assert.equal(vue.bassins.micro.appels_gratuits, 2)
     const droits = await (await worker.fetch(new Request('https://local/api/ville/droits'), env)).json()
     const html = piecesOverviewHtml(droits, { items: [], total: 0 })
     assert.match(html, /data-openclaw-bassin="direction"/)
     assert.match(html, /data-openclaw-bassin="micro"/)
     assert.match(html, /Bassin Direction : indisponible — DEEPSEEK_API_KEY absente · deepseek · deepseek-flash \(DeepSeek-V4\.1-Flash-1214\)/)
-    assert.match(html, /Bassin Micro-workers : rotation gratuite sandbase → orcarouter → tokenharbor → vaaya · cooldown 60 s · 1 appel\(s\) gratuit\(s\)/)
+    assert.match(html, /Bassin Micro-workers : rotation gratuite sandbase → orcarouter → tokenharbor → vaaya · cooldown 60 s · 2 appel\(s\) gratuit\(s\)/)
     assert.match(html, /data-openclaw-blocage="direction"/)
     // Avec la clé payante : direction disponible, blocage direction retiré.
     const envCle = { ...env, DEEPSEEK_API_KEY: 'sk-test' }
@@ -317,4 +323,97 @@ test('Bassins · inferenceGatewayFromEnv branche la config deployée et la clé 
   assert.equal(gateway.status().allCooling, false)
   // Sans IDLE_INFERENCE_PROVIDERS : ancien chemin inchangé, aucun gateway.
   assert.equal(inferenceGatewayFromEnv({ DEEPSEEK_API_KEY: 'sk-seule' }), null)
+})
+
+test('Bassins · mesuré au démarrage : 402/503 écartés, orcarouter sain en primaire du profil, modele_effectif réel et journal HTTP', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-profil-mesure-'))
+  try {
+    const DB = openDB(':memory:')
+    const fetchImpl = async (url, init) => {
+      const body = JSON.parse(init?.body || '{}')
+      if (url === DEEPSEEK_URL) return new Response(JSON.stringify({ error: { message: 'Insufficient Balance' } }), { status: 402, headers: { 'content-type': 'application/json' } })
+      if (url.includes('sandbase')) return new Response(JSON.stringify({ error: { message: 'server overloaded' } }), { status: 503, headers: { 'content-type': 'application/json' } })
+      if (url.includes('orcarouter')) return Response.json({ model: body.model, choices: [{ message: { role: 'assistant', content: 'Réponse réelle orcarouter.' } }] })
+      if (url.includes('tokenharbor')) return new Response(JSON.stringify({ error: { message: 'free allowance used' } }), { status: 429, headers: { 'content-type': 'application/json' } })
+      if (url.includes('vaaya')) return new Response(JSON.stringify({ error: { message: 'free_daily_limit' } }), { status: 429, headers: { 'content-type': 'application/json' } })
+      return new Response('panne', { status: 500 })
+    }
+    const env = { DEEPSEEK_API_KEY: 'sk-direction-402', IDLE_INFERENCE_PROVIDERS: JSON.stringify(FREE) }
+    const rt = createGatewayRuntime({ db: DB, env, fetchImpl })
+    await rt.refresh('demarrage', 'test')
+    const sonde = await rt.mesurerFournisseurs({ auteur: 'demarrage' })
+    assert.equal(sonde.mesures.find(m => m.fournisseur === 'deepseek').http, 402)
+    assert.equal(sonde.mesures.find(m => m.fournisseur === 'sandbase').http, 503)
+    assert.equal(sonde.mesures.find(m => m.fournisseur === 'orcarouter').http, 200)
+    assert.equal(sonde.mesures.find(m => m.fournisseur === 'tokenharbor').http, 429)
+    assert.equal(rt.modeleBassin('direction'), 'orcarouter-free', 'le modèle effectif est celui qui a répondu à la mesure')
+    assert.equal(rt.modeleBassin('micro'), 'orcarouter-free')
+
+    // Le profil régénéré ne met ni le payant 402 ni les gratuits 503/429 en primaire.
+    const oc = rt.openclawConfig()
+    assert.equal(oc.direction.mesure.http, 402)
+    assert.equal(oc.micro.find(p => p.nom === 'orcarouter').mesure.ok, true)
+    const { config } = writeOpenClawProfile(dir, {
+      env: {}, providers: oc, agents: [{ id: 'taizi', basin: 'direction' }, { id: 'zaochao', basin: 'micro' }],
+      telegram: { token: '123:abc', chatId: '42' }, realEngine: true,
+    })
+    assert.equal(config.agents.entries.taizi.model.primary, 'micro_orcarouter/orcarouter-free')
+    assert.equal(config.agents.entries.zaochao.model.primary, 'micro_orcarouter/orcarouter-free')
+    assert.equal(JSON.parse(readFileSync(join(dir, 'openclaw.json'), 'utf8')).agents.entries.taizi.model.primary, 'micro_orcarouter/orcarouter-free')
+    const journalMesure = DB.prepare("SELECT * FROM ville_gateway_journal WHERE action='mesure_fournisseurs' ORDER BY id DESC LIMIT 1").first()
+    assert.ok(journalMesure)
+    assert.match(journalMesure.detail, /deepseek : HTTP 402/)
+    assert.match(journalMesure.detail, /sandbase : HTTP 503/)
+    assert.match(journalMesure.detail, /orcarouter : HTTP 200/)
+
+    // Appel réel de Taizi : la direction bascule avec le code HTTP réel et le modèle effectif suit.
+    const r = await rt.gateway(0, [{ role: 'user', content: 'Pilote la ville.' }], { agent: 'taizi' })
+    assert.equal(r.status, 200)
+    assert.equal((await r.json()).model, 'orcarouter/orcarouter-free')
+    const bascule = DB.prepare("SELECT * FROM ville_autonomie_decisions WHERE action='bascule_fournisseur' ORDER BY id DESC LIMIT 1").first()
+    assert.ok(bascule)
+    assert.match(bascule.motif, /deepseek → orcarouter/)
+    assert.match(bascule.motif, /HTTP 402 \(crédit épuisé\)/)
+    assert.match(bascule.motif, /sandbase : HTTP 503 \(erreur serveur\)/)
+    assert.equal(DB.prepare("SELECT http FROM ville_inference_mesures WHERE fournisseur='deepseek'").first().http, 402)
+    const vueAgents = await (await worker.fetch(new Request('https://local/api/ville/console/agents'), { DB, GATEWAY_CONTROL: rt })).json()
+    assert.equal(vueAgents.agents.find(a => a.id === 'taizi').modele_effectif, 'orcarouter-free')
+    const vueModeles = await (await worker.fetch(new Request('https://local/api/ville/console/modeles'), { DB, GATEWAY_CONTROL: rt })).json()
+    assert.equal(vueModeles.direction.modele_effectif, 'orcarouter-free')
+    assert.equal(vueModeles.micro.modele_effectif, 'orcarouter-free')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Bassins · un primaire mesuré 401 est écarté du profil ; si aucun fournisseur ne répond, échec honnête sans décision inventée', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-profil-401-'))
+  try {
+    const providers = {
+      direction: { nom: 'payant-x', libelle: 'Payant X', baseUrl: 'https://payant.example/v1', modele: 'modele-x', cle: 'k', mesure: { ok: false, http: 401, at: 1 } },
+      micro: [
+        { nom: 'gratuit-a', baseUrl: 'https://a.example/v1', modele: 'modele-a', cle: 'ka', mesure: { ok: false, http: 503, at: 1 } },
+        { nom: 'gratuit-b', baseUrl: 'https://b.example/v1', modele: 'modele-b', cle: 'kb', mesure: { ok: true, http: 200, at: 2 } },
+      ],
+    }
+    const { config } = writeOpenClawProfile(dir, { env: {}, providers, agents: [{ id: 'taizi', basin: 'direction' }], realEngine: true })
+    assert.equal(config.agents.entries.taizi.model.primary, 'micro_gratuit-b/modele-b')
+    assert.ok(config.models.providers.direction, 'le fournisseur 401 reste déclaré, jamais choisi en primaire')
+
+    const DB = openDB(':memory:')
+    const gateway = createProviderGateway({
+      providers: FREE, db: DB, config: CONFIG, env: { DEEPSEEK_API_KEY: 'sk-refuse' },
+      fetchImpl: async url => new Response(JSON.stringify({ error: { message: 'panne' } }), { status: url === DEEPSEEK_URL ? 401 : 503, headers: { 'content-type': 'application/json' } }),
+    })
+    const r = await gateway(0, [{ role: 'user', content: 'Décide.' }], { agent: 'taizi' })
+    assert.equal(r.status, 503)
+    const data = await r.json()
+    assert.equal('choices' in data, false, 'aucune réponse inventée')
+    assert.match(data.error.message, /deepseek : HTTP 401 \(clé refusée\)/)
+    assert.match(data.error.message, /sandbase : HTTP 503 \(erreur serveur\)/)
+    assert.equal(DB.prepare("SELECT COUNT(*) n FROM ville_inference_effectifs WHERE bassin='direction'").first().n, 0)
+    assert.equal(DB.prepare("SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE action='bascule_fournisseur'").first().n, 0, 'aucune bascule inventée sans fournisseur qui répond')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

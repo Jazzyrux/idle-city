@@ -5,7 +5,7 @@
   "bassins": {
     "direction": {
       "label": "Direction",
-      "description": "Agents qui tournent en permanence pour diriger, planifier et orchestrer : Taizi le maire, les ministres, RH et tout rôle d'encadrement. Clé payante DeepSeek officielle unique, aucune rotation, aucun repli sur les fournisseurs gratuits.",
+      "description": "Agents qui tournent en permanence pour diriger, planifier et orchestrer : Taizi le maire, les ministres, RH et tout rôle d'encadrement. Fournisseur payant déclaré prioritaire, mais la sélection mesure chaque fournisseur au moment de l'appel : sur 402/429/401/503, elle bascule sur le suivant configuré qui répond et journalise le code HTTP réel. Le primaire du profil est choisi d'après la dernière mesure, jamais un fournisseur mesuré 401/402.",
       "agents": ["taizi", "zhongshu", "menxia", "shangshu", "hubu", "libu", "bingbu", "xingbu", "gongbu", "libu_hr", "main", "nova", "jarvis", "forge", "cartographe", "sentinelle", "batisseur"],
       "roles": ["maire", "prince héritier", "ministre", "ministère", "département", "chef", "coordination", "coordinatrice", "directeur", "directrice", "responsable", "RH", "ressources humaines"],
       "inclure_chefs": true,
@@ -22,7 +22,7 @@
     },
     "micro": {
       "label": "Micro-workers",
-      "description": "Agents subalternes, sous-agents, tâches ponctuelles et robots : rotation des fournisseurs gratuits existants (sandbase → orcarouter → tokenharbor → vaaya, cooldown 60 s). Si aucun gratuit n'est disponible, la tâche attend, sans jamais consommer le payant.",
+      "description": "Agents subalternes, sous-agents, tâches ponctuelles et robots : rotation des fournisseurs gratuits déclarés (sandbase → orcarouter → tokenharbor → vaaya, cooldown 60 s), bascule immédiate sur le suivant qui répond avec le code HTTP réel au journal. Si aucun gratuit n'est disponible, la tâche attend, sans jamais consommer le payant.",
       "kinds": ["robot", "sous-agent"],
       "fournisseurs_gratuits": ["sandbase", "orcarouter", "tokenharbor", "vaaya"],
       "cooldown_seconds": 60

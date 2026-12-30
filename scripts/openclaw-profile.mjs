@@ -166,12 +166,36 @@ export function writeOpenClawProfile(rootInput, options = {}) {
   const atlasUrl = validerBaseUrl(baseUrl)
   const atlasRef = modeleRef('atlas', model)
 
+  // Ordre de préférence de primaire : uniquement piloté par la dernière mesure réelle
+  // (HTTP 200 sain, inconnu, échec temporaire, puis 401/402 refusés en dernier).
+  // Aucun nom de fournisseur n'est codé en dur : tout vient des fournisseurs mesurés.
+  const httpMesure = p => {
+    const m = p?.mesure || p?.derniere_mesure || null
+    const n = Number(m?.http ?? m?.dernier_http ?? m?.status)
+    return Number.isFinite(n) && n > 0 ? n : null
+  }
+  const rangMesure = p => {
+    const m = p?.mesure || p?.derniere_mesure || null
+    if (!m) return 1
+    const http = httpMesure(p)
+    const ok = m.ok === true || (http != null && http >= 200 && http < 300)
+    if (http === 401 || http === 402) return 3
+    if (ok) return 0
+    if (m.ok === false || http != null) return 2
+    return 1
+  }
+  const classerParMesure = items => items
+    .map((item, i) => ({ item, i, rang: rangMesure(item) }))
+    .sort((a, b) => a.rang - b.rang || a.i - b.i)
+    .map(x => x.item)
+
   const providers = {}
   const microRefs = []
-  let directionRef = null
+  const directionCandidats = []
+  const microCandidats = []
   if (directionOk) {
     providers.direction = providerModele('direction', directionIn.baseUrl, directionIn.cle, directionIn.modele, directionIn.libelle || directionIn.nom)
-    directionRef = modeleRef('direction', directionIn.modele)
+    directionCandidats.push({ ref: modeleRef('direction', directionIn.modele), mesure: directionIn.mesure || directionIn.derniere_mesure || null })
   }
   for (const [i, p] of microOk.entries()) {
     const slug = String(p.nom || ('micro' + i)).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -179,8 +203,14 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     const id = 'micro_' + slug
     if (providers[id]) continue
     providers[id] = providerModele(id, p.baseUrl, p.cle, p.modele, p.nom || p.modele)
-    microRefs.push(modeleRef(id, p.modele))
+    const ref = modeleRef(id, p.modele)
+    microRefs.push(ref)
+    microCandidats.push({ ref, mesure: p.mesure || p.derniere_mesure || null })
   }
+  // Préférence : direction puis fournisseurs configurés (le premier qui a réellement répondu),
+  // et pour le bassin micro uniquement les fournisseurs gratuits mesurés.
+  const directionRef = classerParMesure(directionCandidats.concat(microCandidats))[0]?.ref || null
+  const microRef = classerParMesure(microCandidats)[0]?.ref || null
 
   const telegramIn = options.telegram || null
   const telegramToken = String(telegramIn?.token || '').trim()
@@ -194,8 +224,8 @@ export function writeOpenClawProfile(rootInput, options = {}) {
   const realMode = Boolean(options.realEngine || telegramActif || directionOk || microOk.length || mcpUrl || agentsIn.length)
   const profileCount = Number.isInteger(options.profileCount) && options.profileCount > 0 ? options.profileCount : 96
 
-  const defaultRef = directionRef || microRefs[0] || atlasRef
-  const microRef = microRefs[0] || defaultRef
+  const defaultRef = directionRef || microRef || atlasRef
+  const microRefEffectif = microRef || defaultRef
 
   providers.atlas = {
     baseUrl: atlasUrl, api: 'openai-completions', apiKey: '${ATLAS_INFERENCE_KEY}',
@@ -217,10 +247,10 @@ export function writeOpenClawProfile(rootInput, options = {}) {
       if (directionRef || microRefs.length) entry.model = { primary: directionRef || microRefs[0] || atlasRef }
     }
     for (let i = 0; i < profileCount && microRefs.length; i++) {
-      entries['micro-' + i] = { workspace: join(root, 'workspaces', 'micro-' + i), model: { primary: microRef } }
+      entries['micro-' + i] = { workspace: join(root, 'workspaces', 'micro-' + i), model: { primary: microRefEffectif } }
     }
     for (const a of agentsIn) {
-      entries[a.id] = { workspace: join(root, 'workspaces', 'agents', a.id), model: { primary: a.basin === 'micro' ? microRef : (directionRef || defaultRef) } }
+      entries[a.id] = { workspace: join(root, 'workspaces', 'agents', a.id), model: { primary: a.basin === 'micro' ? microRefEffectif : (directionRef || defaultRef) } }
     }
     if (telegramActif && !entries.taizi) entries.taizi = { workspace: join(root, 'workspaces', 'agents', 'taizi'), model: { primary: directionRef || defaultRef } }
     // Identité fixe de l'agent Telegram : sans elle, OpenClaw se présente comme un assistant sans nom
