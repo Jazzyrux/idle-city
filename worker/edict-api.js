@@ -10,20 +10,56 @@ function villeEdictOrdreNorm(text) {
     .trim()
 }
 
+function villeEdictOrdreRacine(mot) {
+  let m = String(mot || '')
+  let avant = ''
+  while (m.length > 4 && m !== avant) {
+    avant = m
+    m = m.replace(/(?:er|ez|ons|ent|es|e|s|x)$/, '')
+  }
+  return m
+}
+
+const VILLE_EDICT_MOTS_VIDES = new Set(['le', 'la', 'les', 'un', 'une', 'de', 'du', 'des', 'et', 'a', 'au', 'aux', 'en', 'pour', 'par', 'sur', 'avec', 'ce', 'cette', 'ces', 'mon', 'ma', 'mes', 'ton', 'ta', 'tes', 'son', 'sa', 'ses', 'dans', 'qui', 'que', 'quoi', 'dont', 'ou', 'est', 'sont', 'fais', 'faire', 'peux', 'tu', 'je', 'il', 'elle', 'nous', 'vous', 'ils', 'elles'])
+const VILLE_EDICT_MOIS = new Set(['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'])
+
+function villeEdictOrdreMots(text) {
+  return villeEdictOrdreNorm(text).split(' ')
+    .filter(m => m && !VILLE_EDICT_MOTS_VIDES.has(m) && !/^\d+$/.test(m) && !VILLE_EDICT_MOIS.has(m))
+    .map(villeEdictOrdreRacine)
+}
+
+// Deux textes désignent le même ordre si leur forme normalisée est égale, si l'un contient
+// l'autre, ou si les mots significatifs du plus court (racines : organise/organiser) se
+// retrouvent dans le plus long. Un ordre court de l'API correspond ainsi à la version
+// enrichie par Taizi (date, contexte), sans confondre deux demandes différentes.
+function villeEdictOrdreCorrespond(a, b) {
+  const na = villeEdictOrdreNorm(a)
+  const nb = villeEdictOrdreNorm(b)
+  if (!na || !nb) return false
+  if (na === nb) return true
+  if (na.length >= 12 && nb.length >= 12 && (na.includes(nb) || nb.includes(na))) return true
+  const ma = [...new Set(villeEdictOrdreMots(a))]
+  const mb = [...new Set(villeEdictOrdreMots(b))]
+  if (!ma.length || !mb.length) return false
+  const petits = ma.length <= mb.length ? ma : mb
+  const grands = new Set(ma.length <= mb.length ? mb : ma)
+  const trouves = petits.filter(m => grands.has(m)).length
+  if (petits.length === 1) return trouves === 1 && Math.max(ma.length, mb.length) <= 6
+  return trouves >= 2 && trouves / petits.length >= 0.8
+}
+
 async function villeEdictTacheRejouable(db, ordre) {
   const cible = villeEdictOrdreNorm(ordre)
   if (!cible) return null
   const rows = (await sql(db, "SELECT id,ordre,titre,etat,plan FROM ville_edict_taches WHERE etat IN ('rejetee','bloquee') ORDER BY id DESC LIMIT 500").all()).results || []
   for (const row of rows) {
-    const nOrdre = villeEdictOrdreNorm(row.ordre)
-    const nTitre = villeEdictOrdreNorm(row.titre)
-    const memeOrdre = nOrdre === cible || nTitre === cible || (cible.length >= 12 && ((nOrdre && (nOrdre.includes(cible) || cible.includes(nOrdre))) || (nTitre && (nTitre.includes(cible) || cible.includes(nTitre)))))
-    if (!memeOrdre) continue
+    if (!villeEdictOrdreCorrespond(row.ordre, ordre) && !villeEdictOrdreCorrespond(row.titre, ordre)) continue
     let plan = []
     try { plan = JSON.parse(row.plan || '[]') } catch { plan = [] }
     if (Array.isArray(plan) && plan.length) continue
     // Un plan vide sur une tâche rejetée ou bloquée vient d'un échec de planification :
-    // le même ordre relancé reprend cette tâche, quel que soit le libellé exact de la trace.
+    // le même ordre relancé reprend cette tâche, même si Taizi a enrichi le texte enregistré.
     return row
   }
   return null
@@ -37,7 +73,7 @@ async function villeEdictTacheReprendre(db, row) {
   const now = Date.now()
   await sql(db, 'UPDATE ville_edict_taches SET etat=?,plan=?,revue=?,revue_motif=?,distribution=?,resultats=?,rapport=?,maj=? WHERE id=?',
     'recue', '[]', null, null, '[]', '[]', null, now, row.id).run()
-  await villeEdictTrace(db, row.id, 'taizi', 'reprise', `Ordre identique relancé : tâche n°${row.id} reprise (plan vide précédent), l'historique de trace est conservé.`, 1).catch(() => {})
+  await villeEdictTrace(db, row.id, 'taizi', 'reprise', `Ordre relancé correspondant (texte normalisé, enrichissement Taizi accepté) : tâche n°${row.id} reprise (plan vide précédent), l'historique de trace est conservé.`, 1).catch(() => {})
 }
 
 async function villeEdictOrderReply(db, env, text) {

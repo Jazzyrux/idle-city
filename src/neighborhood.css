@@ -647,6 +647,11 @@ body.inside #activiteLive{display:none}
 .actLiveWarn{background:#4a2c1c;color:#ffd1a8}
 .actLiveArrow{margin-left:auto;color:#93f0cc;font-size:16px;line-height:1}
 .actLiveSub{display:block;color:#a9c8c9;font-weight:500;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.actLastFiles{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px}
+.actLastFile{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px;border:1px solid #274653;border-radius:10px;background:#0c2431;min-width:0}
+.actLastFile b{font-size:13px;color:#dff8f8}
+.actLastFile small{color:#8fc4bd;overflow-wrap:anywhere;min-width:0}
+.actLastFile .ecranTags{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 @media(max-width:600px){#activiteLive{top:calc(max(8px,env(safe-area-inset-top)) + 60px);right:66px}.actLiveBtn{padding:5px 8px}.actLiveSub{font-size:10px}}
 body.inside #note{top:calc(max(8px,env(safe-area-inset-top)) + 116px)}
 

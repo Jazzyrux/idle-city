@@ -882,7 +882,46 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
   const enAttente = travail.filter(it => it.en_attente && !it.en_cours && !it.bloque)
   const bloques = travail.filter(it => it.bloque)
   const parNature = { missionne: travail.filter(i => i.nature === 'missionne').length, planifie: travail.filter(i => i.nature === 'planifie').length, spontane: travail.filter(i => i.nature === 'spontane').length }
-  const lastDelivery = livRows[0] ? { ...livView(livRows[0]), depuis_iso: new Date(Number(livRows[0].at)).toISOString() } : null
+  let lastDelivery = null
+  if (livRows[0]) {
+    const lastRow = livRows[0]
+    lastDelivery = { ...livView(lastRow), depuis_iso: new Date(Number(lastRow.at)).toISOString() }
+    if (lastRow.theme === 'mission' && lastRow.tache != null) {
+      const missionId = Number(lastRow.tache)
+      const tacheMission = edictById.get(missionId)
+      const planMission = villeOrchParse(tacheMission?.plan, [])
+      const livsMission = livRows.filter(l => Number(l.tache) === missionId && l.theme === 'mission')
+      const totalPlan = Array.isArray(planMission) ? planMission.length : 0
+      const totalMission = totalPlan || livsMission.length
+      const fichiersMission = await safe("SELECT id,bureau,nom,agent,agent_nom,tache,livraison_id,at FROM ville_outbox WHERE tache=? AND livraison_id IS NOT NULL ORDER BY id", missionId)
+      const livParId = new Map(livsMission.map(l => [String(l.id), l]))
+      const livrables = fichiersMission.map(o => {
+        const l = livParId.get(String(o.livraison_id)) || null
+        const agentId = o.agent || l?.agent || null
+        const ag = agentInfo(agentId)
+        const bureau = o.bureau || l?.bureau || null
+        return {
+          agent: agentId,
+          agent_nom: ag.name || o.agent_nom || agentId,
+          bureau,
+          bureau_label: ag.bureau_label || (bureau ? ctx.bureauLabel(bureau) : null),
+          outbox_id: o.id,
+          livraison_id: l?.id || o.livraison_id || null,
+          fichier: l?.fichier || o.nom || null,
+          at: o.at ?? l?.at ?? null,
+          valeur: l?.valeur ?? null,
+          unite: l?.unite || null,
+        }
+      })
+      lastDelivery.mission_id = missionId
+      lastDelivery.fichiers = fichiersMission.length
+      lastDelivery.fichiers_outbox = fichiersMission.length
+      lastDelivery.total = totalMission
+      lastDelivery.mission_total = totalMission
+      lastDelivery.livrables = livrables
+      lastDelivery.mission = { id: missionId, fichiers: fichiersMission.length, total: totalMission, livrables }
+    }
+  }
   const escalades = decisionRows.filter(d => d.action === 'escalader_jules' || d.statut === 'escaladee').slice(0, 20).map(d => ({
     id: d.id, at: d.at, depuis_iso: new Date(Number(d.at)).toISOString(), acteur: d.acteur, acteur_nom: d.acteur_nom,
     tache: d.ref_tache, cible: d.cible, cible_label: d.cible_label, motif: d.motif, statut: d.statut,

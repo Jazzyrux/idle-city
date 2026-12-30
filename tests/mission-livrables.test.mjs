@@ -538,6 +538,33 @@ test('Mission · le bilan de shangshu compte les 6 sous-tâches et chaque minist
     assert.ok(t.rapport.startsWith('Bilan shangshu : 4/6 sous-tâche(s) réussie(s), 2 bloquée(s), 6/6 fichier(s) OUTBOX livré(s).'), 'bilan réel : ' + t.rapport.slice(0, 120))
     assert.doesNotMatch(t.rapport, /Bilan autonome \(reprise\) : 0\/1/)
     assert.ok(t.trace.some(x => x.role === 'shangshu' && x.action === 'rapport' && /4\/6 sous-tâche\(s\) réussie\(s\)/.test(x.detail || '')))
+
+    // Compteur du panneau Activité : nombre réel de fichiers OUTBOX de la dernière mission, total 6.
+    const act = await f.getJson('/edict/activite')
+    const d = act.derniereLivraison
+    assert.ok(d && d.id)
+    assert.equal(d.mission_id, r.tache)
+    assert.equal(d.fichiers, 6, 'compteur réel des fichiers OUTBOX de la dernière mission')
+    assert.equal(d.fichiers_outbox, 6)
+    assert.equal(d.mission_total, 6, 'total de la mission')
+    assert.equal(d.total, 6)
+    assert.ok(d.mission && d.mission.id === r.tache)
+    assert.equal(d.mission.fichiers, 6)
+    assert.equal(d.mission.total, 6)
+    assert.equal(d.mission.livrables.length, 6)
+    assert.equal(new Set(d.mission.livrables.map(x => x.outbox_id)).size, 6)
+    assert.ok(d.mission.livrables.every(x => x.outbox_id && x.livraison_id && x.fichier && x.agent))
+    for (const role of ['hubu', 'libu', 'bingbu', 'xingbu', 'libu_hr']) assert.ok(d.mission.livrables.some(x => x.agent === role), 'détail par ministère : ' + role)
+    const htmlAct = activiteViewHtml(act)
+    assert.match(htmlAct, /6 fichiers OUTBOX · mission 6\/6/)
+    const zoneLast = htmlAct.slice(htmlAct.indexOf('id="actDerniere"'), htmlAct.indexOf('id="actEnCours"'))
+    assert.match(zoneLast, /6 fichiers OUTBOX/)
+    assert.match(zoneLast, /6\/6/)
+    assert.doesNotMatch(zoneLast, /1 livrable \(OUTBOX\)/)
+    for (const l of d.mission.livrables) {
+      assert.ok(zoneLast.includes(`data-outbox-open="${l.outbox_id}"`), 'fichier OUTBOX ouvrable pour ' + l.agent)
+      assert.ok(zoneLast.includes(`data-fiche="delivery:${l.livraison_id}"`), 'fiche livraison ouvrable pour ' + l.agent)
+    }
   } finally {
     f.cleanup()
   }
@@ -588,6 +615,37 @@ test('Mission · le cycle autonome n’exécute pas une tâche de mission et n�
     const task = rows(f.DB, 'SELECT etat,motif FROM ville_taches_agents WHERE ordre=?', id)[0]
     assert.equal(task.etat, 'en_cours', 'la tâche d’agent de mission reste intacte')
     assert.equal(task.motif, null)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('Mission · la reprise par ordre court de l’API reprend la tâche rejetée dont Taizi a enrichi le texte (type 1579)', async () => {
+  const f = fixture()
+  try {
+    await f.getJson('/edict')
+    const enrichi = ('Fête de quartier le 31 décembre 2026\nOrganiser une fête de quartier demain…\n' + 'Contexte enrichi par Taizi : ' + 'détails de la mission de quartier avec les habitants, le budget et la sécurité. '.repeat(12)).slice(0, 701)
+    assert.equal(enrichi.length, 701, 'texte enrichi de Taizi sur 701 caractères')
+    assert.ok(enrichi.includes('Organiser une fête de quartier demain'))
+    assert.equal(ORDRE.length, 36, 'ordre direct de l’API sur 36 caractères')
+    const now = Date.now()
+    const ins = f.DB.prepare('INSERT INTO ville_edict_taches(titre,ordre,etat,plan,revue,revue_motif,distribution,resultats,rapport,auteur,cree,maj) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(enrichi.slice(0, 160), enrichi, 'rejetee', '[]', 'rejete', 'Plan vide : aucune sous-tâche concrète à exécuter.', '[]', '[]', 'Plan rejeté par menxia : Plan vide.', 'taizi', now, now).run()
+    const id = Number(ins.meta.last_row_id)
+    f.DB.prepare('INSERT INTO ville_edict_trace(tache,role,action,detail,ok,at) VALUES(?,?,?,?,?,?)').bind(id, 'zhongshu', 'echec', 'Échec daté 2026-12-30T03:20:00.000Z : réponse vide du modèle', 0, now).run()
+    // Une autre tâche rejetée plus récente, avec un ordre différent, ne doit pas être reprise à la place.
+    f.DB.prepare('INSERT INTO ville_edict_taches(titre,ordre,etat,plan,revue,revue_motif,distribution,resultats,rapport,auteur,cree,maj) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind('Autre fête', 'organise une fête de quartier la semaine prochaine', 'rejetee', '[]', 'rejete', 'Plan vide.', '[]', '[]', 'Plan rejeté.', 'proprietaire', now + 1, now + 1).run()
+    const nbTaches = rows(f.DB, 'SELECT COUNT(*) n FROM ville_edict_taches')[0].n
+    const r = await (await f.request('/edict/ordre', { text: ORDRE })).json()
+    assert.equal(r.ok, true)
+    assert.equal(r.reprise, true, 'la tâche rejetée existante est reprise')
+    assert.equal(r.tache, id, 'même numéro que la tâche rejetée enrichie par Taizi')
+    assert.equal(rows(f.DB, 'SELECT COUNT(*) n FROM ville_edict_taches')[0].n, nbTaches, 'aucun nouveau numéro créé')
+    const t = await waitTask(f.getJson, id)
+    assert.equal(t.etat, 'terminee')
+    assert.equal(t.resultats.length, ROLES.length)
+    assert.ok(t.trace.some(x => x.role === 'taizi' && x.action === 'reprise'))
   } finally {
     f.cleanup()
   }

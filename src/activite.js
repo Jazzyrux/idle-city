@@ -18,6 +18,22 @@ const ACTION_LABELS = {
 const LOT_ETATS = { attribue: 'Attribué', en_cours: 'En cours', livre: 'Livré', bloque: 'Bloqué' }
 const lotEtatLabel = p => LOT_ETATS[p?.etat] || dash(p?.etat)
 
+function fichiersOutboxTexte(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return DASH
+  return `${countDash(v)} fichier${v > 1 ? 's' : ''} OUTBOX`
+}
+
+function derniereResume(d) {
+  if (!d) return DASH
+  if (d.fichiers != null && d.mission_total != null) {
+    const n = Number(d.fichiers) || 0
+    const total = Number(d.mission_total) || 0
+    return `${fichiersOutboxTexte(n)} · mission ${countDash(n)}/${countDash(total)}`
+  }
+  return `${dash(d.value ?? '—')}${d.unit ? ' ' + d.unit : ''}`
+}
+
 // Heure locale du lecteur (fuseau du navigateur via whenDash) ; l’horodatage serveur
 // (epoch + ISO) reste dans les attributs de la balise et dans les données de l’API.
 function timeTag(at, iso) {
@@ -242,6 +258,17 @@ export function activiteViewHtml(act, opts = {}) {
   const nature = ['missionne', 'planifie', 'spontane'].includes(opts?.nature) ? opts.nature : 'tous'
   const filtres = travail.filter(it => nature === 'tous' || it.nature === nature)
   const derniere = a.derniereLivraison || null
+  const derniereTxt = derniereResume(derniere)
+  const derniereMission = derniere?.mission && Array.isArray(derniere.mission.livrables) ? derniere.mission : null
+  const derniereFichiers = derniereMission ? fichiersOutboxTexte(derniereMission.fichiers) : ''
+  const derniereFilesHtml = derniereMission ? `<ul class="actLastFiles">${derniereMission.livrables.map(l => `<li class="actLastFile" data-agent="${esc(dash(l.agent))}">
+        <b>${esc(dash(l.agent_nom || l.agent))}</b>
+        <small>${esc(dash(l.bureau_label || l.bureau))} · ${esc(dash(l.fichier))}</small>
+        <span class="ecranTags">
+          ${l.livraison_id ? `<button type="button" class="ecranChip" data-fiche="delivery:${esc(l.livraison_id)}">Fiche ${esc(dash(l.agent_nom || l.agent))}</button>` : ''}
+          ${l.outbox_id != null ? `<button type="button" class="ecranChip" data-outbox-open="${esc(l.outbox_id)}">Ouvrir le fichier OUTBOX</button>` : ''}
+        </span>
+      </li>`).join('')}</ul>` : ''
   const tasks = Array.isArray(opts?.taches?.taches) ? opts.taches.taches : []
   const hier = opts?.hierarchie
   const hg = hier?.goal
@@ -283,7 +310,7 @@ export function activiteViewHtml(act, opts = {}) {
     ${gotoCard('#actEnCours', 'En cours', countDash(counts.enCours))}
     ${gotoCard('#actAttente', 'Ce qui attend', countDash(counts.enAttente))}
     ${gotoCard('#actBloque', 'Bloqué', countDash(counts.bloques))}
-    ${gotoCard('#actDerniere', 'Dernière livraison', derniere ? dash(derniere.value ?? '—') + (derniere.unit ? ' ' + derniere.unit : '') : DASH)}
+    ${gotoCard('#actDerniere', 'Dernière livraison', derniere ? derniereTxt : DASH)}
   </section>
   <p class="ecranMeta">Activité réelle lue ${esc(clockDash(a.at))} · ${esc(countDash(counts.total))} travail(aux) suivi(s) · ${esc(countDash(counts.equipe))} en équipe · ${esc(countDash(counts.solo))} seul(s).</p>
   ${hg?.id ? `<article class="ecranCard" id="actHierarchie"><small>Hiérarchie réelle du travail</small><h3>${esc(dash(hg.label))}</h3><p class="ecranMeta">${esc(countDash(hc.projets))} projet(s) · ${esc(countDash(hc.sousProjets))} sous-projet(s) · ${esc(countDash(hc.missions))} mission(s) · ${esc(countDash(hc.objectifs))} objectif(s) · ${esc(countDash(hc.taches))} tâche(s) · ${esc(countDash(hc.sousTaches))} sous-tâche(s)</p><div class="ecranTags"><button type="button" class="ecranChip" data-fiche="goal:${esc(hg.id)}">Objectif d’ensemble et chaîne complète</button><button type="button" class="ecranChip" data-ecran-tab="objectifs">Vue Objectifs</button></div></article>` : ''}
@@ -296,8 +323,10 @@ export function activiteViewHtml(act, opts = {}) {
   <h3 id="actDerniere">Dernière livraison</h3>
   ${derniere ? `<article class="ecranCard actLast">
       <div class="ecranItemTop"><span class="actBadge actBadge-missionne">Production liée</span><span class="ecranTag">${esc(dash(derniere.theme || '—'))}</span>${timeTag(derniere.at, derniere.depuis_iso)}</div>
-      <h2>${esc(dash(derniere.label))}</h2>
-      <small>${esc(dash(derniere.zone))} · ${esc(dash(derniere.agent))} · ${esc(derniere.fichier || DASH)}</small>
+      <h2>${esc(dash(derniereMission ? derniereFichiers : derniere.label))}</h2>
+      ${derniereMission
+        ? `<small>Mission n°${esc(countDash(derniereMission.id))} · ${esc(countDash(derniereMission.fichiers))}/${esc(countDash(derniereMission.total))} · ${esc(derniereFichiers)} sur ${esc(countDash(derniereMission.total))} sous-tâche(s) de la mission</small>${derniereFilesHtml}`
+        : `<small>${esc(dash(derniere.zone))} · ${esc(dash(derniere.agent))} · ${esc(derniere.fichier || DASH)}</small>`}
       <div class="ecranTags">${derniere.id ? `<button type="button" class="ecranChip" data-fiche="delivery:${esc(derniere.id)}">Fiche de la livraison</button>` : ''}<button type="button" class="ecranChip" data-ecran-tab="production">Toutes les productions</button></div>
     </article>` : `<p class="ecranEmpty">Aucune livraison réelle enregistrée pour le moment : ${DASH}</p>`}
   <h3 id="actEnCours">En cours · ${esc(countDash(counts.enCours))}</h3>
@@ -330,7 +359,11 @@ function compactBarHtml(a, error) {
   const c = a.counts || {}
   const n = c.parNature || {}
   const last = a.derniereLivraison
-  const lastTxt = last ? `${dash(last.value ?? '—')} ${last.unit || ''} · ${dash(last.zone)}` : DASH
+  const lastTxt = last
+    ? (last.fichiers != null && last.mission_total != null
+      ? `${fichiersOutboxTexte(last.fichiers)} · mission ${countDash(Number(last.fichiers) || 0)}/${countDash(Number(last.mission_total) || 0)}`
+      : `${dash(last.value ?? '—')} ${last.unit || ''} · ${dash(last.zone)}`)
+    : DASH
   return `<button type="button" class="actLiveBtn" data-activite-open aria-label="Ouvrir l’activité réelle de la ville">
     <span class="actLiveTop"><span class="actLiveDot" aria-hidden="true">●</span><b>Activité</b><span class="actLivePill">${esc(countDash(c.enCours))} en cours</span><span class="actLivePill">${esc(countDash(c.enAttente))} attend</span><span class="actLivePill${fin(c.bloques) && c.bloques > 0 ? ' actLiveWarn' : ''}">${esc(countDash(c.bloques))} bloqué</span><span class="actLiveArrow" aria-hidden="true">›</span></span>
     <span class="actLiveSub">Missionné ${esc(countDash(n.missionne))} · Planifié ${esc(countDash(n.planifie))} · Spontané ${esc(countDash(n.spontane))} · Dernière : ${esc(lastTxt)}</span>
