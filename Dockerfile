@@ -14,7 +14,7 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production ATLAS_BIND=0.0.0.0 OPENCLAW_NO_AUTO_UPDATE=1 DO_NOT_TRACK=1 IDLE_CHROMIUM=/usr/bin/chromium OPENCLAW_BIN=/app/node_modules/.bin/openclaw
 RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-certificates curl libgomp1 tini && rm -rf /var/lib/apt/lists/* \
- && npm install --ignore-scripts --omit=optional --no-audit --no-fund openclaw@2026.12.19 playwright-core@1.62.1 node-llama-cpp@3.22.5 @node-llama-cpp/linux-x64@3.22.5 \
+ && npm install --ignore-scripts --omit=optional --no-audit --no-fund openclaw@2026.12.24 playwright-core@1.62.1 node-llama-cpp@3.22.5 @node-llama-cpp/linux-x64@3.22.5 \
  && npm rebuild openclaw --foreground-scripts \
  && npm cache clean --force && mkdir /data && chown node:node /data && ln -s /data/.gev /app/.gev && ln -s /data/.starnet-workspace /app/.starnet-workspace && echo '{"type":"module"}' > package.json
 COPY --from=build /app/dist/server/index.js dist/server/index.js
@@ -24,7 +24,7 @@ COPY services services
 COPY data data
 COPY docs docs
 COPY deploiement deploiement
-COPY scripts/vps.mjs scripts/desk.mjs scripts/gateway.mjs scripts/inference.mjs scripts/idle-inference.mjs scripts/db.mjs scripts/openclaw-profile.mjs scripts/cycle-loop.mjs scripts/
+COPY scripts/vps.mjs scripts/desk.mjs scripts/gateway.mjs scripts/inference.mjs scripts/idle-inference.mjs scripts/db.mjs scripts/openclaw-profile.mjs scripts/openclaw-probe.mjs scripts/cycle-loop.mjs scripts/
 USER node
 RUN node --check scripts/vps.mjs && node -e "import('./dist/server/index.js').then(m=>{if(!m.default.fetch)process.exit(1)})" && node -e "require('playwright-core');import('node-llama-cpp').then(m=>m.getLlama({gpu:false,build:'never'}))"
 VOLUME ["/data"]

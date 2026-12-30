@@ -259,17 +259,31 @@ async function villeOpenClawCanauxVue(db, env = null) {
   await villeOpenClawEnsure(db)
   await villeOpenClawTelegramEtat(db, env)
   if (typeof villeOpenClawCanauxHorsAppEtat === 'function') await villeOpenClawCanauxHorsAppEtat(db, env)
+  // État réel du moteur OpenClaw : seule la sonde du gateway en cours d'exécution fait foi.
+  const reel = typeof villeOpenClawReel === 'function' ? await villeOpenClawReel(env) : null
+  const reelDispo = Boolean(reel && reel.disponible === true)
+  if (reelDispo && typeof villeOpenClawAppliquerReel === 'function') await villeOpenClawAppliquerReel(db, reel)
   const rows = (await sql(db, 'SELECT * FROM ville_openclaw_canaux ORDER BY coeur DESC, code').all()).results || []
   const tgCfg = villeOpenClawTelegramConfig(env)
   const canaux = rows.map(r => {
     const test = villeOpenClawParse(r.dernier_test, null)
-    const out = { ...r, coeur: Number(r.coeur) === 1, dernier_test: test, test_envoi: test ? Boolean(test.envoye ?? test.ok) : null }
-    if (r.code === 'telegram') { out.jeton_configure = Boolean(tgCfg.token); out.chat_configure = Boolean(tgCfg.chatId) }
+    const out = { ...r, coeur: Number(r.coeur) === 1, dernier_test: test, test_envoi: test ? Boolean(test.envoye ?? test.ok) : null, verifie: false }
+    if (r.code === 'telegram') {
+      out.jeton_configure = Boolean(tgCfg.token); out.chat_configure = Boolean(tgCfg.chatId)
+      out.verifie = reelDispo
+      if (reelDispo) out.preuve = {
+        source: reel.source || 'openclaw-gateway', at: reel.at, gateway_ok: Boolean(reel.ok),
+        lifecycle: reel.telegram?.lifecycle || null, connected: reel.telegram?.connected === true,
+        mode: reel.telegram?.mode || null, tokenSource: reel.telegram?.tokenSource || null,
+        lastInboundAt: reel.telegram?.lastInboundAt ?? null, lastOutboundAt: reel.telegram?.lastOutboundAt ?? null,
+        erreur: reel.telegram?.lastError || (reel.errors || [])[0] || null,
+      }
+    }
     return out
   })
   return {
     ok: true, at: Date.now(), total: canaux.length, branches: canaux.filter(c => c.etat === 'branche').length,
-    coeur: canaux.filter(c => c.coeur).length, canaux,
+    coeur: canaux.filter(c => c.coeur).length, canaux, reel: reel || null, verifie: reelDispo,
   }
 }
 
@@ -557,6 +571,7 @@ async function villeOpenClawPresenceVue(db) {
 async function villeOpenClawVue(db, env = null) {
   await villeOpenClawEnsure(db)
   const canaux = await villeOpenClawCanauxVue(db, env)
+  const reel = canaux.reel || (typeof villeOpenClawReel === 'function' ? await villeOpenClawReel(env) : null)
   const sessionsRows = (await sql(db, 'SELECT * FROM ville_openclaw_sessions ORDER BY at DESC, id DESC LIMIT 12').all()).results || []
   const etapesRows = (await sql(db, 'SELECT * FROM ville_openclaw_etapes ORDER BY id DESC LIMIT 60').all()).results || []
   const parSession = new Map()
@@ -595,8 +610,8 @@ async function villeOpenClawVue(db, env = null) {
   const names = new Map(chars.map(c => [c.id, c.name || c.id]))
   const a2a = a2aRows.reverse().map(r => ({ ...r, de_nom: names.get(r.de) || r.de, vers_nom: names.get(r.vers) || r.vers }))
   return {
-    ok: true, at: Date.now(), canaux: canaux.canaux, counts: {
-      canaux: canaux.total, canaux_branches: canaux.branches,
+    ok: true, at: Date.now(), canaux: canaux.canaux, reel, counts: {
+      canaux: canaux.total, canaux_branches: canaux.branches, canaux_verifies: canaux.canaux.filter(c => c.verifie).length,
       sessions: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_sessions').first())?.n || 0),
       etapes: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_etapes').first())?.n || 0),
       file: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_file').first())?.n || 0),

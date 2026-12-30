@@ -681,6 +681,8 @@ export function createGatewayRuntime(options = {}) {
   let source = 'aucun'
   let snapshot = { direction: null, micro: [], fournisseurs: [] }
   let dernierDetail = ''
+  let pourOpenClaw = { direction: null, micro: [] }
+  const notifier = async () => { if (typeof options.onChange === 'function') { try { await options.onChange(runtime) } catch {} } }
 
   const ctx = { db, env, cfg, fetchImpl, now, timeoutMs }
 
@@ -763,6 +765,11 @@ export function createGatewayRuntime(options = {}) {
       micro: micro.map(p => ({ name: p.name, model: p.model, baseUrl: p.baseUrl, cooldownSeconds: p.cooldownSeconds, cle_configuree: Boolean(p.apiKey) })),
       fournisseurs: rows,
     }
+    // Fournisseurs réels transmis au profil OpenClaw : direction (payant) et rotation micro (gratuit).
+    pourOpenClaw = {
+      direction: direction && direction.cle ? { nom: direction.nom, libelle: direction.libelle, baseUrl: direction.baseUrl, modele: direction.model, cle: direction.cle, source: direction.source || 'aucune' } : null,
+      micro: micro.filter(p => p.baseUrl && p.model).map(p => ({ nom: p.name, baseUrl: p.baseUrl, modele: p.model, cle: p.apiKey || '' })),
+    }
     generation++
     dernierRechargement = now()
     const dirTxt = direction ? `${direction.nom} / ${direction.model}${direction.cle ? '' : ' (clé absente)'}` : 'aucune'
@@ -773,10 +780,12 @@ export function createGatewayRuntime(options = {}) {
   async function refresh(reason = null, auteur = 'systeme', detail = null) {
     await construire()
     if (reason) await journaliser(reason, detail || dernierDetail, true, auteur)
+    await notifier()
     return await etat()
   }
   async function restart(auteur = 'proprietaire') {
     await construire()
+    await notifier()
     const detail = `Gateway redémarrée (génération ${generation}) · ${dernierDetail}`
     await journaliser('redemarrage', detail, true, auteur)
     return { ...(await etat()), ok: true, redemarre: true, message: 'Gateway redémarrée et rechargée depuis la base.' }
@@ -830,6 +839,7 @@ export function createGatewayRuntime(options = {}) {
     setLegacy(fn) { legacy = typeof fn === 'function' ? fn : null },
     classerAgent(agent = {}) { return bassinPourAgent(agent, cfg) },
     modeleBassin(bassin) { return bassin === 'direction' ? (snapshot.direction?.model || null) : (snapshot.micro?.[0]?.model || null) },
+    openclawConfig() { return JSON.parse(JSON.stringify(pourOpenClaw)) },
     fournisseursVue: () => infRuntimeFournisseursVue(ctx),
     fournisseurAjouter: (data, auteur) => infRuntimeFournisseurAjouter(ctx, runtime, data, auteur),
     fournisseurModifier: (data, auteur) => infRuntimeFournisseurModifier(ctx, runtime, data, auteur),

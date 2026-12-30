@@ -224,7 +224,14 @@ function gatewayView(data) {
   const d = g.resume?.direction || null
   const m = g.resume?.micro || null
   const journal = Array.isArray(g.journal) ? g.journal.slice(0, 20) : []
+  const reel = g.openclaw_reel || null
   const etat = g.actif ? 'active' : (g.mode === 'secours' ? 'mode secours (modèle local)' : 'sans fournisseur actif')
+  const reelHtml = reel ? `<article class="consoleCard" data-console-openclaw-reel="${reel.disponible === false ? 'non_verifie' : (reel.ok ? 'verifie' : 'non_pret')}">
+      <div class="consoleTop"><b>Moteur OpenClaw réel : ${reel.disponible === false ? 'non vérifié' : (reel.ok ? 'vérifié en direct' : 'joignable mais non prêt')}</b><span class="consoleBadge ${reel.ok ? 'ok' : 'ko'}">${esc(dash(reel.version))}</span></div>
+      ${reel.disponible === false ? `<small>${esc(dash(reel.raison || 'sonde absente'))}</small>` : `<small>Gateway ${esc(dash(reel.gateway_url))} · /readyz ${reel.readyz?.ready ? 'prêt' : 'non prêt'} · ${esc(countDash(reel.models?.ids?.length ?? 0))} modèle(s) · config ${esc(dash(reel.config_path || reel.gateway_url))}</small>
+      <small>Telegram par le gateway : ${reel.telegram ? `${esc(dash(reel.telegram.lifecycle))} · ${reel.telegram.connected ? 'connecté' : 'non connecté'} · ${esc(dash(reel.telegram.mode))} · jeton ${esc(dash(reel.telegram.tokenSource))}` : 'canal non déclaré'} · sondé ${reel.at ? esc(whenDash(reel.at)) : DASH}</small>
+      ${(reel.errors || []).length ? `<small>Diagnostic : ${esc(reel.errors.join(' · '))}</small>` : ''}`}
+    </article>` : `<p class="ecranEmpty">Moteur OpenClaw réel : non vérifié (sonde absente).</p>`
   const lignesJournal = journal.map(j => `<article class="consoleJournal" data-console-journal="${esc(j.id)}">
     <div class="consoleTop"><b>${esc(actionLabel(j.action))}</b><span class="consoleBadge ${j.ok ? 'ok' : 'ko'}">${esc(j.ok ? 'ok' : 'échec')}</span></div>
     <small>${esc(whenDash(j.at))} · ${esc(dash(j.auteur))}</small>
@@ -238,6 +245,7 @@ function gatewayView(data) {
       <small>Micro : ${m ? `${esc((m.fournisseurs || []).join(' → ') || 'aucun fournisseur')} · ${esc(countDash(m.appels_gratuits))} appel(s) gratuit(s) · ${esc(countDash(m.attentes))} attente(s)${(m.en_repos || []).length ? ' · en repos : ' + esc(m.en_repos.join(', ')) : ''}` : DASH}</small>
       <div class="consoleBtns"><button type="button" class="consoleBtn primary" data-console-redemarrer-gateway>Redémarrer la gateway</button></div>
     </article>
+    ${reelHtml}
     <h4>Journal récent</h4>
     <div class="consoleJournalList">${lignesJournal || `<p class="ecranEmpty">Aucun événement au journal pour le moment.</p>`}</div>
   </div>`

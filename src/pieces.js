@@ -374,6 +374,18 @@ function openclawHtml(d) {
   const competencesOc = Array.isArray(oc.competences) ? oc.competences : []
   const bassinDir = oc.bassins?.direction || null
   const bassinMicro = oc.bassins?.micro || null
+  const reel = oc.reel || null
+  const reelDispo = Boolean(reel && reel.disponible === true && reel.at)
+  const tgReel = reel?.telegram || null
+  const tsDash = ms => Number(ms) > 0 ? whenDash(Number(ms)) : DASH
+  const reelHtml = `<article class="pieceCard" data-openclaw-reel="${reelDispo ? (reel.ok ? 'verifie' : 'non_pret') : 'non_verifie'}">
+    <b>Moteur OpenClaw réel · ${reelDispo ? (reel.ok ? 'vérifié en direct' : 'joignable mais non prêt') : 'non vérifié'}</b>
+    ${reelDispo ? `<small>Version ${esc(dash(reel.version))} · gateway ${esc(dash(reel.gateway_url))} · /readyz ${reel.readyz?.ready ? 'prêt' : 'non prêt'}${reel.readyz?.uptimeMs != null ? ' (actif ' + esc(String(Math.round(Number(reel.readyz.uptimeMs) / 1000))) + ' s)' : ''} · ${esc(countDash(reel.models?.ids?.length ?? 0))} modèle(s) · config ${esc(dash(reel.config_path || reel.gateway_url))}</small>
+      <small data-openclaw-reel-telegram>Telegram par le gateway : ${tgReel ? `${esc(dash(tgReel.lifecycle))} · ${tgReel.connected ? 'connecté' : 'non connecté'} · ${esc(dash(tgReel.mode))} · jeton ${esc(dash(tgReel.tokenSource))} · entrant ${esc(tsDash(tgReel.lastInboundAt))} · sortant ${esc(tsDash(tgReel.lastOutboundAt))}${tgReel.lastError ? ' · erreur ' + esc(tgReel.lastError) : ''}` : 'canal non déclaré dans le gateway (jeton ou chat absent)'}</small>
+      ${(reel.errors || []).length || reel.channels?.gatewayReachable === false ? `<small>Diagnostic : ${esc((reel.errors || []).join(' · ') || 'gateway non joignable par le CLI')}</small>` : ''}
+      <small>Sonde réelle du ${esc(whenDash(reel.at))} · source ${esc(dash(reel.source))} · ${esc(countDash(reel.duree_ms))} ms</small>`
+      : `<small>${esc(reel?.raison || 'Sonde du gateway OpenClaw absente : aucun état vérifié affiché.')}</small>`}
+  </article>`
   const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}">
     <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
     <small>${esc(dash(s.question))}</small>
@@ -382,11 +394,13 @@ function openclawHtml(d) {
   </article>`
   return `<section class="pieceSection" id="ecranOpenClaw">
     <h3>OpenClaw · canaux et moteur</h3>
-    <p class="muted">Canaux ${esc(countDash(c.canaux))} · branchés ${esc(countDash(c.canaux_branches))} · sessions ${esc(countDash(c.sessions))} · étapes ${esc(countDash(c.etapes))} · file ${esc(countDash(c.file))} (échecs ${esc(countDash(c.file_echecs))}) · souvenirs ${esc(countDash(c.memoire))} · présence ${esc(countDash(c.presence))}.</p>
+    ${reelHtml}
+    <p class="muted">Canaux ${esc(countDash(c.canaux))} · branchés ${esc(countDash(c.canaux_branches))} · vérifiés en direct ${esc(countDash(c.canaux_verifies ?? 0))} · sessions ${esc(countDash(c.sessions))} · étapes ${esc(countDash(c.etapes))} · file ${esc(countDash(c.file))} (échecs ${esc(countDash(c.file_echecs))}) · souvenirs ${esc(countDash(c.memoire))} · présence ${esc(countDash(c.presence))}.</p>
     <h4>Canaux cœur (état réel)</h4>
-    <div class="pieceList">${coeur.map(ch => `<article class="pieceJournal" data-openclaw-canal="${esc(ch.code)}">
-      <b>${esc(dash(ch.label))} · <span class="pieceTag">${esc(dash(ch.etat))}</span></b>
+    <div class="pieceList">${coeur.map(ch => `<article class="pieceJournal" data-openclaw-canal="${esc(ch.code)}" data-openclaw-canal-verifie="${ch.verifie ? '1' : '0'}">
+      <b>${esc(dash(ch.label))} · <span class="pieceTag">${esc(dash(ch.etat))}</span>${ch.verifie ? ' · vérifié en direct' : (ch.code === 'telegram' ? ' · non sondé' : '')}</b>
       <small>${esc(dash(ch.detail))}</small>
+      ${ch.code === 'telegram' && ch.preuve ? `<small data-openclaw-telegram-preuve>Preuve : source ${esc(dash(ch.preuve.source))} · cycle ${esc(dash(ch.preuve.lifecycle))} · connecté ${ch.preuve.connected ? 'oui' : 'non'} · mode ${esc(dash(ch.preuve.mode))} · jeton ${esc(dash(ch.preuve.tokenSource))} · entrant ${esc(tsDash(ch.preuve.lastInboundAt))} · sortant ${esc(tsDash(ch.preuve.lastOutboundAt))} · sondé ${esc(whenDash(ch.preuve.at))}</small>` : ''}
       ${ch.code === 'telegram' ? `<small>Envoi test : ${esc(testLabel(ch.dernier_test))}${ch.dernier_at ? ' · ' + esc(whenDash(ch.dernier_at)) : ''}</small>` : ''}
       ${ch.dernier_message != null ? `<small>Dernier message n°${esc(ch.dernier_message)}${ch.dernier_at ? ' · ' + esc(whenDash(ch.dernier_at)) : ''}</small>` : ''}
     </article>`).join('') || '<p class="muted">Aucun canal cœur enregistré.</p>'}</div>

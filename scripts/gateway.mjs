@@ -4,11 +4,16 @@ export function openClaw(env){
  const url=new URL(env.IDLE_OPENCLAW_URL)
  const token=env.OPENCLAW_GATEWAY_TOKEN
  if(!token||url.protocol!=='http:'||url.hostname!=='127.0.0.1'||url.username||url.password||url.search||url.hash||url.pathname!=='/')throw Error('Passerelle locale ou jeton invalide')
+ // Agents déclarés dans le profil OpenClaw réel : l'agent Idle City est adressé par son id
+ // (openclaw/<agentId>), sinon le profil historique openclaw/idle-<i> reste utilisé.
+ const agents=new Set(String(env.OPENCLAW_AGENTS||'').split(',').map(s=>s.trim()).filter(Boolean))
  return async (i,messages,options={})=>{
   if(!Number.isInteger(i)||i<0||i>=96)throw Error('Profil invalide')
   // Une session stable par fil (champ OpenAI `user`) garde l'identifiant côté passerelle.
   const maxTokens=Math.max(256,Number(options?.maxTokens??env.IDLE_GATEWAY_MAX_TOKENS??process.env.IDLE_GATEWAY_MAX_TOKENS)||1600)
-  const body={model:'openclaw/idle-'+i,messages,max_tokens:maxTokens}
+  const agentId=String(options?.agent||'').trim()
+  const model=agentId&&agents.has(agentId)?'openclaw/'+agentId:'openclaw/idle-'+i
+  const body={model,messages,max_tokens:maxTokens}
   if(typeof options?.session==='string'&&/^[a-zA-Z0-9:_-]{1,100}$/.test(options.session))body.user=options.session
   if(Array.isArray(options?.tools)&&options.tools.length){body.tools=options.tools;if(options.tool_choice)body.tool_choice=options.tool_choice}
   const timeout=Number(env.IDLE_GATEWAY_TIMEOUT_MS??process.env.IDLE_GATEWAY_TIMEOUT_MS)||150000
