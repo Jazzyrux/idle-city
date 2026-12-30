@@ -1,6 +1,10 @@
-// Sonde réelle du gateway OpenClaw : /readyz, /v1/models et état des canaux lus par le CLI
-// `openclaw channels status --json` sur le gateway en cours d'exécution. Résultat mis en cache
-// quelques secondes ; aucune valeur n'est supposée sans réponse du processus réel.
+// Sonde réelle du gateway OpenClaw (version 2026.12.24 et suivantes) :
+// - /readyz (et repli réel /ready, /startupz, /healthz, /health si la réponse est vide ou inutilisable) ;
+// - /v1/models avec le jeton du gateway ;
+// - `openclaw channels status --json` avec le même état (OPENCLAW_CONFIG_PATH, OPENCLAW_STATE_DIR,
+//   OPENCLAW_GATEWAY_TOKEN) que le gateway lancé ;
+// - repli `openclaw health --json` quand les canaux ne répondent pas.
+// Aucune valeur n'est supposée sans réponse réelle ; une réponse vide est signalée comme vide.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
@@ -14,11 +18,22 @@ function parseJsonSortie(text) {
   return JSON.parse(raw.slice(start, end + 1))
 }
 
-function normaliserTelegram(parsed) {
+function detailErreur(e) {
+  const stderr = String(e?.stderr || '').trim()
+  const msg = String(e?.message || e || '').trim()
+  const brut = stderr || msg
+  return brut.replace(/\s+/g, ' ').slice(0, 400)
+}
+
+function normaliserTelegram(parsed, env = null) {
   const ch = parsed?.channels?.telegram
-  const acc = parsed?.channelAccounts?.telegram?.[0] || null
+  const acc = parsed?.channelAccounts?.telegram?.[0] || parsed?.channelAccounts?.telegram?.default || null
   const src = ch || acc
-  if (!src) return null
+  if (!src || typeof src !== 'object') return null
+  const bot = src.bot || src.probe?.bot || null
+  // Le snapshot du gateway omet parfois allowFrom : on complète avec le chat autorisé
+  // de l'environnement (celui qui a servi à écrire l'allowlist du profil).
+  const chatEnv = String(env?.TELEGRAM_CHAT_ID || env?.TELEGRAM_CHAT || '').trim()
   return {
     enabled: src.enabled !== false,
     configured: src.configured !== false,
@@ -28,6 +43,10 @@ function normaliserTelegram(parsed) {
     mode: src.mode || null,
     tokenSource: src.tokenSource || null,
     tokenStatus: src.tokenStatus || null,
+    dmPolicy: src.dmPolicy || null,
+    allowFrom: Array.isArray(src.allowFrom) && src.allowFrom.length ? src.allowFrom.map(String).slice(0, 20) : (chatEnv ? [chatEnv] : null),
+    allowFromSource: Array.isArray(src.allowFrom) && src.allowFrom.length ? 'gateway' : (chatEnv ? 'env' : null),
+    username: bot?.username ? String(bot.username) : null,
     accountId: src.accountId || 'default',
     lastStartAt: src.lastStartAt ?? null,
     lastInboundAt: src.lastInboundAt ?? null,
@@ -38,45 +57,79 @@ function normaliserTelegram(parsed) {
   }
 }
 
+function estCorpsJson(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v))
+}
+
 export function createOpenClawProbe(options = {}) {
   const env = options.env || process.env || {}
   const bin = options.bin || env.OPENCLAW_BIN || 'openclaw'
   const url = options.url || env.IDLE_OPENCLAW_URL || 'http://127.0.0.1:18789'
   const token = options.token || env.OPENCLAW_GATEWAY_TOKEN || ''
   const cacheMs = Number(options.cacheMs ?? 5000)
-  const timeoutMs = Number(options.timeoutMs ?? 8000)
+  const httpTimeoutMs = Number(options.timeoutMs ?? options.httpTimeoutMs ?? 8000)
+  const cliTimeoutMs = Number(options.cliTimeoutMs ?? options.timeoutMs ?? 25000)
+  const versionTimeoutMs = Number(options.versionTimeoutMs ?? 15000)
   const configPath = options.configPath || env.OPENCLAW_CONFIG_PATH || null
   const fetchImpl = options.fetchImpl || globalThis.fetch
   let cache = null
   let cacheAt = 0
   let versionCache
 
-  async function lireVersion() {
-    if (versionCache !== undefined) return versionCache
-    try {
-      const { stdout } = await execFileP(bin, ['--version'], {
-        env: envCli(), timeout: Math.min(timeoutMs, 5000), maxBuffer: 1024 * 1024,
-      })
-      const ligne = String(stdout).split('\n').map(l => l.trim()).filter(Boolean)[0] || ''
-      versionCache = ligne || null
-    } catch { versionCache = null }
-    return versionCache
-  }
-
   function envCli() {
     const out = {
-      PATH: env.PATH || process.env.PATH,
+      PATH: env.PATH || (typeof process !== 'undefined' ? process.env.PATH : undefined),
       HOME: env.HOME || env.OPENCLAW_STATE_DIR,
       OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR,
+      OPENCLAW_HOME: env.OPENCLAW_HOME,
+      OPENCLAW_CONFIG_PATH: env.OPENCLAW_CONFIG_PATH || configPath,
       OPENCLAW_NO_AUTO_UPDATE: '1',
       DO_NOT_TRACK: '1',
     }
-    for (const k of ['OPENCLAW_CONFIG_PATH', 'OPENCLAW_STATE_DIR', 'HOME', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_API_ROOT']) {
-      if (env[k] !== undefined && out[k] === undefined) out[k] = env[k]
+    for (const k of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_CHAT', 'TELEGRAM_API_ROOT', 'ATLAS_INFERENCE_KEY']) {
+      if (env[k] !== undefined) out[k] = env[k]
     }
     if (token) out.OPENCLAW_GATEWAY_TOKEN = token
     for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k]
     return out
+  }
+
+  async function lireVersion() {
+    if (versionCache !== undefined) return versionCache
+    try {
+      const { stdout } = await execFileP(bin, ['--version'], {
+        env: envCli(), timeout: versionTimeoutMs, maxBuffer: 1024 * 1024,
+      })
+      const lignes = String(stdout).split('\n').map(l => l.trim()).filter(Boolean)
+      const ligne = lignes.find(l => /OpenClaw/i.test(l)) || lignes[0] || ''
+      versionCache = { version: ligne || null, erreur: ligne ? null : 'sortie --version vide' }
+    } catch (e) {
+      versionCache = { version: null, erreur: detailErreur(e) || 'échec --version' }
+    }
+    return versionCache
+  }
+
+  async function fetchProbe(path, headers = {}) {
+    try {
+      const r = await fetchImpl(new URL(path, url), { headers, signal: AbortSignal.timeout(httpTimeoutMs) })
+      const raw = String(await r.text().catch(() => ''))
+      let json = null
+      try { json = raw.trim() ? JSON.parse(raw) : null } catch {}
+      return { path, http: r.status, ok: Boolean(r.ok && r.status >= 200 && r.status < 400), raw, json, erreur: null }
+    } catch (e) {
+      return { path, http: null, ok: false, raw: '', json: null, erreur: detailErreur(e) }
+    }
+  }
+
+  async function execCli(args, timeoutMs) {
+    try {
+      const { stdout, stderr } = await execFileP(bin, args, {
+        env: envCli(), timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024,
+      })
+      return { ok: true, stdout: String(stdout || ''), stderr: String(stderr || ''), erreur: null }
+    } catch (e) {
+      return { ok: false, stdout: String(e?.stdout || ''), stderr: String(e?.stderr || ''), erreur: detailErreur(e), code: e?.code ?? null, signal: e?.signal ?? null, tue: Boolean(e?.killed) }
+    }
   }
 
   return async function probe(opts = {}) {
@@ -87,52 +140,174 @@ export function createOpenClawProbe(options = {}) {
     const started = Date.now()
     const out = {
       ok: false, disponible: true, source: 'openclaw-gateway', at: now, duree_ms: 0,
-      gateway_url: url || null, config_path: configPath, version: null,
-      readyz: null, models: null, channels: null, telegram: null, errors: [],
+      gateway_url: url || null, config_path: configPath, config_cli: null, version: null, version_erreur: null,
+      readyz: null, sonde: null, liveness: null, models: null,
+      channels: null, telegram: null, health: null, errors: [],
     }
-    try {
-      out.version = await lireVersion()
-      if (url) {
-        try {
-          const r = await fetchImpl(new URL('/readyz', url), { signal: AbortSignal.timeout(timeoutMs) })
-          const body = await r.json().catch(() => null)
-          out.readyz = { http: r.status, ...(body && typeof body === 'object' ? body : {}) }
-        } catch (e) { out.errors.push('readyz: ' + String(e?.message || e).slice(0, 160)) }
-        if (token) {
-          try {
-            const r = await fetchImpl(new URL('/v1/models', url), {
-              headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(timeoutMs),
-            })
-            const body = await r.json().catch(() => null)
-            out.models = {
-              http: r.status, ok: Boolean(r.ok && body?.object === 'list'),
-              ids: Array.isArray(body?.data) ? body.data.map(m => String(m?.id || '')).filter(Boolean).slice(0, 200) : [],
-            }
-          } catch (e) { out.errors.push('models: ' + String(e?.message || e).slice(0, 160)) }
-        }
+    const ajouterErreur = msg => { const t = String(msg || '').trim(); if (t && !out.errors.includes(t)) out.errors.push(t.slice(0, 400)) }
+
+    // Les sondes et le CLI tournent en parallèle : la sonde complète reste rapide même sous charge.
+    const [versionRes, readyzRes, readyRes, startupRes, healthzRes, healthRes, modelsRes, cliRes] = await Promise.all([
+      lireVersion(),
+      url ? fetchProbe('/readyz') : Promise.resolve(null),
+      url ? fetchProbe('/ready') : Promise.resolve(null),
+      url ? fetchProbe('/startupz') : Promise.resolve(null),
+      url ? fetchProbe('/healthz') : Promise.resolve(null),
+      url ? fetchProbe('/health') : Promise.resolve(null),
+      url && token ? fetchProbe('/v1/models', { authorization: 'Bearer ' + token }) : Promise.resolve(null),
+      execCli(['channels', 'status', '--json'], cliTimeoutMs),
+    ])
+
+    out.version = versionRes.version
+    out.version_erreur = versionRes.erreur
+
+    // /readyz : on garde le corps brut, même vide, pour le montrer tel quel.
+    if (readyzRes) {
+      const kind = readyzRes.json ? 'json' : (readyzRes.raw.trim() ? 'texte' : 'vide')
+      out.readyz = {
+        http: readyzRes.http, ok: readyzRes.ok, path: '/readyz', body_kind: kind,
+        raw: readyzRes.raw.slice(0, 600),
+        ...(estCorpsJson(readyzRes.json) ? readyzRes.json : {}),
+        ...(readyzRes.erreur ? { erreur: readyzRes.erreur } : {}),
       }
+      if (readyzRes.erreur) ajouterErreur('readyz: ' + readyzRes.erreur)
+      else if (kind === 'vide') ajouterErreur(`readyz: réponse vide (HTTP ${readyzRes.http})`)
+    }
+    if (modelsRes) {
+      const j = estCorpsJson(modelsRes.json) ? modelsRes.json : null
+      out.models = {
+        path: '/v1/models', http: modelsRes.http, ok: Boolean(modelsRes.ok && j?.object === 'list'),
+        ids: Array.isArray(j?.data) ? j.data.map(m => String(m?.id || '')).filter(Boolean).slice(0, 200) : [],
+        ...(modelsRes.erreur ? { erreur: modelsRes.erreur } : {}),
+      }
+      if (modelsRes.erreur) ajouterErreur('models: ' + modelsRes.erreur)
+      else if (!out.models.ok) ajouterErreur(`models: HTTP ${modelsRes.http} sans liste de modèles`)
+    } else if (url && !token) ajouterErreur('models: jeton gateway absent de la sonde')
+
+    // Choix de la vraie sonde de disponibilité de cette version.
+    const readyzJson = estCorpsJson(readyzRes?.json) ? readyzRes.json : null
+    const readyJson = estCorpsJson(readyRes?.json) ? readyRes.json : null
+    const startupJson = estCorpsJson(startupRes?.json) ? startupRes.json : null
+    const liveJson = estCorpsJson(healthzRes?.json) ? healthzRes.json : (estCorpsJson(healthRes?.json) ? healthRes.json : null)
+    const liveEndpoint = estCorpsJson(healthzRes?.json) ? '/healthz' : '/health'
+    const liveRaw = estCorpsJson(healthzRes?.json) ? healthzRes : healthRes
+    let readyVerdict = null
+    let liveOk = false
+    let liveSource = null
+    if (readyzJson && typeof readyzJson.ready === 'boolean') {
+      readyVerdict = readyzJson.ready === true
+      out.sonde = { type: 'readyz', endpoint: '/readyz', http: readyzRes.http, ok: readyVerdict, body_kind: 'json', note: null }
+    } else if (readyJson && typeof readyJson.ready === 'boolean') {
+      readyVerdict = readyJson.ready === true
+      out.sonde = { type: 'ready', endpoint: '/ready', http: readyRes.http, ok: readyVerdict, body_kind: 'json', note: '/readyz inutilisable ; sonde /ready de la même famille' }
+    } else {
+      // Version sans /readyz exploitable (corps vide) : la sonde réelle de cette version est
+      // /healthz (live) ou /startupz (startup), complétée par /v1/models et channels status.
+      if (startupJson && (startupJson.ok === true || ['started', 'ready', 'live'].includes(String(startupJson.status || '')))) {
+        liveOk = true; liveSource = 'startupz'
+      }
+      if (liveJson && (liveJson.ok === true || ['live', 'started', 'ready'].includes(String(liveJson.status || '')))) {
+        liveOk = true; liveSource = liveSource || liveEndpoint.replace('/', '')
+      }
+      if (liveRaw) out.liveness = { endpoint: liveEndpoint, http: liveRaw.http, ok: Boolean(liveRaw.ok && liveOk), raw: liveRaw.raw.slice(0, 400), ...(estCorpsJson(liveRaw.json) ? liveRaw.json : {}) }
+    }
+    if (out.version == null) {
+      const v = readyzJson?.version || readyJson?.version || startupJson?.version || liveJson?.version || null
+      if (v) { out.version = String(v); out.version_erreur = null }
+    }
+
+    // CLI channels status --json : même configuration effective que le gateway.
+    if (cliRes.ok) {
       try {
-        const { stdout } = await execFileP(bin, ['channels', 'status', '--json'], {
-          env: envCli(), timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024,
-        })
-        const parsed = parseJsonSortie(stdout)
+        const parsed = parseJsonSortie(cliRes.stdout)
+        const channelsMap = estCorpsJson(parsed.channels) ? parsed.channels : {}
+        const accountsMap = estCorpsJson(parsed.channelAccounts) ? parsed.channelAccounts : null
+        const configured = [...new Set([
+          ...(Array.isArray(parsed.configuredChannels) ? parsed.configuredChannels.map(String) : []),
+          ...Object.keys(channelsMap),
+          ...(accountsMap ? Object.keys(accountsMap) : []),
+        ])].filter(Boolean)
+        const erreurCli = parsed.error ? String(parsed.error).slice(0, 400) : null
+        const echec = parsed.gatewayReachable === false || Boolean(erreurCli) || parsed.configOnly === true
         out.channels = {
-          gatewayReachable: Boolean(parsed.gatewayReachable !== false && !parsed.error),
-          error: parsed.error ? String(parsed.error).slice(0, 300) : null,
-          order: Array.isArray(parsed.channelOrder) ? parsed.channelOrder : Object.keys(parsed.channels || {}),
+          gatewayReachable: !echec,
+          gatewayReachable_brut: parsed.gatewayReachable ?? null,
+          champ_gatewayReachable_absent: parsed.gatewayReachable === undefined && !erreurCli,
+          error: erreurCli,
+          configOnly: parsed.configOnly === true,
+          gatewayAuthUnavailable: parsed.gatewayAuthUnavailable === true,
+          configured,
+          order: Array.isArray(parsed.channelOrder) ? parsed.channelOrder.map(String) : configured,
           statusIssues: Array.isArray(parsed.statusIssues) ? parsed.statusIssues.slice(0, 20) : [],
-          configured: Object.keys(parsed.channels || {}),
+          config_path: parsed.config?.path ? String(parsed.config.path) : null,
+          config_mode: parsed.config?.mode ? String(parsed.config.mode) : null,
+          ts: parsed.ts ?? null,
         }
-        out.telegram = normaliserTelegram(parsed)
+        out.config_cli = out.channels.config_path
+        out.telegram = normaliserTelegram(parsed, env)
+        if (erreurCli) ajouterErreur('channels: ' + erreurCli)
+        if (parsed.configOnly === true && !erreurCli) ajouterErreur('channels: statut config-only, gateway non joignable')
+        if (out.channels.config_path && configPath && out.channels.config_path !== configPath) {
+          ajouterErreur(`config: le CLI lit ${out.channels.config_path} au lieu de ${configPath}`)
+        }
       } catch (e) {
-        const detail = String(e?.stderr || e?.message || e).trim().slice(0, 300)
-        out.errors.push('channels: ' + detail)
-        out.channels = { gatewayReachable: false, error: detail, order: [], statusIssues: [], configured: [] }
+        out.channels = { gatewayReachable: false, error: 'sortie CLI illisible: ' + detailErreur(e), configured: [], order: [], statusIssues: [] }
+        ajouterErreur('channels: sortie CLI illisible (' + detailErreur(e) + ')')
       }
-      out.ok = Boolean(out.readyz && out.readyz.ready === true)
-      if (!out.telegram) out.telegram = null
-    } catch (e) {
-      out.errors.push(String(e?.message || e).slice(0, 200))
+    } else {
+      const motif = cliRes.tue ? `délai dépassé (${cliTimeoutMs} ms)` : (cliRes.erreur || 'échec du CLI')
+      out.channels = { gatewayReachable: false, error: motif, configured: [], order: [], statusIssues: [] }
+      ajouterErreur('channels: ' + motif)
+      // Repli réel de cette version : openclaw health --json.
+      const h = await execCli(['health', '--json'], cliTimeoutMs)
+      if (h.ok) {
+        try {
+          const parsed = parseJsonSortie(h.stdout)
+          out.health = {
+            ok: parsed.ok !== false,
+            channels: estCorpsJson(parsed.channels) ? Object.keys(parsed.channels) : [],
+            version: parsed.version || null,
+            raw: h.stdout.slice(0, 400),
+          }
+          if (!out.telegram) out.telegram = normaliserTelegram(parsed, env)
+          if (out.version == null && parsed.version) { out.version = String(parsed.version); out.version_erreur = null }
+        } catch (e) {
+          out.health = { ok: false, error: 'sortie health illisible: ' + detailErreur(e) }
+        }
+      } else {
+        const hmotif = h.tue ? `délai dépassé (${cliTimeoutMs} ms)` : (h.erreur || 'échec health')
+        out.health = { ok: false, error: hmotif }
+        ajouterErreur('health: ' + hmotif)
+      }
+    }
+
+    if (out.telegram) {
+      const tg = out.telegram
+      if (tg.lastError) ajouterErreur('telegram: ' + tg.lastError)
+      if (!tg.enabled) ajouterErreur('telegram: canal désactivé dans le profil')
+      else if (!tg.configured) ajouterErreur('telegram: canal non configuré (jeton ou allowlist manquant)')
+    } else if (out.channels?.gatewayReachable && out.channels.configured?.length && !out.channels.configured.includes('telegram')) {
+      ajouterErreur('telegram: absent du gateway (canaux configurés : ' + out.channels.configured.join(', ') + ')')
+    }
+
+    // Disponibilité : readyz/ready explicite (JSON), sinon sonde de repli réelle de cette version
+    // (live/startup + /v1/models ou channels status joignable). Jamais vrai sur une réponse vide.
+    if (readyVerdict === null) {
+      const modelsOk = Boolean(out.models?.ok)
+      const canauxOk = out.channels?.gatewayReachable === true
+      const usable = liveOk && (modelsOk || canauxOk)
+      const endpoint = liveSource === 'startupz' ? '/startupz' : liveEndpoint
+      const http = liveSource === 'startupz' ? startupRes?.http ?? null : liveRaw?.http ?? null
+      out.sonde = {
+        type: usable ? (liveSource || 'liveness') : 'aucune', endpoint: usable ? endpoint : null,
+        http: usable ? http : out.readyz?.http ?? null, ok: usable, body_kind: 'json',
+        note: usable
+          ? '/readyz inutilisable sur cette version ; sonde réelle = ' + endpoint + (modelsOk ? ' + /v1/models' : '') + (canauxOk ? ' + channels status' : '')
+          : '/readyz inutilisable et aucune sonde de repli valide',
+      }
+      out.ok = usable
+    } else {
+      out.ok = readyVerdict === true
     }
     out.duree_ms = Date.now() - started
     cache = out

@@ -273,10 +273,14 @@ async function villeOpenClawCanauxVue(db, env = null) {
       out.verifie = reelDispo
       if (reelDispo) out.preuve = {
         source: reel.source || 'openclaw-gateway', at: reel.at, gateway_ok: Boolean(reel.ok),
+        version: reel.version || null, sonde: reel.sonde || null, config_path: reel.channels?.config_path || reel.config_cli || reel.config_path || null,
+        configured: Array.isArray(reel.channels?.configured) ? reel.channels.configured : [],
         lifecycle: reel.telegram?.lifecycle || null, connected: reel.telegram?.connected === true,
         mode: reel.telegram?.mode || null, tokenSource: reel.telegram?.tokenSource || null,
         lastInboundAt: reel.telegram?.lastInboundAt ?? null, lastOutboundAt: reel.telegram?.lastOutboundAt ?? null,
+        allowFrom: reel.telegram?.allowFrom || null, username: reel.telegram?.username || null,
         erreur: reel.telegram?.lastError || (reel.errors || [])[0] || null,
+        erreurs: (reel.errors || []).slice(0, 6),
       }
     }
     return out

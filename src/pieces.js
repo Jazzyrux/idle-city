@@ -378,11 +378,19 @@ function openclawHtml(d) {
   const reelDispo = Boolean(reel && reel.disponible === true && reel.at)
   const tgReel = reel?.telegram || null
   const tsDash = ms => Number(ms) > 0 ? whenDash(Number(ms)) : DASH
-  const reelHtml = `<article class="pieceCard" data-openclaw-reel="${reelDispo ? (reel.ok ? 'verifie' : 'non_pret') : 'non_verifie'}">
-    <b>Moteur OpenClaw réel · ${reelDispo ? (reel.ok ? 'vérifié en direct' : 'joignable mais non prêt') : 'non vérifié'}</b>
-    ${reelDispo ? `<small>Version ${esc(dash(reel.version))} · gateway ${esc(dash(reel.gateway_url))} · /readyz ${reel.readyz?.ready ? 'prêt' : 'non prêt'}${reel.readyz?.uptimeMs != null ? ' (actif ' + esc(String(Math.round(Number(reel.readyz.uptimeMs) / 1000))) + ' s)' : ''} · ${esc(countDash(reel.models?.ids?.length ?? 0))} modèle(s) · config ${esc(dash(reel.config_path || reel.gateway_url))}</small>
-      <small data-openclaw-reel-telegram>Telegram par le gateway : ${tgReel ? `${esc(dash(tgReel.lifecycle))} · ${tgReel.connected ? 'connecté' : 'non connecté'} · ${esc(dash(tgReel.mode))} · jeton ${esc(dash(tgReel.tokenSource))} · entrant ${esc(tsDash(tgReel.lastInboundAt))} · sortant ${esc(tsDash(tgReel.lastOutboundAt))}${tgReel.lastError ? ' · erreur ' + esc(tgReel.lastError) : ''}` : 'canal non déclaré dans le gateway (jeton ou chat absent)'}</small>
-      ${(reel.errors || []).length || reel.channels?.gatewayReachable === false ? `<small>Diagnostic : ${esc((reel.errors || []).join(' · ') || 'gateway non joignable par le CLI')}</small>` : ''}
+  const sondeReel = reel?.sonde || null
+  const readyzCorps = !reel?.readyz ? 'non interrogé' : `${reel.readyz.body_kind || (reel.readyz.raw ? 'corps' : 'inconnu')} (HTTP ${reel.readyz.http ?? '—'})`
+  const configReel = reel?.channels?.config_path || reel?.config_cli || reel?.config_path || DASH
+  const configAttendu = reel?.config_path || null
+  const canauxConfigures = Array.isArray(reel?.channels?.configured) ? reel.channels.configured : []
+  const erreursReel = Array.isArray(reel?.errors) ? reel.errors : []
+  const reelHtml = `<article class="pieceCard" data-openclaw-reel="${reelDispo ? (reel.ok ? 'verifie' : 'non_pret') : 'non_verifie'}" data-openclaw-reel-sonde="${esc(sondeReel?.type || 'aucune')}">
+    <b>Moteur OpenClaw réel · ${reelDispo ? (reel.ok ? 'vérifié en direct' : 'sonde en échec') : 'non vérifié'}</b>
+    ${reelDispo ? `<small>Version <span data-openclaw-reel-version>${esc(reel.version ? dash(reel.version) : 'indisponible — ' + (reel.version_erreur || 'CLI --version muet'))}</span> · gateway ${esc(dash(reel.gateway_url))} · ${esc(countDash(reel.models?.ids?.length ?? 0))} modèle(s)</small>
+      <small data-openclaw-reel-readyz>/readyz : ${esc(readyzCorps)}${reel.readyz?.ready === true ? ' · prêt' : reel.readyz?.ready === false ? ' · non prêt' : ''}${reel.readyz?.raw && reel.readyz.body_kind === 'vide' ? ' · corps vide' : ''} · sonde retenue : ${esc(sondeReel ? `${dash(sondeReel.type)} ${dash(sondeReel.endpoint)} HTTP ${sondeReel.http ?? '—'} (${sondeReel.ok ? 'OK' : 'échec'})` : 'aucune')}${sondeReel?.note ? ' — ' + esc(sondeReel.note) : ''}</small>
+      <small data-openclaw-reel-config>Config gateway : ${esc(dash(reel.config_path))} · config lue par le CLI : ${esc(dash(configReel))}${configAttendu && configReel !== DASH && configReel !== configAttendu ? ' (écart !)' : ''} · canaux configurés : ${esc(canauxConfigures.join(', ') || 'aucun')}</small>
+      <small data-openclaw-reel-telegram>Telegram par le gateway : ${tgReel ? `${esc(dash(tgReel.lifecycle))} · ${tgReel.connected ? 'connecté' : 'non connecté'} · ${esc(dash(tgReel.mode))} · jeton ${esc(dash(tgReel.tokenSource))} · allowlist ${esc((tgReel.allowFrom || []).join(', ') || 'vide')} · entrant ${esc(tsDash(tgReel.lastInboundAt))} · sortant ${esc(tsDash(tgReel.lastOutboundAt))}${tgReel.lastError ? ' · erreur ' + esc(tgReel.lastError) : ''}` : 'canal absent du gateway (jeton ou allowlist manquant)'}</small>
+      <small>Diagnostic : ${esc(erreursReel.length ? erreursReel.join(' · ') : (reel.ok ? 'aucune erreur de sonde' : 'aucune erreur détaillée'))}</small>
       <small>Sonde réelle du ${esc(whenDash(reel.at))} · source ${esc(dash(reel.source))} · ${esc(countDash(reel.duree_ms))} ms</small>`
       : `<small>${esc(reel?.raison || 'Sonde du gateway OpenClaw absente : aucun état vérifié affiché.')}</small>`}
   </article>`

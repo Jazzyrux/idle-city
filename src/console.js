@@ -226,11 +226,16 @@ function gatewayView(data) {
   const journal = Array.isArray(g.journal) ? g.journal.slice(0, 20) : []
   const reel = g.openclaw_reel || null
   const etat = g.actif ? 'active' : (g.mode === 'secours' ? 'mode secours (modèle local)' : 'sans fournisseur actif')
-  const reelHtml = reel ? `<article class="consoleCard" data-console-openclaw-reel="${reel.disponible === false ? 'non_verifie' : (reel.ok ? 'verifie' : 'non_pret')}">
-      <div class="consoleTop"><b>Moteur OpenClaw réel : ${reel.disponible === false ? 'non vérifié' : (reel.ok ? 'vérifié en direct' : 'joignable mais non prêt')}</b><span class="consoleBadge ${reel.ok ? 'ok' : 'ko'}">${esc(dash(reel.version))}</span></div>
-      ${reel.disponible === false ? `<small>${esc(dash(reel.raison || 'sonde absente'))}</small>` : `<small>Gateway ${esc(dash(reel.gateway_url))} · /readyz ${reel.readyz?.ready ? 'prêt' : 'non prêt'} · ${esc(countDash(reel.models?.ids?.length ?? 0))} modèle(s) · config ${esc(dash(reel.config_path || reel.gateway_url))}</small>
-      <small>Telegram par le gateway : ${reel.telegram ? `${esc(dash(reel.telegram.lifecycle))} · ${reel.telegram.connected ? 'connecté' : 'non connecté'} · ${esc(dash(reel.telegram.mode))} · jeton ${esc(dash(reel.telegram.tokenSource))}` : 'canal non déclaré'} · sondé ${reel.at ? esc(whenDash(reel.at)) : DASH}</small>
-      ${(reel.errors || []).length ? `<small>Diagnostic : ${esc(reel.errors.join(' · '))}</small>` : ''}`}
+  const sonde = reel?.sonde || null
+  const errs = Array.isArray(reel?.errors) ? reel.errors : []
+  const configLue = reel?.channels?.config_path || reel?.config_cli || null
+  const readyz = reel?.readyz ? `${reel.readyz.body_kind || 'corps'} (HTTP ${reel.readyz.http ?? '—'})${reel.readyz.ready === true ? ' prêt' : reel.readyz.ready === false ? ' non prêt' : ''}` : 'non interrogé'
+  const reelHtml = reel ? `<article class="consoleCard" data-console-openclaw-reel="${reel.disponible === false ? 'non_verifie' : (reel.ok ? 'verifie' : 'non_pret')}" data-console-openclaw-sonde="${esc(sonde?.type || 'aucune')}">
+      <div class="consoleTop"><b>Moteur OpenClaw réel : ${reel.disponible === false ? 'non vérifié' : (reel.ok ? 'vérifié en direct' : 'sonde en échec')}</b><span class="consoleBadge ${reel.ok ? 'ok' : 'ko'}">${esc(reel.version ? dash(reel.version) : 'version indisponible')}</span></div>
+      ${reel.disponible === false ? `<small>${esc(dash(reel.raison || 'sonde absente'))}</small>` : `<small>Gateway ${esc(dash(reel.gateway_url))} · /readyz : ${esc(readyz)} · ${esc(countDash(reel.models?.ids?.length ?? 0))} modèle(s)</small>
+      <small>Config attendue ${esc(dash(reel.config_path))} · lue par le CLI ${esc(dash(configLue))} · canaux ${esc((reel.channels?.configured || []).join(', ') || 'aucun')} · sonde ${esc(sonde ? `${dash(sonde.type)} ${dash(sonde.endpoint)} HTTP ${sonde.http ?? '—'}` : 'aucune')}${sonde?.note ? ' — ' + esc(sonde.note) : ''}</small>
+      <small>Telegram par le gateway : ${reel.telegram ? `${esc(dash(reel.telegram.lifecycle))} · ${reel.telegram.connected ? 'connecté' : 'non connecté'} · ${esc(dash(reel.telegram.mode))} · jeton ${esc(dash(reel.telegram.tokenSource))}` : 'canal absent'} · sondé ${reel.at ? esc(whenDash(reel.at)) : DASH}</small>
+      <small>Diagnostic : ${esc(errs.length ? errs.join(' · ') : (reel.version_erreur ? 'version: ' + reel.version_erreur : (reel.ok ? 'aucune erreur de sonde' : 'aucune erreur détaillée')))}</small>`}
     </article>` : `<p class="ecranEmpty">Moteur OpenClaw réel : non vérifié (sonde absente).</p>`
   const lignesJournal = journal.map(j => `<article class="consoleJournal" data-console-journal="${esc(j.id)}">
     <div class="consoleTop"><b>${esc(actionLabel(j.action))}</b><span class="consoleBadge ${j.ok ? 'ok' : 'ko'}">${esc(j.ok ? 'ok' : 'échec')}</span></div>

@@ -24,14 +24,19 @@ async function villeOpenClawAppliquerReel(db, reel) {
   if (!reel || reel.disponible === false || !reel.at) return null
   const now = Date.now()
   const tg = reel.telegram || null
+  const erreurs = (reel.errors || []).filter(Boolean)
+  const diagnostic = erreurs.slice(0, 2).join(' · ')
+  const config = reel.channels?.config_path || reel.config_cli || reel.config_path || '—'
+  const configures = Array.isArray(reel.channels?.configured) ? reel.channels.configured : []
   let etat, detail, dernierAt = null, dernierAgent = null
   if (!reel.ok) {
     etat = 'erreur'
-    const motif = (reel.errors || [])[0] || (Array.isArray(reel.readyz?.failing) && reel.readyz.failing.join(', ')) || 'gateway non prêt'
-    detail = `Gateway OpenClaw réelle non prête : ${motif}.`
+    const motif = diagnostic || (Array.isArray(reel.readyz?.failing) && reel.readyz.failing.join(', ')) || (reel.sonde?.note || 'gateway non prêt')
+    const corps = reel.readyz ? ` /readyz HTTP ${reel.readyz.http ?? '—'} (${reel.readyz.body_kind || 'corps inconnu'})` : ''
+    detail = `Gateway OpenClaw réelle non prête : ${motif}.${corps} · sonde ${reel.sonde?.type || 'aucune'} · config ${config}.`
   } else if (!tg) {
     etat = 'debranche'
-    detail = 'Gateway OpenClaw réelle prête, mais aucun canal Telegram déclaré dans le gateway (TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID requis).'
+    detail = `Gateway OpenClaw réelle prête, mais aucun canal Telegram dans le gateway (canaux configurés : ${configures.join(', ') || 'aucun'} ; TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID requis) · config ${config}${diagnostic ? ' · ' + diagnostic : ''}.`
   } else if (tg.enabled && tg.configured && tg.connected && tg.lifecycle === 'ready') {
     etat = 'branche'
     const activity = Math.max(Number(tg.lastInboundAt) || 0, Number(tg.lastOutboundAt) || 0)
@@ -40,7 +45,7 @@ async function villeOpenClawAppliquerReel(db, reel) {
     if (activity) { dernierAt = activity; dernierAgent = 'taizi' }
   } else {
     etat = 'erreur'
-    detail = `Gateway OpenClaw prête mais Telegram non connecté (cycle ${tg.lifecycle || '—'}, connecté ${tg.connected ? 'oui' : 'non'}, jeton ${tg.tokenSource || '—'}${tg.lastError ? ', erreur ' + tg.lastError : ''}).`
+    detail = `Gateway OpenClaw prête mais Telegram non connecté (cycle ${tg.lifecycle || '—'}, connecté ${tg.connected ? 'oui' : 'non'}, jeton ${tg.tokenSource || '—'}${tg.lastError ? ', erreur ' + tg.lastError : ''}${tg.configured === false ? ', canal non configuré (jeton ou allowlist)' : ''}${diagnostic ? ' · ' + diagnostic : ''}).`
   }
   await sql(db, "UPDATE ville_openclaw_canaux SET etat=?,detail=?,dernier_at=COALESCE(?,dernier_at),dernier_agent=COALESCE(?,dernier_agent),maj=? WHERE code='telegram'",
     etat, detail.slice(0, 600), dernierAt, dernierAgent, now).run()

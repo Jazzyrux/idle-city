@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -140,6 +140,69 @@ test('UI · état réel du moteur OpenClaw vérifié en direct, et non vérifié
   assert.match(htmlSans, /data-openclaw-canal="telegram" data-openclaw-canal-verifie="0"/)
 })
 
+test('Sonde OpenClaw · /readyz vide signalé, repli réel /healthz + /v1/models, jeton en config, CLI en échec explicite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-oc-probe-'))
+  const fake = (name, mode) => {
+    const p = join(dir, name)
+    writeFileSync(p, `#!/usr/bin/env node\nconst a=process.argv.slice(2)\nif(a[0]==='--version'){console.log('OpenClaw 2026.12.24 (fake)');process.exit(0)}\nif(a[0]==='channels'&&a[1]==='status'){\n  if('${mode}'==='erreur'){console.log(JSON.stringify({gatewayReachable:false,error:'gateway channels.status requires credentials before opening a websocket.',gatewayAuthUnavailable:true,configOnly:true,config:{path:'/home/node/.openclaw/openclaw.json',mode:'local'},configuredChannels:[]}));process.exit(0)}\n  console.log(JSON.stringify({ts:1,channelOrder:['telegram'],channels:{telegram:{enabled:true,configured:true,running:true,connected:true,lifecycle:'ready',mode:'polling',tokenSource:'env',lastInboundAt:1000,lastOutboundAt:2000,allowFrom:['98765']}},channelAccounts:{telegram:[{connected:true,lifecycle:'ready',mode:'polling',tokenSource:'env',lastInboundAt:1000,lastOutboundAt:2000}]}}));process.exit(0)\n}\nif(a[0]==='health'){console.log(JSON.stringify({ok:true,channels:{telegram:{}}}));process.exit(0)}\nprocess.exit(1)\n`, { mode: 0o755 })
+    return p
+  }
+  const binOk = fake('openclaw-ok.mjs', 'ok')
+  const binKo = fake('openclaw-ko.mjs', 'erreur')
+  const fetchModele = (url, init) => {
+    const p = new URL(String(url)).pathname
+    if (p === '/readyz') return new Response('', { status: 200 })
+    if (p === '/ready') return new Response('', { status: 404 })
+    if (p === '/startupz') return new Response('', { status: 404 })
+    if (p === '/healthz') return Response.json({ ok: true, status: 'live' })
+    if (p === '/health') return Response.json({ ok: true, status: 'live' })
+    if (p === '/v1/models') return Response.json({ object: 'list', data: [{ id: 'openclaw/taizi' }] })
+    return new Response('', { status: 404 })
+  }
+  try {
+    const env = { PATH: process.env.PATH, HOME: '/data/profiles', OPENCLAW_CONFIG_PATH: '/data/profiles/openclaw.json', OPENCLAW_STATE_DIR: '/data/profiles' }
+    const probe = createOpenClawProbe({ env, bin: binOk, url: 'http://127.0.0.1:18789', token: 'jeton-gateway-test', configPath: '/data/profiles/openclaw.json', fetchImpl: fetchModele, cacheMs: 0 })
+    const r = await probe({ force: true })
+    assert.equal(r.ok, true, 'la sonde de repli réelle rend le gateway prêt malgré /readyz vide')
+    assert.equal(r.version, 'OpenClaw 2026.12.24 (fake)')
+    assert.equal(r.readyz.http, 200)
+    assert.equal(r.readyz.body_kind, 'vide')
+    assert.ok(r.errors.some(e => /readyz: réponse vide \(HTTP 200\)/.test(e)), 'la réponse vide de /readyz est dite clairement')
+    assert.equal(r.sonde.type, 'healthz')
+    assert.equal(r.sonde.endpoint, '/healthz')
+    assert.match(r.sonde.note, /sonde réelle = \/healthz \+ \/v1\/models/)
+    assert.equal(r.channels.gatewayReachable, true)
+    assert.equal(r.channels.champ_gatewayReachable_absent, true, 'channels status 2026.12.24 omet gatewayReachable quand il réussit')
+    assert.deepEqual(r.channels.configured, ['telegram'])
+    assert.equal(r.telegram.connected, true)
+    assert.equal(r.telegram.lifecycle, 'ready')
+    assert.equal(r.telegram.mode, 'polling')
+    assert.deepEqual(r.telegram.allowFrom, ['98765'])
+
+    // Mode prod en échec : /readyz vide, CLI sans credentials, /v1/models refusé -> rien n'est déclaré prêt.
+    const probeKo = createOpenClawProbe({
+      env, bin: binKo, url: 'http://127.0.0.1:18789', token: 'jeton-gateway-test', configPath: '/data/profiles/openclaw.json', cacheMs: 0,
+      fetchImpl: (url) => {
+        const p = new URL(String(url)).pathname
+        if (p === '/healthz') return Response.json({ ok: true, status: 'live' })
+        if (p === '/v1/models') return new Response('', { status: 401 })
+        return new Response('', { status: 200 })
+      },
+    })
+    const k = await probeKo({ force: true })
+    assert.equal(k.ok, false)
+    assert.equal(k.sonde.type, 'aucune')
+    assert.equal(k.channels.gatewayReachable, false)
+    assert.match(k.channels.error, /requires credentials/)
+    assert.equal(k.channels.configOnly, true)
+    assert.equal(k.channels.config_path, '/home/node/.openclaw/openclaw.json')
+    assert.equal(k.telegram, null)
+    assert.ok(k.errors.some(e => /config: le CLI lit \/home\/node\/\.openclaw\/openclaw\.json au lieu de \/data\/profiles\/openclaw\.json/.test(e)))
+    assert.ok(k.errors.some(e => /channels: gateway channels.status requires credentials/.test(e)))
+    assert.ok(k.errors.some(e => /readyz: réponse vide/.test(e)))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâche créée, preuve sondée', { timeout: 120000 }, async t => {
   const bin = trouverBinaireOpenClaw()
   if (!bin) { t.skip('Binaire OpenClaw absent (OPENCLAW_BIN) : test réel ignoré honnêtement.'); return }
@@ -227,18 +290,26 @@ test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâc
     const gatewayUrl = 'http://127.0.0.1:' + port
     const stateDir = join(root, 'state')
     const gatewayToken = 'test-gateway-token'
+    const configPath = join(stateDir, 'openclaw.json')
     const { config } = writeOpenClawProfile(stateDir, {
       env: { ATLAS_INFERENCE_URL: 'http://127.0.0.1:18897/v1', ATLAS_MODEL: 'auto', ATLAS_INFERENCE_KEY: 'local' },
       providers: { direction: { nom: 'mock', libelle: 'Mock local', baseUrl: `http://127.0.0.1:${model.address().port}/v1`, modele: 'mock-model', cle: 'test-key' }, micro: [] },
       agents: [{ id: 'taizi', basin: 'direction' }],
       telegram: { token: TG_TOKEN, chatId: CHAT_ID, apiRoot: 'http://127.0.0.1:' + tg.address().port },
-      realEngine: true, mcpUrl: idle.url + '/api/ville/openclaw/mcp', mcpToken: MCP_TOKEN, gatewayPort: port,
+      realEngine: true, mcpUrl: idle.url + '/api/ville/openclaw/mcp', mcpToken: MCP_TOKEN, gatewayPort: port, gatewayToken,
     })
     assert.equal(config.agents.entries.taizi.model.primary, 'direction/mock-model')
     assert.equal(config.channels.telegram.dmPolicy, 'allowlist')
+    assert.deepEqual(config.channels.telegram.allowFrom, [CHAT_ID])
     assert.equal(config.channels.telegram.botToken, undefined, 'le jeton Telegram reste en environnement')
+    assert.equal(config.gateway.auth.mode, 'token')
+    assert.equal(config.gateway.auth.token, gatewayToken, 'le jeton du gateway est dans le profil 0600')
+    assert.equal(config.gateway.port, port)
     assert.equal(readFileSync(join(stateDir, 'workspaces/agents/taizi/AGENTS.md'), 'utf8').includes('idle-ville__ville_ordre_creer'), true)
-    const stateEnv = { PATH: process.env.PATH, HOME: stateDir, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_NO_AUTO_UPDATE: '1', DO_NOT_TRACK: '1', OPENCLAW_GATEWAY_TOKEN: gatewayToken, TELEGRAM_BOT_TOKEN: TG_TOKEN }
+    // Le gateway lit le profil par OPENCLAW_CONFIG_PATH explicite, avec un HOME différent :
+    // prouve que le chemin effectif est bien celui écrit, pas /home/node/.openclaw par défaut.
+    const autreHome = join(root, 'autre-home'); mkdirSync(autreHome, { recursive: true })
+    const stateEnv = { PATH: process.env.PATH, HOME: autreHome, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_NO_AUTO_UPDATE: '1', DO_NOT_TRACK: '1', OPENCLAW_GATEWAY_TOKEN: gatewayToken, TELEGRAM_BOT_TOKEN: TG_TOKEN }
     execFileSync(bin, ['config', 'validate'], { env: stateEnv, stdio: 'pipe', timeout: 30000 })
     child = spawn(bin, ['gateway', 'run', '--port', String(port)], { env: stateEnv, stdio: ['ignore', 'pipe', 'pipe'] })
     let log = ''
@@ -264,16 +335,41 @@ test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâc
     assert.deepEqual(got.filter(m => Number(m.chat_id) === 99999), [], 'le chat non autorisé ne reçoit rien')
     assert.ok(modeleHits >= 2, 'le modèle a été appelé par la boucle d’agent OpenClaw (outil puis réponse)')
     assert.ok(mcpJournal.some(x => x.token === MCP_TOKEN), 'le serveur MCP Idle City a reçu le jeton du gateway')
+    // CLI sans OPENCLAW_GATEWAY_TOKEN : le jeton du gateway est lu dans le profil 0600.
+    const cliSansEnvToken = { PATH: process.env.PATH, HOME: autreHome, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_NO_AUTO_UPDATE: '1', DO_NOT_TRACK: '1' }
+    const cliJson = JSON.parse(execFileSync(bin, ['channels', 'status', '--json'], { env: cliSansEnvToken, encoding: 'utf8', timeout: 25000 }).trim().replace(/^[^{]*/, '').replace(/[^}]*$/, ''))
+    assert.equal(cliJson.error, undefined)
+    assert.equal(cliJson.channels?.telegram?.connected, true)
+    assert.equal(cliJson.channels?.telegram?.lifecycle, 'ready')
+    assert.equal(cliJson.channels?.telegram?.mode, 'polling')
+    // Mesure prod simulée : CLI lancé avec le seul HOME par défaut (aucune variable OPENCLAW_*),
+    // sur la copie miroir du profil que vps.mjs écrit dans $HOME/.openclaw/openclaw.json.
+    const cliHome = join(root, 'cli-home'); mkdirSync(join(cliHome, '.openclaw'), { recursive: true })
+    cpSync(configPath, join(cliHome, '.openclaw', 'openclaw.json'))
+    const cliDefautEnv = { PATH: process.env.PATH, HOME: cliHome, OPENCLAW_NO_AUTO_UPDATE: '1', DO_NOT_TRACK: '1' }
+    const cliDefaut = JSON.parse(execFileSync(bin, ['channels', 'status', '--json'], { env: cliDefautEnv, encoding: 'utf8', timeout: 25000 }).trim().replace(/^[^{]*/, '').replace(/[^}]*$/, ''))
+    assert.notEqual(cliDefaut.gatewayReachable, false, 'CLI par défaut joignable via le jeton du profil miroir')
+    assert.equal(cliDefaut.error, undefined)
+    assert.equal(cliDefaut.channels?.telegram?.connected, true)
+    assert.equal(cliDefaut.channels?.telegram?.lifecycle, 'ready')
+    assert.equal(cliDefaut.channels?.telegram?.mode, 'polling')
+    assert.equal(cliDefaut.channels?.telegram?.tokenSource, 'env')
     // Preuve en direct : la sonde réelle du gateway et l'écran qui l'affiche.
-    const probe = createOpenClawProbe({ env: { ...stateEnv }, bin, url: gatewayUrl, token: gatewayToken, cacheMs: 0, timeoutMs: 15000 })
+    const probe = createOpenClawProbe({ env: { ...stateEnv }, bin, url: gatewayUrl, token: gatewayToken, configPath, cacheMs: 0, cliTimeoutMs: 25000, versionTimeoutMs: 15000 })
     const reel = await probe({ force: true })
     assert.equal(reel.ok, true, '/readyz réel prêt : ' + JSON.stringify(reel.errors))
+    assert.match(String(reel.version || ''), /OpenClaw 2026\.12\.24/)
+    assert.equal(reel.sonde?.type, 'readyz')
+    assert.equal(reel.readyz?.ready, true)
     assert.equal(reel.telegram.connected, true, 'Telegram connecté par polling : ' + JSON.stringify(reel.telegram))
     assert.equal(reel.telegram.lifecycle, 'ready')
     assert.equal(reel.telegram.mode, 'polling')
     assert.equal(reel.telegram.tokenSource, 'env')
     assert.ok(reel.telegram.lastInboundAt > 0 && reel.telegram.lastOutboundAt > 0)
     assert.equal(reel.channels.gatewayReachable, true)
+    assert.deepEqual(reel.channels.configured, ['telegram'])
+    assert.equal(reel.channels.config_path, null, 'channels status réussi ne renvoie pas config.path ; le chemin CLI est vérifié par channel Telegram présent')
+    assert.equal(reel.config_cli, null)
     const envVue = { DB, OPENCLAW_REEL: probe, TELEGRAM_BOT_TOKEN: TG_TOKEN, TELEGRAM_CHAT_ID: CHAT_ID }
     const vue = await (await worker.fetch(new Request('https://local/api/ville/openclaw'), envVue)).json()
     assert.equal(vue.reel.ok, true)

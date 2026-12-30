@@ -1,6 +1,6 @@
 import {spawn,execFileSync} from 'node:child_process'
 import {resolve} from 'node:path'
-import {createReadStream,existsSync,mkdirSync,renameSync} from 'node:fs'
+import {chmodSync,createReadStream,existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import {openClaw} from './gateway.mjs'
@@ -14,6 +14,9 @@ import worker from '../dist/server/index.js'
 import {startEdictCycleLoop} from './cycle-loop.mjs'
 
 const root=resolve(process.env.ATLAS_DATA||'/data')
+// Home par défaut du conteneur (utilisateur node) avant de le remplacer pour OpenClaw :
+// le CLI `openclaw channels status --json` lancé sans variables lit ce chemin.
+const cliHome=process.env.HOME||'/home/node'
 mkdirSync(root,{recursive:true})
 const DB=openDB(resolve(root,'city.sqlite'))
 // Les fournisseurs et clés peuvent vivre en base (écran Paramètres → Fournisseurs et clés).
@@ -51,9 +54,22 @@ process.env.ATLAS_DATA_ROOT=root
 
 // ── Vrai moteur OpenClaw : gateway + boucle d'agent outillée + canaux + fournisseurs ──
 const home=resolve(root,'profiles')
+mkdirSync(home,{recursive:true,mode:0o700})
 const openclawPort=18789
 const openclawUrl='http://127.0.0.1:'+openclawPort
-const gatewayToken=randomUUID()
+const configFile=resolve(home,'openclaw.json')
+// Jeton d'authentification du gateway : généré une fois puis conservé (fichier 0600), jamais en dur.
+function lireOuGenererJeton(path){
+ let token=''
+ try{token=readFileSync(path,'utf8').trim()}catch{}
+ if(!/^[a-f0-9-]{16,}$/i.test(token)){
+  token=randomUUID()
+  writeFileSync(path,token+'\n',{mode:0o600})
+ }
+ try{chmodSync(path,0o600)}catch{}
+ return token
+}
+const gatewayToken=lireOuGenererJeton(resolve(home,'gateway-token'))
 const mcpToken=randomUUID()
 const telegram=openclawTelegramFromEnv(process.env)
 const openclawBin=process.env.OPENCLAW_BIN||'openclaw'
@@ -61,7 +77,9 @@ const profileEnv={...process.env,ATLAS_INFERENCE_KEY:inferenceKey,
  ATLAS_MODEL:process.env.ATLAS_MODEL||(externalProviders?'auto':inferenceModel),
  ATLAS_INFERENCE_URL:process.env.ATLAS_INFERENCE_URL||(externalProviders?'https://api.deepseek.com':inferenceUrl)}
 if(!externalModel)profileEnv.OPENCLAW_TELEMETRY_ENDPOINT='http://127.0.0.1:18897/disabled'
-const openclawEnv={...profileEnv,HOME:home,PATH:process.env.PATH,OPENCLAW_STATE_DIR:home,OPENCLAW_NO_AUTO_UPDATE:'1',DO_NOT_TRACK:'1',OPENCLAW_GATEWAY_TOKEN:gatewayToken}
+// OPENCLAW_CONFIG_PATH est explicite : le gateway et le CLI de sonde lisent exactement le
+// profil écrit par syncProfile (même chemin), avec le jeton du gateway dans l'environnement.
+const openclawEnv={...profileEnv,HOME:home,PATH:process.env.PATH,OPENCLAW_STATE_DIR:home,OPENCLAW_HOME:home,OPENCLAW_CONFIG_PATH:configFile,OPENCLAW_NO_AUTO_UPDATE:'1',DO_NOT_TRACK:'1',OPENCLAW_GATEWAY_TOKEN:gatewayToken}
 
 // La ville est semée en base avant la génération du profil : chaque agent Idle City reçoit
 // son identifiant et son bassin (direction payant ou micro gratuit) dans OpenClaw.
@@ -76,10 +94,24 @@ const agents=agentRows.map(row=>{
 if(!agents.some(a=>a.id==='taizi'))agents.push({id:'taizi',basin:'direction'})
 
 let runtime,proc=null,gatewayDown=false,gatewayReady=false
+const cliDir=resolve(cliHome,'.openclaw')
+const cliConfigFile=resolve(cliDir,'openclaw.json')
+function miroirProfilCli(content){
+ try{
+  if(resolve(cliDir)===home)return
+  mkdirSync(cliDir,{recursive:true,mode:0o700})
+  writeFileSync(cliConfigFile,content,{mode:0o600})
+  try{chmodSync(cliConfigFile,0o600)}catch{}
+  writeFileSync(resolve(cliDir,'gateway-token'),gatewayToken+'\n',{mode:0o600})
+ }catch(e){console.error('[openclaw] copie du profil pour le CLI non écrite ('+cliConfigFile+') :',e?.message||e)}
+}
 async function syncProfile(){
  try{
-  writeOpenClawProfile(home,{env:profileEnv,providers:runtime?.openclawConfig?.()||{direction:null,micro:[]},agents,telegram,realEngine:true,
-   mcpUrl:openclawUrl+'/api/ville/openclaw/mcp',mcpToken,gatewayPort:openclawPort})
+  const res=writeOpenClawProfile(home,{env:profileEnv,providers:runtime?.openclawConfig?.()||{direction:null,micro:[]},agents,telegram,realEngine:true,
+   mcpUrl:openclawUrl+'/api/ville/openclaw/mcp',mcpToken,gatewayPort:openclawPort,gatewayToken})
+  // Même contenu au chemin par défaut du CLI (HOME du conteneur) pour que
+  // `openclaw channels status --json` mesure le gateway avec ce profil et son jeton.
+  miroirProfilCli(res.content)
   return true
  }catch(e){console.error('[openclaw] profil non écrit :',e?.message||e);return false}
 }
@@ -105,16 +137,42 @@ await runtime.refresh('demarrage','serveur')
 // direction/micro, agents, canal Telegram, serveur MCP local de la ville et consignes taizi.
 await syncProfile()
 lancerOpenClaw()
-console.log(`[openclaw] moteur réel ${openclawBin} · gateway ${openclawUrl} · ${agents.length} agent(s) · Telegram ${telegram.token?(telegram.chatId?'allowlist chat '+telegram.chatId:'jeton sans TELEGRAM_CHAT_ID'):'jeton absent'} · ${nbBase} fournisseur(s) en base, ${providers.length} dans l'environnement`)
+console.log(`[openclaw] moteur réel ${openclawBin} · gateway ${openclawUrl} · profil ${configFile} (copie CLI ${cliConfigFile}) · auth token généré et conservé · ${agents.length} agent(s) · Telegram ${telegram.token?(telegram.chatId?'canal activé, allowlist chat '+telegram.chatId:'canal activé, allowlist vide (TELEGRAM_CHAT_ID absent)'):'jeton absent'} · ${nbBase} fournisseur(s) en base, ${providers.length} dans l'environnement`)
 
-const OPENCLAW_REEL=createOpenClawProbe({env:{...openclawEnv,OPENCLAW_CONFIG_PATH:resolve(home,'openclaw.json')},bin:openclawBin,url:openclawUrl,token:gatewayToken,configPath:resolve(home,'openclaw.json')})
+const OPENCLAW_REEL=createOpenClawProbe({env:{...openclawEnv,OPENCLAW_CONFIG_PATH:configFile},bin:openclawBin,url:openclawUrl,token:gatewayToken,configPath:configFile,httpTimeoutMs:8000,cliTimeoutMs:25000,versionTimeoutMs:15000})
 const GATEWAY=openClaw({...openclawEnv,IDLE_OPENCLAW_URL:openclawUrl,OPENCLAW_AGENTS:agents.map(a=>a.id).join(','),ATLAS_MODEL:undefined})
 if(!GATEWAY)throw Error('Passerelle OpenClaw requise')
-const ready=()=>!gatewayDown&&fetch(openclawUrl+'/readyz',{signal:AbortSignal.timeout(3000)}).then(r=>r.ok).catch(()=>false)
+// Disponibilité HTTP réelle : /readyz JSON (ready booléen), sinon repli /ready puis /healthz
+// ou /startupz JSON. Une réponse vide ou non JSON n'est jamais comptée comme prête.
+async function readyHttp(path,timeout=3000){
+ try{
+  const r=await fetch(openclawUrl+path,{signal:AbortSignal.timeout(timeout)})
+  const raw=String(await r.text().catch(()=>''))
+  let body=null;try{body=raw.trim()?JSON.parse(raw):null}catch{}
+  return {ok:r.ok,http:r.status,body}
+ }catch{return {ok:false,http:null,body:null}}
+}
+async function ready(){
+ if(gatewayDown)return false
+ for(const path of ['/readyz','/ready']){
+  const r=await readyHttp(path)
+  if(r.body&&typeof r.body.ready==='boolean')return r.body.ready===true
+ }
+ for(const path of ['/healthz','/health','/startupz','/startup']){
+  const r=await readyHttp(path)
+  if(r.ok&&r.body&&(r.body.ok===true||['live','started','ready'].includes(String(r.body.status??''))))return true
+ }
+ return false
+}
 async function waitGateway(){
  const deadline=Date.now()+180000
  while(!gatewayDown&&Date.now()<deadline){
-  if(await ready()){gatewayReady=true;console.log('OpenClaw gateway prêt sur 127.0.0.1:18789');return}
+  if(await ready()){
+   gatewayReady=true
+   console.log('OpenClaw gateway prêt sur 127.0.0.1:18789')
+   void OPENCLAW_REEL({force:true}).then(reel=>console.log(`[openclaw] sonde réelle : ok=${reel.ok} sonde=${reel.sonde?.type||'aucune'}(${reel.sonde?.endpoint||'—'}) version=${reel.version||'—'} canaux=${(reel.channels?.configured||[]).join(',')||'aucun'} telegram=${reel.telegram?`${reel.telegram.lifecycle}/${reel.telegram.connected?'connecté':'non connecté'}/${reel.telegram.mode||'—'}`:'absent'}${(reel.errors||[]).length?' erreurs='+reel.errors.join(' | '):''}`)).catch(()=>{})
+   return
+  }
   await wait(1000)
  }
  if(!gatewayDown){gatewayDown=true;gatewayReady=false;proc?.kill();console.error('Passerelle OpenClaw non prête après 180 s : le serveur reste actif, les réponses signaleront l’erreur.')}

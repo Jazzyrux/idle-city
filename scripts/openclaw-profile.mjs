@@ -96,7 +96,11 @@ export function writeOpenClawProfile(rootInput, options = {}) {
   }
 
   const telegramIn = options.telegram || null
-  const telegramActif = Boolean(telegramIn && telegramIn.token && telegramIn.chatId)
+  const telegramToken = String(telegramIn?.token || '').trim()
+  const telegramChatId = String(telegramIn?.chatId || '').trim()
+  // Le canal est déclaré dès que le jeton est fourni par l'environnement ; si le chat
+  // autorisé manque, l'allowlist reste vide (aucun DM accepté) et l'écran le signale.
+  const telegramActif = Boolean(telegramToken)
   const mcpUrl = String(options.mcpUrl || '').trim()
   const mcpToken = String(options.mcpToken || '').trim()
   const agentsIn = Array.isArray(options.agents) ? options.agents.filter(a => a && typeof a.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(a.id)) : []
@@ -142,7 +146,8 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     ? { profile: 'minimal', ...(mcpUrl ? { alsoAllow: ['bundle-mcp'] } : {}), toolSearch: false, elevated: { enabled: false } }
     : { deny: ['*'], elevated: { enabled: false } }
 
-  const gateway = { mode: 'local', bind: 'loopback', auth: { mode: 'token' }, http: { endpoints: { chatCompletions: { enabled: true } } }, controlUi: { enabled: false } }
+  const gatewayToken = String(options.gatewayToken || '').trim()
+  const gateway = { mode: 'local', bind: 'loopback', auth: gatewayToken ? { mode: 'token', token: gatewayToken } : { mode: 'token' }, http: { endpoints: { chatCompletions: { enabled: true } } }, controlUi: { enabled: false } }
   if (options.gatewayPort) gateway.port = Number(options.gatewayPort)
 
   const config = {
@@ -156,7 +161,7 @@ export function writeOpenClawProfile(rootInput, options = {}) {
 
   if (telegramActif) {
     const tg = {
-      enabled: true, dmPolicy: 'allowlist', allowFrom: [String(telegramIn.chatId).trim()],
+      enabled: true, dmPolicy: 'allowlist', allowFrom: telegramChatId ? [telegramChatId] : [],
       groups: { '*': { requireMention: true } },
     }
     if (telegramIn.apiRoot) tg.apiRoot = String(telegramIn.apiRoot).replace(/\/+$/, '')
@@ -178,14 +183,14 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     ecrireFichier(join(dir, 'AGENTS.md'), instruction, 0o600)
   }
-  return { file: target, config }
+  return { file: target, config, content }
 }
 
 const estCli = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (estCli) {
   const env = process.env
   const telegram = openclawTelegramFromEnv(env)
-  const telegramActif = Boolean(telegram.token && telegram.chatId)
+  const telegramActif = Boolean(telegram.token)
   writeOpenClawProfile(process.argv[2] || '.idle-openclaw', {
     env, telegram, realEngine: telegramActif || env.OPENCLAW_REAL_ENGINE === '1',
   })
