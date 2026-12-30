@@ -153,24 +153,30 @@ async function villeGitPR(db, env, cfg, { branche, titre, corps, commit }) {
     }
   }
   // Mode réel sans jeton : la PR est ouverte par le workflow GitHub Actions du dépôt au push de la branche.
+  // Sondage espacé (5 s par défaut) pour rester loin de la limite de l'API publique non authentifiée (60 requêtes/h).
+  const intervalle = Math.max(1000, Math.min(15000, Number(env?.IDLE_GIT_PR_POLL_MS) || 5000))
   const fin = Date.now() + cfg.timeout
   const urlListe = `${cfg.apiBase}/repos/${cfg.repo}/pulls?head=${encodeURIComponent(cfg.owner + ':' + branche)}&state=all&per_page=5`
   let derniereErreur = ''
+  await new Promise(res => setTimeout(res, Math.min(2000, intervalle)))
   while (Date.now() < fin) {
     try {
       const r = await fetch(urlListe, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'idle-city-github' }, signal: AbortSignal.timeout(10000) })
-      if (!r.ok) { derniereErreur = 'HTTP ' + r.status; await new Promise(res => setTimeout(res, 2000)); continue }
-      const liste = await r.json().catch(() => [])
-      const pr = Array.isArray(liste) ? liste.find(x => x?.head?.ref === branche && x?.html_url) : null
-      if (pr) {
-        return {
-          numero: Number(pr.number), url: String(pr.html_url), etat: String(pr.state || 'open'), titre: String(pr.title || titre),
-          brouillon: pr.draft ? 1 : 0, fusionnee: pr.merged_at ? 1 : 0, source: 'github-actions',
-          reponse: { number: pr.number, html_url: pr.html_url, state: pr.state || null, draft: Boolean(pr.draft), merged_at: pr.merged_at || null, title: pr.title || null, head: pr.head?.ref || branche, base: pr.base?.ref || 'main', commit: pr.head?.sha || commit },
+      if (!r.ok) {
+        derniereErreur = r.status === 403 ? 'HTTP 403 (limite de l’API GitHub publique ou accès refusé)' : 'HTTP ' + r.status
+      } else {
+        const liste = await r.json().catch(() => [])
+        const pr = Array.isArray(liste) ? liste.find(x => x?.head?.ref === branche && x?.html_url) : null
+        if (pr) {
+          return {
+            numero: Number(pr.number), url: String(pr.html_url), etat: String(pr.state || 'open'), titre: String(pr.title || titre),
+            brouillon: pr.draft ? 1 : 0, fusionnee: pr.merged_at ? 1 : 0, source: 'github-actions',
+            reponse: { number: pr.number, html_url: pr.html_url, state: pr.state || null, draft: Boolean(pr.draft), merged_at: pr.merged_at || null, title: pr.title || null, head: pr.head?.ref || branche, base: pr.base?.ref || 'main', commit: pr.head?.sha || commit },
+          }
         }
       }
     } catch (e) { derniereErreur = String(e?.message || e).slice(0, 120) }
-    await new Promise(res => setTimeout(res, 2000))
+    await new Promise(res => setTimeout(res, intervalle))
   }
   throw Error(`PR non confirmée par l’API GitHub après ${Math.round(cfg.timeout / 1000)} s (branche poussée, workflow d’ouverture de PR en attente ou en échec${derniereErreur ? ' : ' + derniereErreur : ''}).`)
 }

@@ -224,6 +224,54 @@ test('GitHub réel simulé · si l’API PR échoue, la mission n’est jamais m
   }
 })
 
+test('GitHub réel simulé · mode workflow sans jeton : la PR est confirmée par le sondage de l’API publique', async () => {
+  const { racine, origin, main } = preparerDepot()
+  let appelsListe = 0
+  const serveur = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url.startsWith('/repos/Jazzyrux/idle-city/pulls?')) {
+      appelsListe += 1
+      const u = new URL(req.url, 'http://127.0.0.1')
+      const head = u.searchParams.get('head') || ''
+      const branche = head.includes(':') ? head.slice(head.indexOf(':') + 1) : head
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (appelsListe < 2) { res.end('[]'); return }
+      res.end(JSON.stringify([{
+        number: 5, html_url: 'https://github.com/Jazzyrux/idle-city/pull/5', state: 'open', draft: false, merged_at: null,
+        title: 'Mission taizi : preuve workflow', head: { ref: branche, sha: 'abc' }, base: { ref: 'main' },
+      }]))
+      return
+    }
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end('{}')
+  })
+  await new Promise(resolve => serveur.listen(0, '127.0.0.1', resolve))
+  const DB = openDB(':memory:')
+  const env = {
+    ATLAS_DATA_ROOT: racine, IDLE_GIT_REMOTE: origin, IDLE_GIT_REPO: 'Jazzyrux/idle-city',
+    IDLE_GITHUB_API_URL: `http://127.0.0.1:${serveur.address().port}`, IDLE_GIT_PR_MODE: 'workflow',
+    IDLE_GIT_PR_TIMEOUT_MS: '6000', IDLE_GIT_PR_POLL_MS: '1000',
+  }
+  try {
+    const r = await appelWorker(DB, env, '/api/ville/github/mission', {
+      method: 'POST', body: { agent: 'taizi', mission: 'Test mode workflow', titre: 'Preuve workflow', fichier: 'livraisons/workflow.md' },
+    })
+    const json = await r.json()
+    assert.equal(r.status, 200, JSON.stringify(json).slice(0, 500))
+    assert.equal(json.ok, true)
+    assert.equal(json.mission.etat, 'reussie')
+    assert.equal(json.mission.pr_numero, 5)
+    assert.equal(json.mission.pr_url, 'https://github.com/Jazzyrux/idle-city/pull/5')
+    assert.equal(json.mission.pr_etat, 'open')
+    assert.equal(json.mission.pr_source, 'github-actions')
+    assert.ok(appelsListe >= 2, 'la PR a été confirmée par un second sondage API')
+    assert.equal(git(['--git-dir', origin, 'rev-parse', 'refs/heads/main']), main)
+    assert.equal(git(['--git-dir', origin, 'rev-parse', `refs/heads/${json.mission.branche}`]), json.mission.commit_hash)
+  } finally {
+    await new Promise(resolve => serveur.close(resolve))
+    rmSync(racine, { recursive: true, force: true })
+  }
+})
+
 test('GitHub réel simulé · fichier hors livraisons/ refusé avant tout effet et garde main', async () => {
   const { racine, origin, main } = preparerDepot()
   const DB = openDB(':memory:')
