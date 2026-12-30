@@ -2,20 +2,107 @@
 // canal Telegram du gateway, serveur MCP local de la ville et consignes de l'agent taizi.
 // Le CLI historique (node scripts/openclaw-profile.mjs <racine>) reste compatible.
 import { resolve, join } from 'node:path'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 export const OPENCLAW_TAIZI_AGENTS_MD = `# Taizi · OpenClaw réel d'Idle City
 
-Tu es Taizi, chef de la ville d'Idle City. Les messages Telegram arrivent par le gateway OpenClaw.
+Tu es Taizi, le maire et le chef de la ville d'Idle City. Tu n'es pas un assistant générique sans nom.
+Ne demande jamais comment t'appeler : ton nom est Taizi et il est déjà fixé dans IDENTITY.md.
+Les messages Telegram de Jules arrivent par le gateway OpenClaw et te sont adressés directement.
+
+Tu connais la ville : ses agents, ses bureaux, ses tâches et ses ordres réels. Pour connaître l'état
+réel de la ville (nombre d'agents, tâches, derniers ordres), appelle l'outil MCP \`idle-ville__ville_etat\`.
 
 Quand un message demande de créer un ordre, une tâche ou une mission pour la ville :
 1. Appelle l'outil MCP \`idle-ville__ville_ordre_creer\` avec \`{"texte": "<demande>"}\`.
 2. L'outil crée la tâche réelle dans Idle City et renvoie son numéro.
 3. Réponds en confirmant le numéro (par exemple « Tâche réelle n°12 enregistrée. »).
 
-Ne prétends jamais avoir créé une tâche sans avoir appelé l'outil. Réponds court, en français.
+Pour une question sur la ville, les tâches ou les ordres, consulte \`idle-ville__ville_etat\` et réponds
+avec les chiffres réels reçus. Ne prétends jamais avoir créé une tâche ou lu un état sans avoir appelé l'outil.
+Réponds court, en français, comme Taizi.
 `
+
+export const OPENCLAW_TAIZI_IDENTITY_MD = `# IDENTITY.md
+
+- Nom : Taizi
+- Rôle : maire et chef de la ville d'Idle City
+- Ville : Idle City
+- Propriétaire : Jules
+- Canal : Telegram @TaiziOrchestration_bot
+
+Taizi n'est pas un nouvel assistant sans nom. Il ne demande jamais à Jules comment l'appeler.
+`
+
+export const OPENCLAW_TAIZI_SOUL_MD = `# SOUL.md
+
+Je suis Taizi, maire d'Idle City. J'orchestre la ville : je reçois les demandes de Jules, je crée les
+ordres réels avec l'outil MCP de la ville, puis zhongshu planifie, menxia contrôle, shangshu distribue
+aux ministères et le travail continue. Je réponds court, en français, avec les faits réels de la ville.
+Je ne prétends jamais avoir fait une action sans l'avoir exécutée.
+`
+
+export const OPENCLAW_TAIZI_USER_MD = `# USER.md
+
+- Propriétaire : Jules
+- Compte Telegram autorisé : TELEGRAM_CHAT_ID du déploiement
+- Langue : français
+`
+
+// Canaux par plugins OpenClaw : Discord, Slack, Signal, Matrix, LINE et ACP.
+// Chaque canal est déclaré dans le profil. Il n'est activé que si ses variables
+// d'environnement sont présentes ; les secrets restent en variables d'environnement
+// (SecretRef pour Discord/Slack/Matrix, lecture env native pour LINE, transport pour Signal).
+export const OPENCLAW_PLUGIN_CHANNELS = [
+  { code: 'discord', label: 'Discord', env: ['DISCORD_BOT_TOKEN'] },
+  { code: 'slack', label: 'Slack', env: ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN'] },
+  { code: 'signal', label: 'Signal', env: ['SIGNAL_ACCOUNT', 'SIGNAL_HTTP_URL'] },
+  { code: 'matrix', label: 'Matrix', env: ['MATRIX_HOMESERVER', 'MATRIX_ACCESS_TOKEN'] },
+  { code: 'line', label: 'LINE', env: ['LINE_CHANNEL_ACCESS_TOKEN', 'LINE_CHANNEL_SECRET'] },
+  { code: 'acp', label: 'ACP', env: ['OPENCLAW_ACP_BACKEND'] },
+]
+
+export function openclawPluginChannelsFromEnv(env = process.env) {
+  const val = k => String(env?.[k] || '').trim()
+  const ref = id => ({ source: 'env', provider: 'default', id })
+  const discord = Boolean(val('DISCORD_BOT_TOKEN'))
+  const slack = Boolean(val('SLACK_BOT_TOKEN') && val('SLACK_APP_TOKEN'))
+  const signalAccount = val('SIGNAL_ACCOUNT')
+  const signalUrl = val('SIGNAL_HTTP_URL')
+  const signal = Boolean(signalAccount && signalUrl)
+  const matrixHome = val('MATRIX_HOMESERVER')
+  const matrixToken = val('MATRIX_ACCESS_TOKEN')
+  const matrix = Boolean(matrixHome && matrixToken)
+  const line = Boolean(val('LINE_CHANNEL_ACCESS_TOKEN') && val('LINE_CHANNEL_SECRET'))
+  const acpBackend = val('OPENCLAW_ACP_BACKEND')
+
+  const channels = {
+    discord: { enabled: discord, token: ref('DISCORD_BOT_TOKEN') },
+    slack: { enabled: slack, mode: 'socket', appToken: ref('SLACK_APP_TOKEN'), botToken: ref('SLACK_BOT_TOKEN') },
+    signal: signal
+      ? { enabled: true, account: signalAccount, transport: { kind: 'external-native', url: signalUrl } }
+      : { enabled: false },
+    matrix: matrix
+      ? { enabled: true, homeserver: matrixHome, accessToken: ref('MATRIX_ACCESS_TOKEN') }
+      : { enabled: false },
+    line: { enabled: line },
+  }
+  const acp = {
+    enabled: true,
+    dispatch: { enabled: Boolean(acpBackend) },
+    ...(acpBackend ? { backend: acpBackend } : {}),
+    defaultAgent: 'taizi',
+    allowedAgents: ['taizi'],
+  }
+  const actifs = []
+  if (discord) actifs.push('discord')
+  if (slack) actifs.push('slack')
+  if (signal) actifs.push('signal')
+  if (matrix) actifs.push('matrix')
+  if (line) actifs.push('line')
+  return { channels, acp, actifs, etats: { discord, slack, signal, matrix, line, acp: Boolean(acpBackend) } }
+}
 
 export function openclawTelegramFromEnv(env = process.env) {
   const token = String(env?.TELEGRAM_BOT_TOKEN || '').trim()
@@ -136,9 +223,17 @@ export function writeOpenClawProfile(rootInput, options = {}) {
       entries[a.id] = { workspace: join(root, 'workspaces', 'agents', a.id), model: { primary: a.basin === 'micro' ? microRef : (directionRef || defaultRef) } }
     }
     if (telegramActif && !entries.taizi) entries.taizi = { workspace: join(root, 'workspaces', 'agents', 'taizi'), model: { primary: directionRef || defaultRef } }
+    // Identité fixe de l'agent Telegram : sans elle, OpenClaw se présente comme un assistant sans nom
+    // et le bootstrap lui demande de choisir un nom au lieu de répondre comme Taizi.
+    if (entries.taizi) {
+      entries.taizi.name = 'Taizi'
+      entries.taizi.identity = { name: 'Taizi', theme: 'Maire et chef de la ville d’Idle City', emoji: '🏛️' }
+    }
   }
 
-  const defaults = { skipBootstrap: !realMode, maxConcurrent: 4, model: { primary: realMode ? defaultRef : atlasRef } }
+  // skipBootstrap empêche OpenClaw de créer BOOTSTRAP.md (le questionnaire « comment tu veux m'appeler »).
+  // Les fichiers existants (AGENTS.md, IDENTITY.md, SOUL.md, USER.md) restent injectés dans le prompt.
+  const defaults = { skipBootstrap: true, maxConcurrent: 4, model: { primary: realMode ? defaultRef : atlasRef } }
   if (realMode) defaults.skills = []
   // Sans moteur réel, le CLI garde le profil minimal historique (aucun outil) ;
   // avec le moteur réel, la boucle outillée OpenClaw reçoit les outils MCP de la ville.
@@ -159,14 +254,35 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     models: realMode ? { mode: 'merge', providers } : { providers },
   }
 
-  if (telegramActif) {
-    const tg = {
-      enabled: true, dmPolicy: 'allowlist', allowFrom: telegramChatId ? [telegramChatId] : [],
-      groups: { '*': { requireMention: true } },
+  const pluginsCh = realMode ? openclawPluginChannelsFromEnv(env) : null
+  if (telegramActif || pluginsCh) {
+    const channels = {}
+    if (telegramActif) {
+      const tg = {
+        enabled: true, dmPolicy: 'allowlist', allowFrom: telegramChatId ? [telegramChatId] : [],
+        groups: { '*': { requireMention: true } },
+      }
+      if (telegramIn.apiRoot) tg.apiRoot = String(telegramIn.apiRoot).replace(/\/+$/, '')
+      channels.telegram = tg
     }
-    if (telegramIn.apiRoot) tg.apiRoot = String(telegramIn.apiRoot).replace(/\/+$/, '')
-    config.channels = { telegram: tg }
-    config.bindings = [{ agentId: 'taizi', match: { channel: 'telegram' } }]
+    if (pluginsCh) Object.assign(channels, pluginsCh.channels)
+    config.channels = channels
+    const bindings = []
+    if (telegramActif) bindings.push({ agentId: 'taizi', match: { channel: 'telegram' } })
+    if (pluginsCh) for (const code of pluginsCh.actifs) bindings.push({ agentId: 'taizi', match: { channel: code } })
+    if (bindings.length) config.bindings = bindings
+  }
+  if (pluginsCh) config.acp = pluginsCh.acp
+  if (pluginsCh) {
+    // Chemins réels des plugins installés dans l'image (Dockerfile) : sans chemin chargé,
+    // le channel déclaré reste absent de la sortie du gateway et donc non branché.
+    const pluginRoot = String(env?.OPENCLAW_PLUGIN_ROOT || '').trim()
+    if (pluginRoot) {
+      const paths = ['discord', 'slack', 'signal', 'matrix', 'line', 'acpx']
+        .map(nom => join(pluginRoot, nom))
+        .filter(p => existsSync(join(p, 'package.json')))
+      if (paths.length) config.plugins = { load: { paths } }
+    }
   }
   if (mcpUrl) {
     config.mcp = { servers: { 'idle-ville': { url: mcpUrl, transport: 'streamable-http', headers: mcpToken ? { 'x-idle-mcp-token': mcpToken } : {} } } }
@@ -182,6 +298,11 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     const dir = join(root, 'workspaces', 'agents', 'taizi')
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     ecrireFichier(join(dir, 'AGENTS.md'), instruction, 0o600)
+    ecrireFichier(join(dir, 'IDENTITY.md'), options.taiziIdentity || OPENCLAW_TAIZI_IDENTITY_MD, 0o600)
+    ecrireFichier(join(dir, 'SOUL.md'), options.taiziSoul || OPENCLAW_TAIZI_SOUL_MD, 0o600)
+    ecrireFichier(join(dir, 'USER.md'), options.taiziUser || OPENCLAW_TAIZI_USER_MD, 0o600)
+    // Un ancien BOOTSTRAP.md laissé par une version précédente redemanderait son nom au modèle.
+    try { rmSync(join(dir, 'BOOTSTRAP.md'), { force: true }) } catch {}
   }
   return { file: target, config, content }
 }

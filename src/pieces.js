@@ -354,6 +354,7 @@ function openclawHtml(d) {
   const canaux = Array.isArray(oc.canaux) ? oc.canaux : []
   const coeur = canaux.filter(c => c.coeur)
   const plugins = canaux.filter(c => !c.coeur)
+  const pluginCanaux = canaux.filter(c => c.plugin)
   const c = oc.counts || {}
   const options = agents.map(a => `<option value="${esc(a.id)}">${esc(a.name || a.id)}${a.role ? ' · ' + esc(a.role) : ''}</option>`).join('')
   const defAgent = agents[0]?.id || ''
@@ -412,7 +413,15 @@ function openclawHtml(d) {
       ${ch.code === 'telegram' ? `<small>Envoi test : ${esc(testLabel(ch.dernier_test))}${ch.dernier_at ? ' · ' + esc(whenDash(ch.dernier_at)) : ''}</small>` : ''}
       ${ch.dernier_message != null ? `<small>Dernier message n°${esc(ch.dernier_message)}${ch.dernier_at ? ' · ' + esc(whenDash(ch.dernier_at)) : ''}</small>` : ''}
     </article>`).join('') || '<p class="muted">Aucun canal cœur enregistré.</p>'}</div>
-    <p class="muted">Plugins : ${esc(countDash(plugins.length))} adaptateur(s), ${esc(countDash(plugins.filter(x => x.etat === 'branche').length))} branché(s) — ${esc(plugins.map(x => `${x.label} ${x.etat}`).join(' · ') || DASH)}</p>
+    <h4>Canaux par plugins OpenClaw · état sondé en direct</h4>
+    <p class="muted">Chaque canal est déclaré dans le profil OpenClaw. Un canal n'est marqué branché que si le gateway sondé le renvoie connecté et prêt ; sinon il reste déclaré non branché et non vérifié.</p>
+    <div class="pieceList">${pluginCanaux.map(ch => `<article class="pieceJournal" data-openclaw-plugin-canal="${esc(ch.code)}" data-openclaw-plugin-verifie="${ch.verifie ? '1' : '0'}" data-openclaw-plugin-etat="${esc(ch.etat)}">
+      <b>${esc(dash(ch.label))} · <span class="pieceTag">${esc(dash(ch.etat))}</span>${ch.verifie ? ' · vérifié en direct' : ' · non vérifié en direct'}</b>
+      <small>${esc(dash(ch.detail))}</small>
+      <small>Variables d'environnement : ${esc((ch.env_requis || []).join(', ') || DASH)} · aucun secret affiché.</small>
+      ${ch.preuve ? `<small data-openclaw-plugin-preuve="${esc(ch.code)}">Preuve : source ${esc(dash(ch.preuve.source))} · cycle ${esc(dash(ch.preuve.lifecycle))} · connecté ${ch.preuve.connected ? 'oui' : 'non'} · actif ${ch.preuve.enabled ? 'oui' : 'non'} · configuré ${ch.preuve.configured ? 'oui' : 'non'} · mode ${esc(dash(ch.preuve.mode))} · entrant ${esc(tsDash(ch.preuve.lastInboundAt))} · sortant ${esc(tsDash(ch.preuve.lastOutboundAt))}${ch.preuve.erreur ? ' · erreur ' + esc(ch.preuve.erreur) : ''} · sondé ${esc(whenDash(ch.preuve.at))}</small>` : ''}
+    </article>`).join('') || '<p class="muted">Aucun canal plugin déclaré.</p>'}</div>
+    <p class="muted">Autres canaux déclarés : ${esc(countDash(plugins.filter(x => !x.plugin).length))} · ${esc(plugins.filter(x => !x.plugin).map(x => `${x.label} ${x.etat}`).join(' · ') || DASH)}</p>
     ${blocages.map(b => `<p class="muted" data-openclaw-blocage="${esc(b.code)}">Blocage daté ${esc(whenDash(b.at))} · ${esc(dash(b.code))} : ${esc(dash(b.motif))}</p>`).join('')}
     <div class="row"><button type="button" class="btn small" data-openclaw-telegram>Tester l’envoi Telegram</button></div>
 
@@ -456,6 +465,13 @@ function openclawHtml(d) {
       <button type="button" class="btn small" data-openclaw-executer>Exécuter la chaîne d’outils</button>
     </form>
     <div class="pieceList" id="openclawSessionsList">${sessions.slice(0, 3).map(sessionHtml).join('') || '<p class="muted">Aucune session du moteur pour le moment.</p>'}</div>
+
+    <h4>Compaction et élagage · preuve en base</h4>
+    <p class="muted" data-openclaw-compactions>${esc(countDash((oc.compactions || []).length))} compaction(s) enregistrée(s) · ${esc(countDash((oc.etapes || []).filter(e => e.compacte).length))} étape(s) marquée(s) compactée(s).</p>
+    <div class="pieceList">${(oc.compactions || []).slice(0, 4).map(x => `<article class="pieceJournal" data-openclaw-compaction="${esc(x.id)}"><b>Compaction n°${esc(x.id)} · ${esc(dash(x.agent))} · session ${esc(dash(x.session))}</b><small>${esc(countDash(x.nb_etapes))} étape(s) · ${esc(whenDash(x.at))} · provenance ${esc(dash(x.provenance))}</small><small>${esc(String(x.resume || '').slice(0, 220))}</small></article>`).join('') || '<p class="muted">Aucune compaction enregistrée pour le moment.</p>'}</div>
+
+    <h4>Routines, cron et heartbeat · preuve en base</h4>
+    <div class="pieceList">${(oc.routines || []).slice(0, 5).map(r => `<article class="pieceJournal" data-openclaw-routine="${esc(r.id)}"><b>Routine n°${esc(r.id)} · ${esc(dash(r.titre || r.label || r.genre))} · ${esc(dash(r.genre))}</b><small>${esc(r.statut === 'pause' ? 'en pause' : 'active')} · ${esc(dash(r.every_minutes))} min · prochaine ${esc(whenDash(r.prochain_at))} · ${esc(dash(r.dernier_statut || DASH))}</small></article>`).join('') || '<p class="muted">Aucune routine enregistrée pour le moment.</p>'}</div>
 
     <h4>File d’attente et réessai</h4>
     <form class="pieceForm" id="openclawFileForm">

@@ -61,6 +61,11 @@ async function villeOpenClawEnsure(db) {
     else if (c.code === 'api-openai') { etat = 'debranche'; detail = 'Aucune clé API au coffre : créez-en une (POST /api/ville/openclaw/api/cles).' }
     else if (c.code === 'webhook') { etat = 'debranche'; detail = 'Jeton webhook non configuré : créez-le (POST /api/ville/openclaw/webhook/token).' }
     else if (c.code === 'reef') { etat = 'debranche'; detail = 'Adaptateur Reef non branché dans cette tranche.' }
+    else if (typeof VILLE_OC_PLUGINS_CANAUX !== 'undefined' && VILLE_OC_PLUGINS_CANAUX.some(p => p.code === c.code)) {
+      const def = VILLE_OC_PLUGINS_CANAUX.find(p => p.code === c.code)
+      etat = 'debranche'
+      detail = `${def.label} déclaré dans le profil OpenClaw (plugin ${def.code}, variables ${def.env.join(', ')}) — état branché seulement après sonde réelle du gateway ; non vérifié en direct pour l'instant.`
+    }
     await sql(db, 'INSERT OR IGNORE INTO ville_openclaw_canaux(code,label,coeur,etat,detail,maj) VALUES(?,?,?,?,?,?)',
       c.code, c.label || c.code, coeur, etat, detail, now).run()
   }
@@ -281,6 +286,23 @@ async function villeOpenClawCanauxVue(db, env = null) {
         allowFrom: reel.telegram?.allowFrom || null, username: reel.telegram?.username || null,
         erreur: reel.telegram?.lastError || (reel.errors || [])[0] || null,
         erreurs: (reel.errors || []).slice(0, 6),
+      }
+    }
+    const defPlugin = typeof VILLE_OC_PLUGINS_CANAUX !== 'undefined' ? VILLE_OC_PLUGINS_CANAUX.find(x => x.code === r.code) : null
+    if (defPlugin) {
+      const live = r.code === 'acp' ? null : (reel?.pluginChannels && typeof reel.pluginChannels === 'object' ? reel.pluginChannels[r.code] : null)
+      out.plugin = true
+      out.env_requis = defPlugin.env
+      // Vérifié en direct seulement si le gateway a réellement renvoyé ce canal dans channels status.
+      out.verifie = Boolean(reelDispo && live && typeof live === 'object')
+      if (reelDispo && live && typeof live === 'object') out.preuve = {
+        source: reel.source || 'openclaw-gateway', at: reel.at, gateway_ok: Boolean(reel.ok),
+        version: reel.version || null, sonde: reel.sonde || null,
+        lifecycle: live.lifecycle || null, connected: live.connected === true,
+        enabled: live.enabled !== false, configured: live.configured !== false, running: live.running === true,
+        mode: live.mode || null, tokenSource: live.tokenSource || null, accountId: live.accountId || 'default',
+        lastInboundAt: live.lastInboundAt ?? null, lastOutboundAt: live.lastOutboundAt ?? null,
+        username: live.username || null, erreur: live.lastError || null,
       }
     }
     return out

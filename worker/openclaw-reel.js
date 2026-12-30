@@ -1,6 +1,54 @@
 // Idle City · état réel du moteur OpenClaw : la sonde du gateway (scripts/openclaw-probe.mjs)
 // est la seule source d'un état « vérifié en direct ». Sans sonde, l'écran le dit clairement.
 
+// Canaux par plugins OpenClaw déclarés dans le profil (scripts/openclaw-profile.mjs).
+// Un canal n'est « branché » et « vérifié » que si la sortie réelle du gateway le donne
+// connecté et prêt ; absent de la sortie = déclaré mais non branché, non vérifié.
+const VILLE_OC_PLUGINS_CANAUX = [
+  { code: 'discord', label: 'Discord', env: ['DISCORD_BOT_TOKEN'] },
+  { code: 'slack', label: 'Slack', env: ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN'] },
+  { code: 'signal', label: 'Signal', env: ['SIGNAL_ACCOUNT', 'SIGNAL_HTTP_URL'] },
+  { code: 'matrix', label: 'Matrix', env: ['MATRIX_HOMESERVER', 'MATRIX_ACCESS_TOKEN'] },
+  { code: 'line', label: 'LINE', env: ['LINE_CHANNEL_ACCESS_TOKEN', 'LINE_CHANNEL_SECRET'] },
+  { code: 'acp', label: 'ACP', env: ['OPENCLAW_ACP_BACKEND'] },
+]
+
+async function villeOpenClawAppliquerPluginsReel(db, reel) {
+  const now = Date.now()
+  const live = reel?.pluginChannels && typeof reel.pluginChannels === 'object' ? reel.pluginChannels : {}
+  const configures = Array.isArray(reel?.channels?.configured) ? reel.channels.configured : []
+  const out = {}
+  for (const def of VILLE_OC_PLUGINS_CANAUX) {
+    let etat = 'debranche', detail = '', dernierAt = null
+    if (def.code === 'acp') {
+      detail = `ACP déclaré dans le profil OpenClaw (dispatch commandes) ; aucun backend ACP probé par le gateway (variable ${def.env.join(', ')} pour un backend) — non branché, non vérifié en direct.`
+    } else {
+      const p = live[def.code] && typeof live[def.code] === 'object' ? live[def.code] : null
+      if (!p) {
+        detail = `${def.label} déclaré dans le profil OpenClaw (plugin ${def.code}) mais absent de la sortie du gateway sondé (plugin non chargé ou variables ${def.env.join(', ')} absentes ; canaux configurés : ${configures.join(', ') || 'aucun'}) — non branché, non vérifié en direct.`
+      } else if (p.enabled && p.configured && p.connected && p.lifecycle === 'ready') {
+        etat = 'branche'
+        const activity = Math.max(Number(p.lastInboundAt) || 0, Number(p.lastOutboundAt) || 0)
+        detail = `${def.label} reçu par le gateway OpenClaw${reel.version ? ' ' + reel.version : ''} (${p.mode || '—'}, compte ${p.accountId || 'default'}, jeton ${p.tokenSource || '—'})`
+          + (activity ? ` · dernier message ${new Date(activity).toISOString()}` : ' · aucun message encore') + '.'
+        if (activity) dernierAt = activity
+      } else if (!p.enabled || !p.configured) {
+        etat = 'debranche'
+        detail = `${def.label} présent dans le gateway mais ${!p.enabled ? 'désactivé' : 'non configuré'} (actif ${p.enabled ? 'oui' : 'non'}, configuré ${p.configured ? 'oui' : 'non'}, cycle ${p.lifecycle || '—'}${p.lastError ? ', erreur ' + p.lastError : ''}) — non branché.`
+      } else if (p.lastError || !p.connected) {
+        etat = 'erreur'
+        detail = `${def.label} déclaré dans le gateway mais non connecté (cycle ${p.lifecycle || '—'}, connecté ${p.connected ? 'oui' : 'non'}${p.lastError ? ', erreur ' + p.lastError : ''}).`
+      } else {
+        detail = `${def.label} présent dans le gateway mais non prêt (cycle ${p.lifecycle || '—'}) — non branché.`
+      }
+    }
+    await sql(db, 'UPDATE ville_openclaw_canaux SET etat=?,detail=?,dernier_at=COALESCE(?,dernier_at),maj=? WHERE code=?',
+      etat, detail.slice(0, 700), dernierAt, now, def.code).run()
+    out[def.code] = { etat, detail }
+  }
+  return out
+}
+
 async function villeOpenClawReel(env = null) {
   const sonde = env?.OPENCLAW_REEL
   if (typeof sonde !== 'function') {
@@ -49,5 +97,6 @@ async function villeOpenClawAppliquerReel(db, reel) {
   }
   await sql(db, "UPDATE ville_openclaw_canaux SET etat=?,detail=?,dernier_at=COALESCE(?,dernier_at),dernier_agent=COALESCE(?,dernier_agent),maj=? WHERE code='telegram'",
     etat, detail.slice(0, 600), dernierAt, dernierAgent, now).run()
+  await villeOpenClawAppliquerPluginsReel(db, reel)
   return { etat, detail }
 }

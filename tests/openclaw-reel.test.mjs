@@ -239,7 +239,8 @@ test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâc
       modeleHits++
       const tools = (body.tools || []).map(x => x.function?.name || x.name)
       const toolMsgs = (body.messages || []).filter(m => m.role === 'tool')
-      modelHits.push({ tools, toolMsgs: toolMsgs.length, stream: Boolean(body.stream), model: body.model })
+      const system = (body.messages || []).filter(m => m.role === 'system').map(m => String(typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''))).join('\n')
+      modelHits.push({ tools, toolMsgs: toolMsgs.length, stream: Boolean(body.stream), model: body.model, system })
       let content = 'Réponse réelle via OpenClaw.'
       let toolCalls = null
       const ordre = tools.find(n => /ville_ordre_creer/.test(n))
@@ -312,6 +313,9 @@ test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâc
       realEngine: true, mcpUrl: idle.url + '/api/ville/openclaw/mcp', mcpToken: MCP_TOKEN, gatewayPort: port, gatewayToken,
     })
     assert.equal(config.agents.entries.taizi.model.primary, 'direction/mock-model')
+    assert.equal(config.agents.entries.taizi.name, 'Taizi')
+    assert.equal(config.agents.entries.taizi.identity?.name, 'Taizi')
+    assert.equal(config.agents.defaults.skipBootstrap, true, 'aucun BOOTSTRAP.md qui demande un nom')
     assert.equal(config.channels.telegram.dmPolicy, 'allowlist')
     assert.deepEqual(config.channels.telegram.allowFrom, [CHAT_ID])
     assert.equal(config.channels.telegram.botToken, undefined, 'le jeton Telegram reste en environnement')
@@ -319,6 +323,9 @@ test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâc
     assert.equal(config.gateway.auth.token, gatewayToken, 'le jeton du gateway est dans le profil 0600')
     assert.equal(config.gateway.port, port)
     assert.equal(readFileSync(join(stateDir, 'workspaces/agents/taizi/AGENTS.md'), 'utf8').includes('idle-ville__ville_ordre_creer'), true)
+    assert.match(readFileSync(join(stateDir, 'workspaces/agents/taizi/AGENTS.md'), 'utf8'), /Tu es Taizi/)
+    assert.match(readFileSync(join(stateDir, 'workspaces/agents/taizi/IDENTITY.md'), 'utf8'), /Nom : Taizi/)
+    assert.equal(existsSync(join(stateDir, 'workspaces/agents/taizi/BOOTSTRAP.md')), false, 'pas de questionnaire de bootstrap dans l’espace Taizi')
     // Le gateway lit le profil par OPENCLAW_CONFIG_PATH explicite, avec un HOME différent :
     // prouve que le chemin effectif est bien celui écrit, pas /home/node/.openclaw par défaut.
     const autreHome = join(root, 'autre-home'); mkdirSync(autreHome, { recursive: true })
@@ -340,7 +347,14 @@ test('OpenClaw réel · Telegram reçu par le gateway, outil MCP Idle City, tâc
       final = got.find(m => String(m.chat_id) === CHAT_ID && /Tâche réelle n°\d+/.test(String(m.text || ''))) || null
       if (!final) await delay(250)
     }
-    assert.ok(final, 'réponse Telegram finale reçue via le gateway : ' + JSON.stringify(got) + ' / MODELE ' + JSON.stringify(modelHits) + ' / MCP ' + JSON.stringify(mcpJournal) + ' / LOG ' + log.split('\n').filter(l => /mcp|error|fail/i.test(l)).slice(-15).join(' | '))
+    assert.ok(final, 'réponse Telegram finale reçue via le gateway : ' + JSON.stringify(got) + ' / MODELE ' + JSON.stringify(modelHits.map(h => ({ tools: h.tools, toolMsgs: h.toolMsgs }))) + ' / MCP ' + JSON.stringify(mcpJournal) + ' / LOG ' + log.split('\n').filter(l => /mcp|error|fail/i.test(l)).slice(-15).join(' | '))
+    // Identité réelle envoyée au modèle par le gateway : Taizi, la ville, l'outil MCP, jamais le bootstrap anonyme.
+    const systemPrompt = modelHits.map(h => h.system || '').join('\n')
+    assert.match(systemPrompt, /Tu es Taizi/, 'le prompt système porte l’identité Taizi')
+    assert.match(systemPrompt, /Idle City/)
+    assert.match(systemPrompt, /idle-ville__ville_ordre_creer/)
+    assert.equal(/comment tu veux m'appeler|je suis ton nouvel assistant|BOOTSTRAP\.md/i.test(systemPrompt), false, 'aucune consigne de bootstrap anonyme')
+    assert.equal(existsSync(join(stateDir, 'workspaces/agents/taizi/BOOTSTRAP.md')), false)
     const num = Number(/Tâche réelle n°(\d+)/.exec(final.text)[1])
     const tache = await DB.prepare('SELECT id,titre,ordre,etat FROM ville_edict_taches WHERE id=?').bind(num).first()
     assert.ok(tache, 'la tâche réelle n°' + num + ' est en base')

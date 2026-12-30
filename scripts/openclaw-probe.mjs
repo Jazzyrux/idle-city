@@ -57,6 +57,36 @@ function normaliserTelegram(parsed, env = null) {
   }
 }
 
+// Canal plugin (Discord, Slack, Signal, Matrix, LINE…) : mêmes champs réels que Telegram,
+// sans valeur inventée. Un canal absent de la sortie du gateway n'est pas normalisé.
+function normaliserCanal(src) {
+  if (!src || typeof src !== 'object') return null
+  const bot = src.bot || src.probe?.bot || null
+  // Certains plugins exposent running + healthState « healthy » au lieu de connected/lifecycle.
+  // Une preuve de connexion exige running vrai et un état sain ; aucune valeur par défaut inventée.
+  const etatSain = src.running === true && /^(healthy|ready)$/i.test(String(src.healthState || src.lifecycle || ''))
+  return {
+    enabled: src.enabled !== false,
+    configured: src.configured !== false,
+    running: src.running === true,
+    connected: src.connected === true || etatSain,
+    lifecycle: src.lifecycle || (etatSain ? 'ready' : (src.running === true && src.healthState ? String(src.healthState) : null)),
+    healthState: src.healthState || null,
+    stateReason: src.stateReason || null,
+    mode: src.mode || null,
+    tokenSource: src.tokenSource || null,
+    tokenStatus: src.tokenStatus || null,
+    accountId: src.accountId || 'default',
+    username: bot?.username ? String(bot.username) : (src.username ? String(src.username) : null),
+    lastStartAt: src.lastStartAt ?? null,
+    lastInboundAt: src.lastInboundAt ?? null,
+    lastOutboundAt: src.lastOutboundAt ?? null,
+    lastConnectedAt: src.lastConnectedAt ?? null,
+    lastError: src.lastError ? String(src.lastError).slice(0, 300) : null,
+    reconnectAttempts: src.reconnectAttempts ?? null,
+  }
+}
+
 function estCorpsJson(v) {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v))
 }
@@ -86,7 +116,9 @@ export function createOpenClawProbe(options = {}) {
       OPENCLAW_NO_AUTO_UPDATE: '1',
       DO_NOT_TRACK: '1',
     }
-    for (const k of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_CHAT', 'TELEGRAM_API_ROOT', 'ATLAS_INFERENCE_KEY']) {
+    for (const k of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_CHAT', 'TELEGRAM_API_ROOT', 'ATLAS_INFERENCE_KEY',
+      'DISCORD_BOT_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'SIGNAL_ACCOUNT', 'SIGNAL_HTTP_URL',
+      'MATRIX_HOMESERVER', 'MATRIX_ACCESS_TOKEN', 'LINE_CHANNEL_ACCESS_TOKEN', 'LINE_CHANNEL_SECRET', 'OPENCLAW_ACP_BACKEND']) {
       if (env[k] !== undefined) out[k] = env[k]
     }
     if (token) out.OPENCLAW_GATEWAY_TOKEN = token
@@ -142,7 +174,7 @@ export function createOpenClawProbe(options = {}) {
       ok: false, disponible: true, source: 'openclaw-gateway', at: now, duree_ms: 0,
       gateway_url: url || null, config_path: configPath, config_cli: null, version: null, version_erreur: null,
       readyz: null, sonde: null, liveness: null, models: null,
-      channels: null, telegram: null, health: null, errors: [],
+      channels: null, telegram: null, pluginChannels: {}, health: null, errors: [],
     }
     const ajouterErreur = msg => { const t = String(msg || '').trim(); if (t && !out.errors.includes(t)) out.errors.push(t.slice(0, 400)) }
 
@@ -245,6 +277,13 @@ export function createOpenClawProbe(options = {}) {
         }
         out.config_cli = out.channels.config_path
         out.telegram = normaliserTelegram(parsed, env)
+        for (const [code, val] of Object.entries(channelsMap)) {
+          if (code === 'telegram') continue
+          const liste = accountsMap?.[code]
+          const acc = Array.isArray(liste) ? liste[0] : (estCorpsJson(liste) ? (liste.default || Object.values(liste)[0]) : null)
+          const canal = normaliserCanal(estCorpsJson(val) ? { ...(acc || {}), ...val } : acc)
+          if (canal) out.pluginChannels[code] = canal
+        }
         if (erreurCli) ajouterErreur('channels: ' + erreurCli)
         if (parsed.configOnly === true && !erreurCli) ajouterErreur('channels: statut config-only, gateway non joignable')
         if (out.channels.config_path && configPath && out.channels.config_path !== configPath) {
