@@ -243,6 +243,10 @@ async function villeOpenAiExecuter(db, env, { agent, question, history = [], ses
     try { coutOutils = Number((await sql(db, `SELECT COALESCE(SUM(cout),0) c FROM ville_executions WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).first())?.c || 0) } catch {}
   }
   const cout = Math.round((coutOutils + Number(ex?.cout || 0)) * 10000) / 10000
+  try {
+    await sql(db, 'UPDATE ville_openclaw_sessions SET cout=?, modele=?, dernier_message=?, fin=?, ms=?, statut=? WHERE id=?',
+      cout, r.model || ch.model || null, String(r.ok ? r.text : r.error || '').slice(0, 600), fin, ms, r.ok ? 'termine' : 'echec', r.session || sess).run()
+  } catch {}
   return {
     ok: Boolean(r.ok), status: r.ok ? 200 : (r.status || 502), erreur: r.ok ? null : String(r.error || 'échec du moteur'),
     agent: ch.id, agent_nom: ch.name || ch.id, session: r.session || sess, texte: String(r.text || ''), tools: outils,

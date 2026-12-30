@@ -10,6 +10,23 @@ function villeOpenClawParse(v, fallback = null) {
   try { return v ? JSON.parse(v) : fallback } catch { return fallback }
 }
 
+// Clé de conversation (chat_id Telegram, fil WebChat, session explicite) : deux
+// conversations du même agent ont deux canaux et deux sessions distincts.
+function villeOpenClawConvKey(valeur) {
+  return String(valeur == null ? '' : valeur).trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
+}
+function villeOpenClawSessionId(agentId, convKey) {
+  const c = villeOpenClawConvKey(convKey)
+  return c ? `ville-${agentId}-${c}` : `ville-${agentId}`
+}
+async function villeOcIdReel(db, table, id) {
+  if (id == null || String(id).trim() === '' || !Number.isFinite(Number(id))) return false
+  const noms = { edict: 'ville_edict_taches', taches_agents: 'ville_taches_agents', livraisons: 'ville_livraisons' }
+  const tableSure = noms[table]
+  if (!tableSure) return false
+  try { return Boolean(await sql(db, `SELECT id FROM ${tableSure} WHERE id=?`, Number(id)).first()) } catch { return false }
+}
+
 function villeOpenClawCanauxDef() {
   const d = villeOpenClawData().canaux || []
   return d.length ? d : [{ code: 'webchat', label: 'WebChat', coeur: true }, { code: 'a2a', label: 'A2A', coeur: true }, { code: 'telegram', label: 'Telegram', coeur: true }]
@@ -34,14 +51,17 @@ async function villeOpenClawEnsure(db) {
     `CREATE TABLE IF NOT EXISTS ville_openclaw_canaux (code TEXT PRIMARY KEY, label TEXT NOT NULL, coeur INTEGER NOT NULL DEFAULT 0,
       etat TEXT NOT NULL DEFAULT 'debranche', detail TEXT, dernier_at INTEGER, dernier_message INTEGER, dernier_agent TEXT, dernier_test TEXT, maj INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS ville_openclaw_sessions (id TEXT PRIMARY KEY, agent TEXT NOT NULL, canal TEXT, question TEXT,
-      contexte TEXT, resultat TEXT, statut TEXT NOT NULL, at INTEGER NOT NULL, fin INTEGER, ms INTEGER, cout REAL, retry_de INTEGER, tentative INTEGER NOT NULL DEFAULT 1)`,
+      contexte TEXT, resultat TEXT, statut TEXT NOT NULL, at INTEGER NOT NULL, fin INTEGER, ms INTEGER, cout REAL, retry_de INTEGER, tentative INTEGER NOT NULL DEFAULT 1,
+      modele TEXT, dernier_message TEXT, conversation TEXT)`,
     `CREATE TABLE IF NOT EXISTS ville_openclaw_etapes (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, execution_id INTEGER,
       agent TEXT, outil TEXT NOT NULL, entree TEXT, sortie TEXT, ok INTEGER NOT NULL, ms INTEGER NOT NULL, cout REAL, at INTEGER NOT NULL, compacte INTEGER NOT NULL DEFAULT 0)`,
     `CREATE TABLE IF NOT EXISTS ville_openclaw_file (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, agent TEXT NOT NULL, canal TEXT, outils TEXT,
       question TEXT, statut TEXT NOT NULL DEFAULT 'en_attente', tentative INTEGER NOT NULL DEFAULT 1, erreur TEXT, execution_id INTEGER,
       premiere_execution_id INTEGER, premiere_erreur TEXT, resultat TEXT, at INTEGER NOT NULL, maj INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS ville_openclaw_memoire (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, session TEXT, execution_id INTEGER,
-      contenu TEXT NOT NULL, provenance TEXT NOT NULL, at INTEGER NOT NULL)`,
+      contenu TEXT NOT NULL, provenance TEXT NOT NULL, tache TEXT, livraison TEXT, at INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS ville_openclaw_delegations (id INTEGER PRIMARY KEY AUTOINCREMENT, parent TEXT NOT NULL, enfant TEXT NOT NULL,
+      session_parent TEXT, session_enfant TEXT, tache TEXT, mission TEXT, resultat TEXT, statut TEXT NOT NULL, cout REAL, execution_enfant_id INTEGER, at INTEGER NOT NULL, fin INTEGER, ms INTEGER)`,
     `CREATE TABLE IF NOT EXISTS ville_openclaw_presence (agent TEXT PRIMARY KEY, session TEXT, statut TEXT, at INTEGER NOT NULL, maj INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS ville_openclaw_compactions (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, agent TEXT, nb_etapes INTEGER NOT NULL,
       resume TEXT, provenance TEXT, at INTEGER NOT NULL)`,
@@ -49,8 +69,13 @@ async function villeOpenClawEnsure(db) {
     `CREATE TABLE IF NOT EXISTS ville_openclaw_pilotage (cle TEXT PRIMARY KEY, valeur TEXT, maj INTEGER NOT NULL)`,
   ]
   for (const q of tables) await sql(db, q).run()
-  // Migration douce pour les bases locales ouvertes avant l'ajout de la colonne.
+  // Migration douce pour les bases locales ouvertes avant l'ajout des colonnes.
   try { await sql(db, 'ALTER TABLE ville_openclaw_canaux ADD COLUMN dernier_agent TEXT').run() } catch {}
+  try { await sql(db, 'ALTER TABLE ville_openclaw_sessions ADD COLUMN modele TEXT').run() } catch {}
+  try { await sql(db, 'ALTER TABLE ville_openclaw_sessions ADD COLUMN dernier_message TEXT').run() } catch {}
+  try { await sql(db, 'ALTER TABLE ville_openclaw_sessions ADD COLUMN conversation TEXT').run() } catch {}
+  try { await sql(db, 'ALTER TABLE ville_openclaw_memoire ADD COLUMN tache TEXT').run() } catch {}
+  try { await sql(db, 'ALTER TABLE ville_openclaw_memoire ADD COLUMN livraison TEXT').run() } catch {}
   const now = Date.now()
   for (const c of villeOpenClawCanauxDef()) {
     const coeur = c.coeur ? 1 : 0
@@ -143,10 +168,11 @@ async function villeOpenClawTelegramTest(db, env = null, { at = Date.now() } = {
 
 // Conversation WebChat réelle. Avec un modèle configuré, elle passe par le chat existant.
 // Sans modèle, la réponse est construite uniquement depuis les faits réels lus en base.
-async function villeOpenClawFallbackChat(db, env, ch, channel, text) {
+async function villeOpenClawFallbackChat(db, env, ch, channel, text, { session = null, conversation = null } = {}) {
   // Aucune permission ni budget ne bloque le chat : la réponse vient de la base réelle.
   const started = Date.now()
-  await villeAddMessage(db, { channel, personnage: ch.id, sender: 'proprietaire', role: 'user', body: text, kind: 'chat', meta: { webchat: true } })
+  const sess = String(session || ('ville-' + ch.id)).slice(0, 120)
+  await villeAddMessage(db, { channel, personnage: ch.id, sender: 'proprietaire', role: 'user', body: text, kind: 'chat', meta: { webchat: true, ...(conversation ? { conversation } : {}) } })
   try {
     const baseContext = await villeContext(db, env, ch)
     const toolRun = await villeRunTools(db, env, ch, text, channel)
@@ -160,9 +186,23 @@ async function villeOpenClawFallbackChat(db, env, ch, channel, text) {
       detail: 'réponse WebChat réelle sans modèle externe',
     }).catch(() => null)
     await villeRemember(db, ch.id, `WebChat : ${text.slice(0, 150)} → ${answer.slice(0, 240)}`, 'courte', 'webchat:' + (msg.id || '')).catch(() => {})
+    const cout = Number(ex?.cout) || 0
+    const modele = ch.model || 'sans-modele'
+    const fin = Date.now()
+    try {
+      const provenance = `session:${sess} · tâche:— · livraison:— · webchat:${msg.id || '—'}`
+      await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,tache,livraison,at) VALUES(?,?,?,?,?,?,?,?)',
+        ch.id, sess, ex?.id ?? null, `WebChat : ${text.slice(0, 160)} → ${answer.slice(0, 400)}`, provenance, null, null, fin).run()
+      await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative,modele,dernier_message,conversation)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET agent=excluded.agent,canal=excluded.canal,question=excluded.question,contexte=excluded.contexte,resultat=excluded.resultat,
+          statut=excluded.statut,at=excluded.at,fin=excluded.fin,ms=excluded.ms,cout=COALESCE(ville_openclaw_sessions.cout,0)+excluded.cout,modele=excluded.modele,dernier_message=excluded.dernier_message,conversation=excluded.conversation`,
+        sess, ch.id, channel.slice(0, 60), text.slice(0, 600), JSON.stringify({ session: sess, agent: ch.id, conversation, question: text, channel }),
+        JSON.stringify({ ok: true, texte: answer.slice(0, 1200), source: 'base' }), 'termine', started, fin, Math.max(0, fin - started), cout, null, modele, answer.slice(0, 600), conversation).run()
+    } catch {}
     if (typeof villeMarkActivity === 'function') await villeMarkActivity(db, ch.id, { status: 'done', action: 'WebChat · ' + text.slice(0, 80), detail: answer, ok: true, kind: 'chat' }).catch(() => {})
     const history = await villeHistory(db, channel, 6)
-    return { ok: true, messages: history, message: msg, cout: ex?.cout ?? null, model: ch.model || 'sans-modele' }
+    return { ok: true, messages: history, message: msg, cout: ex?.cout ?? null, model: modele, session: sess }
   } catch (error) {
     const message = String(error?.message || error).slice(0, 240)
     await villeBudgetEnregistrerExecution(db, {
@@ -181,19 +221,23 @@ async function villeOpenClawWebChat(db, env, body = {}) {
   if (!text || text.length > 1500) return { ok: false, status: 400, error: 'Message vide ou trop long (1500 caractères maximum).' }
   const ch = await getPersonnage(db, agentId)
   if (!ch) return { ok: false, status: 404, error: 'Agent inconnu : ' + agentId }
-  const channel = 'person:' + agentId
+  const convBrut = body.thread ?? body.session ?? body.conversation ?? body.chat_id ?? ''
+  const convKey = villeOpenClawConvKey(convBrut)
+  const conversation = convKey || null
+  const channel = conversation ? `person:${agentId}:${conversation}` : `person:${agentId}`
+  const sessionId = villeOpenClawSessionId(agentId, conversation)
   const avant = await sql(db, "SELECT * FROM ville_openclaw_canaux WHERE code='webchat'").first()
   const nbAvant = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_messages WHERE channel=?', channel).first())?.n || 0)
   const withModel = Boolean(env?.VILLE_MODEL || env?.GATEWAY || env?.DESK_CHAT)
   let result
   if (withModel) {
-    const r = await villeChat(db, env, { personnage: agentId, text })
+    const r = await villeChat(db, env, { personnage: agentId, text, ...(conversation ? { conversation } : {}) })
     if (r.status !== 200 || !r.body?.ok) {
       const history = await villeHistory(db, channel, 6)
       return { ok: false, status: r.status || 502, error: r.body?.error || 'Réponse impossible', messages: history }
     }
     result = { ok: true, messages: r.body.messages || [], message: r.body.message || (r.body.messages || []).at(-1) || null, cout: r.body.cout ?? null, model: r.body.message?.model || ch.model || 'auto' }
-  } else result = await villeOpenClawFallbackChat(db, env, ch, channel, text)
+  } else result = await villeOpenClawFallbackChat(db, env, ch, channel, text, { session: sessionId, conversation })
   if (!result.ok) return result
   const messages = result.messages || []
   const last = result.message || messages.at(-1) || null
@@ -203,7 +247,7 @@ async function villeOpenClawWebChat(db, env, body = {}) {
   const apres = await sql(db, "SELECT * FROM ville_openclaw_canaux WHERE code='webchat'").first()
   const nbApres = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_messages WHERE channel=?', channel).first())?.n || 0)
   return {
-    ok: true, canal: 'webchat', agent: agentId, messages: messages.slice(-6), message: last, cout: result.cout ?? null, model: result.model || null,
+    ok: true, canal: 'webchat', agent: agentId, session: sessionId, conversation, channel, messages: messages.slice(-6), message: last, cout: result.cout ?? null, model: result.model || null,
     avant: avant ? { etat: avant.etat, detail: avant.detail, dernier_message: avant.dernier_message ?? null, dernier_agent: avant.dernier_agent || null, maj: avant.maj } : null,
     apres: { etat: apres.etat, detail: apres.detail, dernier_message: apres.dernier_message ?? null, dernier_agent: apres.dernier_agent || null, maj: apres.maj },
     messages_avant: nbAvant, messages_apres: nbApres,
@@ -315,6 +359,91 @@ async function villeOpenClawCanauxVue(db, env = null) {
 
 // Moteur d'agent : une session = un contexte local isolé ; chaque outil est une étape
 // réelle avec exécution, durée et coût au journal.
+// Recherche par sens : racines de mots français, synonymes métier de la ville et
+// similarité de trigrammes. Aucun appel externe : le score est calculé sur le texte.
+const VILLE_OC_SYNONYMES = {
+  budget: ['argent', 'caisses', 'caisse', 'depense', 'depenses', 'cout', 'couts', 'credit', 'credits', 'finance', 'finances', 'reste', 'reste'],
+  argent: ['budget', 'caisses', 'caisse', 'depense', 'depenses', 'cout', 'couts', 'finance', 'finances'],
+  caisse: ['budget', 'argent', 'depense', 'depenses', 'finance'],
+  depense: ['budget', 'argent', 'cout', 'couts', 'depenses'],
+  cout: ['budget', 'argent', 'depense', 'depenses', 'prix', 'tarif'],
+  memoire: ['souvenir', 'souvenirs', 'rappel', 'rappelle', 'retenir', 'retenu', 'retiens', 'memorise', 'memoriser'],
+  souvenir: ['memoire', 'souvenirs', 'rappel', 'rappelle', 'retenir', 'retenu'],
+  livraison: ['livraisons', 'livre', 'livree', 'livrees', 'outbox', 'production', 'livrable', 'livrables'],
+  tache: ['taches', 'mission', 'missions', 'ordre', 'ordres', 'travail', 'travaux'],
+  mission: ['tache', 'taches', 'ordre', 'ordres', 'objectif', 'objectifs'],
+  agent: ['agents', 'personnage', 'personnages', 'equipe', 'collaborateur', 'collaborateurs'],
+  modele: ['model', 'modeles', 'ia', 'llm', 'fournisseur', 'fournisseurs'],
+  session: ['conversation', 'conversations', 'fil', 'fils', 'thread', 'chat'],
+  conversation: ['session', 'sessions', 'fil', 'fils', 'thread', 'chat'],
+  taizi: ['maire', 'mairie', 'bourgmestre'],
+  maire: ['taizi', 'mairie'],
+  entreprise: ['societe', 'societes', 'firme', 'firmes'],
+  societe: ['entreprise', 'entreprises', 'firme', 'firmes'],
+}
+const VILLE_OC_MOTS_VIDES = new Set(['quelle', 'quel', 'quels', 'quelles', 'comment', 'pourquoi', 'quand', 'combien', 'est', 'sont', 'avec', 'pour', 'dans', 'cette', 'plus', 'mais', 'comme', 'faire', 'fait', 'faut', 'veux', 'peux', 'suis', 'tout', 'tous', 'toute', 'toutes', 'bien', 'merci', 'bonjour', 'salut', 'hello', 'quoi', 'votre', 'nous', 'vous', 'elle', 'ils', 'elles', 'avez', 'etait', 'etre', 'avoir', 'aussi', 'alors', 'donc', 'dont', 'sans', 'sous', 'entre', 'apres', 'avant', 'demain', 'aujourd', 'maintenant', 'celui', 'celle', 'cela', 'ceci', 'leur', 'leurs', 'mes', 'tes', 'ses', 'nos', 'vos', 'mon', 'ton', 'son', 'une', 'des', 'les', 'aux', 'par', 'sur', 'que', 'qui', 'ne', 'pas', 'ici', 'reste', 'rester', 'reste-t-il', 'encore', 'possible'])
+function villeOcSansAccent(texte) {
+  return String(texte || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+}
+function villeOcRacineMot(mot) {
+  let m = String(mot || '').toLowerCase()
+  if (m.length > 5 && /(eaux)$/.test(m)) return m.slice(0, -1)
+  if (m.length > 5 && /(aux)$/.test(m)) return m.slice(0, -2) + 'al'
+  if (m.length > 6 && /(ements|ement)$/.test(m)) return m.replace(/(ements|ement)$/, '')
+  if (m.length > 6 && /(ations|ation)$/.test(m)) return m.replace(/(ations|ation)$/, '')
+  if (m.length > 5 && /(ees|ee)$/.test(m)) return m.replace(/(ees|ee)$/, '')
+  if (m.length > 5 && /(es|s|x)$/.test(m)) return m.replace(/(es|s|x)$/, '')
+  if (m.length > 5 && /(er|e)$/.test(m)) return m.replace(/(er|e)$/, '')
+  return m
+}
+function villeOcMots(texte) {
+  return (villeOcSansAccent(texte).match(/[a-z0-9]{3,}/g) || []).filter(m => !VILLE_OC_MOTS_VIDES.has(m))
+}
+function villeOcTrigrammes(texte) {
+  const t = ' ' + villeOcSansAccent(texte).replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim() + ' '
+  const out = new Map()
+  for (let i = 0; i + 3 <= t.length; i++) { const g = t.slice(i, i + 3); out.set(g, (out.get(g) || 0) + 1) }
+  return out
+}
+function villeOcCosineTrigrammes(a, b) {
+  const ta = villeOcTrigrammes(a), tb = villeOcTrigrammes(b)
+  if (!ta.size || !tb.size) return 0
+  let dot = 0, na = 0, nb = 0
+  for (const n of ta.values()) na += n * n
+  for (const n of tb.values()) nb += n * n
+  for (const [g, n] of ta) { const m = tb.get(g); if (m) dot += n * m }
+  return dot / Math.sqrt(na * nb)
+}
+function villeOcSensScore(requete, contenu) {
+  const qMots = villeOcMots(requete)
+  if (!qMots.length) return 0
+  const cMots = villeOcMots(contenu)
+  const cRacines = new Set(cMots.map(villeOcRacineMot))
+  let hits = 0, forts = 0
+  const vus = new Set()
+  for (const mot of qMots) {
+    const racine = villeOcRacineMot(mot)
+    if (vus.has(racine)) continue
+    vus.add(racine)
+    const candidats = new Set([racine, ...(VILLE_OC_SYNONYMES[mot] || []).map(villeOcRacineMot), ...(VILLE_OC_SYNONYMES[racine] || []).map(villeOcRacineMot)])
+    let trouve = false
+    for (const c of candidats) { if (cRacines.has(c)) { trouve = true; break } }
+    if (!trouve) {
+      for (const cm of cMots) {
+        const cr = villeOcRacineMot(cm)
+        if (racine.length >= 4 && (cr.startsWith(racine) || racine.startsWith(cr))) { trouve = true; break }
+      }
+    }
+    if (trouve) { hits++; if (racine.length >= 5) forts++ }
+  }
+  const trigram = villeOcCosineTrigrammes(requete, contenu)
+  return hits + (forts ? 0.25 : 0) + Math.max(0, trigram - 0.25)
+}
+function villeOcRechercheParSens(requete, contenu) {
+  const score = villeOcSensScore(requete, contenu)
+  return { score: Math.round(score * 1000) / 1000, retenu: score >= 1 }
+}
+
 async function villeOpenClawMoteur(db, env = {}, body = {}) {
   await villeOpenClawEnsure(db)
   const agentId = String(body.agent || 'gongbu').trim()
@@ -329,12 +458,20 @@ async function villeOpenClawMoteur(db, env = {}, body = {}) {
   const memoireActive = body.memoire !== false
   const sessionId = String(body.session || ('oc-' + crypto.randomUUID())).trim().slice(0, 120)
   const canal = String(body.canal || 'moteur').slice(0, 40)
+  const conversation = body.conversation != null ? String(body.conversation).trim().slice(0, 120) : null
+  let tacheCtx = body.tache != null && String(body.tache).trim() ? String(body.tache).trim().slice(0, 40) : null
+  let livraisonCtx = body.livraison != null && String(body.livraison).trim() ? String(body.livraison).trim().slice(0, 40) : null
+  // La provenance n'est conservée que pour des objets réels présents en base ; sinon « — ».
+  if (tacheCtx && !(await villeOcIdReel(db, 'edict', tacheCtx) || await villeOcIdReel(db, 'taches_agents', tacheCtx))) tacheCtx = null
+  if (livraisonCtx && !(await villeOcIdReel(db, 'livraisons', livraisonCtx))) livraisonCtx = null
   const tentative = Math.max(1, Number(body.tentative) || 1)
   const retryDe = body.retry_de == null ? null : (Number.isFinite(Number(body.retry_de)) ? Number(body.retry_de) : null)
   const at = Number.isFinite(body.at) ? body.at : Date.now()
   const avant = await sql(db, 'SELECT * FROM ville_openclaw_sessions WHERE id=?', sessionId).first()
+  // Mémoire de la conversation : seuls les souvenirs de cette session (ou globaux)
+  // sont relus, jamais ceux d'une autre conversation du même agent.
   const memoireLue = memoireActive
-    ? ((await sql(db, 'SELECT id,agent,session,execution_id,contenu,provenance,at FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT 5', agentId).all()).results || []).reverse()
+    ? ((await sql(db, "SELECT id,agent,session,execution_id,contenu,provenance,tache,livraison,at FROM ville_openclaw_memoire WHERE agent=? AND (session=? OR session IS NULL) ORDER BY id DESC LIMIT 5", agentId, sessionId).all()).results || []).reverse()
     : []
   let pilotage = null
   try { pilotage = await sql(db, "SELECT valeur FROM ville_openclaw_pilotage WHERE cle='moteur'").first() } catch {}
@@ -390,15 +527,17 @@ async function villeOpenClawMoteur(db, env = {}, body = {}) {
   let memoireEcrite = null
   if (ok && memoireActive) {
     const contenu = `Question « ${question.slice(0, 160)} » → ${etapes.map(e => `${e.outil}: ${String(e.sortie || '').slice(0, 180)}`).join(' | ').slice(0, 600)}`
-    const provenance = `session:${sessionId} · étapes ${etapes.map(e => e.id).join(',')} · exécution ${dernierEx ?? '—'}`
-    const insM = await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,at) VALUES(?,?,?,?,?,?)',
-      agentId, sessionId, dernierEx, contenu, provenance, fin).run()
+    const tacheVal = tacheCtx || ('—')
+    const livraisonVal = livraisonCtx || ('—')
+    const provenance = `session:${sessionId} · tâche:${tacheVal} · livraison:${livraisonVal} · étapes ${etapes.map(e => e.id).join(',')} · exécution ${dernierEx ?? '—'}`
+    const insM = await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,tache,livraison,at) VALUES(?,?,?,?,?,?,?,?)',
+      agentId, sessionId, dernierEx, contenu, provenance, tacheCtx, livraisonCtx, fin).run()
     memoireEcrite = await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE id=?', insM.meta.last_row_id).first()
     await villeRemember(db, agentId, contenu, 'openclaw', provenance).catch(() => {})
   }
   const contexte = {
-    session: sessionId, agent: agentId, question, outils,
-    memoire_lue: memoireLue.map(m => ({ id: m.id, agent: m.agent, session: m.session, execution_id: m.execution_id, contenu: m.contenu, provenance: m.provenance, at: m.at })),
+    session: sessionId, agent: agentId, conversation, question, outils,
+    memoire_lue: memoireLue.map(m => ({ id: m.id, agent: m.agent, session: m.session, execution_id: m.execution_id, contenu: m.contenu, provenance: m.provenance, tache: m.tache ?? null, livraison: m.livraison ?? null, at: m.at })),
     etapes: etapes.map(e => ({ id: e.id, outil: e.outil, ok: e.ok, execution_id: e.execution_id })),
   }
   const resultat = {
@@ -411,11 +550,12 @@ async function villeOpenClawMoteur(db, env = {}, body = {}) {
     execution_ids: executionIds,
     erreur: erreur || null,
   }
-  await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+  await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative,modele,dernier_message,conversation)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET agent=excluded.agent,canal=excluded.canal,question=excluded.question,contexte=excluded.contexte,resultat=excluded.resultat,
-      statut=excluded.statut,at=excluded.at,fin=excluded.fin,ms=excluded.ms,cout=excluded.cout,retry_de=excluded.retry_de,tentative=excluded.tentative`,
-    sessionId, agentId, canal, question, JSON.stringify(contexte), JSON.stringify(resultat), ok ? 'termine' : 'echec', started, fin, duree, coutTotal, retryDe, tentative).run()
+      statut=excluded.statut,at=excluded.at,fin=excluded.fin,ms=excluded.ms,cout=excluded.cout,retry_de=excluded.retry_de,tentative=excluded.tentative,
+      modele=excluded.modele,dernier_message=excluded.dernier_message,conversation=excluded.conversation`,
+    sessionId, agentId, canal, question, JSON.stringify(contexte), JSON.stringify(resultat), ok ? 'termine' : 'echec', started, fin, duree, coutTotal, retryDe, tentative, null, question.slice(0, 600), conversation).run()
   await sql(db, 'UPDATE ville_openclaw_presence SET session=?,statut=?,at=?,maj=? WHERE agent=?', sessionId, ok ? 'actif' : 'erreur', fin, fin, agentId).run()
   const apres = await sql(db, 'SELECT * FROM ville_openclaw_sessions WHERE id=?', sessionId).first()
   const presenceApres = await sql(db, 'SELECT * FROM ville_openclaw_presence WHERE agent=?', agentId).first()
@@ -579,11 +719,49 @@ async function villeOpenClawMemoireVue(db, { agent = '', q = '', limit = 40 } = 
   const a = String(agent || '').trim(), query = String(q || '').trim()
   const max = Math.min(100, Math.max(1, Number(limit) || 40))
   let rows
-  if (a && query) rows = (await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE agent=? AND contenu LIKE ? ORDER BY id DESC LIMIT ?', a, '%' + query + '%', max).all()).results || []
-  else if (a) rows = (await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT ?', a, max).all()).results || []
-  else if (query) rows = (await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE contenu LIKE ? ORDER BY id DESC LIMIT ?', '%' + query + '%', max).all()).results || []
+  if (query) {
+    const pool = a
+      ? (await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT 300', a).all()).results || []
+      : (await sql(db, 'SELECT * FROM ville_openclaw_memoire ORDER BY id DESC LIMIT 300').all()).results || []
+    rows = pool.map(m => {
+      const r = villeOcRechercheParSens(query, `${m.contenu || ''} ${m.provenance || ''}`)
+      return { ...m, pertinence: r.score, _retenu: r.retenu }
+    }).filter(m => m._retenu).sort((x, y) => y.pertinence - x.pertinence || (Number(y.at) || 0) - (Number(x.at) || 0)).slice(0, max).map(({ _retenu, ...m }) => m)
+  } else if (a) rows = (await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT ?', a, max).all()).results || []
   else rows = (await sql(db, 'SELECT * FROM ville_openclaw_memoire ORDER BY id DESC LIMIT ?', max).all()).results || []
-  return { ok: true, total: rows.length, agent: a || null, q: query || null, memoire: rows }
+  return { ok: true, total: rows.length, agent: a || null, q: query || null, recherche: query ? 'sens' : null, memoire: rows }
+}
+
+async function villeOpenClawMemoireSupprimer(db, body = {}) {
+  await villeOpenClawEnsure(db)
+  const id = Number(body.id || body.memoire || 0)
+  if (!Number.isSafeInteger(id) || id <= 0) return { ok: false, status: 400, error: 'Identifiant de souvenir invalide.' }
+  const avant = await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE id=?', id).first()
+  if (!avant) return { ok: false, status: 404, error: 'Souvenir introuvable : n°' + id }
+  await sql(db, 'DELETE FROM ville_openclaw_memoire WHERE id=?', id).run()
+  const apres = await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE id=?', id).first()
+  return { ok: true, id, supprime: true, avant, apres: apres || null, agent: avant.agent, session: avant.session || null }
+}
+
+async function villeOpenClawSessionsVue(db, { agent = '', limit = 60 } = {}) {
+  await villeOpenClawEnsure(db)
+  const a = String(agent || '').trim()
+  const max = Math.min(200, Math.max(1, Number(limit) || 60))
+  const rows = a
+    ? (await sql(db, 'SELECT * FROM ville_openclaw_sessions WHERE agent=? ORDER BY at DESC, id DESC LIMIT ?', a, max).all()).results || []
+    : (await sql(db, 'SELECT * FROM ville_openclaw_sessions ORDER BY at DESC, id DESC LIMIT ?', max).all()).results || []
+  const chars = await getPersonnages(db).catch(() => [])
+  const names = new Map(chars.map(c => [c.id, c.name || c.id]))
+  return rows.map(s => ({ ...s, agent_nom: names.get(s.agent) || s.agent, contexte: villeOpenClawParse(s.contexte, null), resultat: villeOpenClawParse(s.resultat, null) }))
+}
+
+async function villeOpenClawDelegationsVue(db, { limit = 60 } = {}) {
+  await villeOpenClawEnsure(db)
+  const max = Math.min(200, Math.max(1, Number(limit) || 60))
+  const rows = (await sql(db, 'SELECT * FROM ville_openclaw_delegations ORDER BY id DESC LIMIT ?', max).all()).results || []
+  const chars = await getPersonnages(db).catch(() => [])
+  const names = new Map(chars.map(c => [c.id, c.name || c.id]))
+  return rows.map(d => ({ ...d, parent_nom: names.get(d.parent) || d.parent, enfant_nom: names.get(d.enfant) || d.enfant }))
 }
 
 async function villeOpenClawPresenceVue(db) {
@@ -598,7 +776,9 @@ async function villeOpenClawVue(db, env = null) {
   await villeOpenClawEnsure(db)
   const canaux = await villeOpenClawCanauxVue(db, env)
   const reel = canaux.reel || (typeof villeOpenClawReel === 'function' ? await villeOpenClawReel(env) : null)
-  const sessionsRows = (await sql(db, 'SELECT * FROM ville_openclaw_sessions ORDER BY at DESC, id DESC LIMIT 12').all()).results || []
+  const chars = await getPersonnages(db).catch(() => [])
+  const names = new Map(chars.map(c => [c.id, c.name || c.id]))
+  const sessionsRows = (await sql(db, 'SELECT * FROM ville_openclaw_sessions ORDER BY at DESC, id DESC LIMIT 40').all()).results || []
   const etapesRows = (await sql(db, 'SELECT * FROM ville_openclaw_etapes ORDER BY id DESC LIMIT 60').all()).results || []
   const parSession = new Map()
   for (const e of etapesRows) {
@@ -606,9 +786,11 @@ async function villeOpenClawVue(db, env = null) {
     parSession.get(e.session).push({ ...e, ok: Number(e.ok) === 1, entree: villeOpenClawParse(e.entree, null), compacte: Number(e.compacte) === 1 })
   }
   const sessions = sessionsRows.map(s => ({
-    ...s, contexte: villeOpenClawParse(s.contexte, null), resultat: villeOpenClawParse(s.resultat, null),
+    ...s, agent_nom: names.get(s.agent) || s.agent, contexte: villeOpenClawParse(s.contexte, null), resultat: villeOpenClawParse(s.resultat, null),
     etapes: (parSession.get(s.id) || []).reverse(),
   }))
+  const delegationsRows = (await sql(db, 'SELECT * FROM ville_openclaw_delegations ORDER BY id DESC LIMIT 40').all()).results || []
+  const delegations = delegationsRows.map(d => ({ ...d, parent_nom: names.get(d.parent) || d.parent, enfant_nom: names.get(d.enfant) || d.enfant }))
   const fileRows = (await sql(db, 'SELECT * FROM ville_openclaw_file ORDER BY id DESC LIMIT 12').all()).results || []
   const file = fileRows.map(r => ({ ...r, outils: villeOpenClawParse(r.outils, []), resultat: villeOpenClawParse(r.resultat, null) }))
   const memoire = (await sql(db, 'SELECT * FROM ville_openclaw_memoire ORDER BY id DESC LIMIT 20').all()).results || []
@@ -632,8 +814,6 @@ async function villeOpenClawVue(db, env = null) {
     webchatMessages = rows.map(m => ({ ...m, agent_nom: ch?.name || webchatAgent }))
   }
   const a2aRows = (await sql(db, 'SELECT * FROM agent_messages ORDER BY id DESC LIMIT 6').all()).results || []
-  const chars = await getPersonnages(db).catch(() => [])
-  const names = new Map(chars.map(c => [c.id, c.name || c.id]))
   const a2a = a2aRows.reverse().map(r => ({ ...r, de_nom: names.get(r.de) || r.de, vers_nom: names.get(r.vers) || r.vers }))
   return {
     ok: true, at: Date.now(), canaux: canaux.canaux, reel,
@@ -645,13 +825,14 @@ async function villeOpenClawVue(db, env = null) {
       file: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_file').first())?.n || 0),
       file_echecs: Number((await sql(db, "SELECT COUNT(*) n FROM ville_openclaw_file WHERE statut='echec'").first())?.n || 0),
       memoire: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_memoire').first())?.n || 0),
+      delegations: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_delegations').first())?.n || 0),
       presence: presenceVue.presence.length,
       routines: routinesVue.total,
       routines_runs: routinesVue.runs_total,
     },
     webchat: { agent: webchatAgent || null, dernier_message: webchatRow?.dernier_message ?? null, messages: webchatMessages },
     a2a: { dernier_message: canaux.canaux.find(c => c.code === 'a2a')?.dernier_message ?? null, echanges: a2a },
-    sessions, etapes: etapesRows.slice(0, 20).map(e => ({ ...e, ok: Number(e.ok) === 1 })), file, memoire, presence: presenceVue.presence, pilotage, compactions,
+    sessions, etapes: etapesRows.slice(0, 20).map(e => ({ ...e, ok: Number(e.ok) === 1 })), file, memoire, delegations, presence: presenceVue.presence, pilotage, compactions,
     routines: routinesVue.routines, routines_runs: routinesVue.runs,
     hooks: hooksVue.hooks, hooks_runs: hooksVue.runs, workflows, competences: competencesCat,
     api: apiVue, blocages, bassins: bassinsVue, webhook: webhookRow ? { jeton_configure: webhookRow.etat === 'branche', detail: webhookRow.detail || null, dernier_at: webhookRow.dernier_at ?? null, dernier_agent: webhookRow.dernier_agent || null, endpoints: ['/hooks/agent', '/hooks/wake'] } : null,
@@ -860,11 +1041,11 @@ async function villeOpenClawVerifier(db, verif, ctx = {}) {
       const tour1 = await villeOpenClawMoteur(db, env, { agent, question: question1, outils: ['observations'], memoire: true, canal: 'memoire', session: 'verif-memoire-1-' + (ctx.task?.tache || 't'), at: ctx.at })
       if (!tour1.ok || !tour1.memoire_ecrite?.id) return { ok: false, preuve: { etape: 'tour1', erreur: tour1.erreur, tour1 } }
       const ecrite = await sql(db, 'SELECT * FROM ville_openclaw_memoire WHERE id=?', tour1.memoire_ecrite.id).first()
-      const tour2 = await villeOpenClawMoteur(db, env, { agent, question: `Relis ce que tu as retenu du tour précédent (${marque}) et dis-le.`, outils: ['documents'], memoire: true, canal: 'memoire', session: 'verif-memoire-2-' + (ctx.task?.tache || 't'), at: ctx.at })
+      const tour2 = await villeOpenClawMoteur(db, env, { agent, question: `Relis ce que tu as retenu du tour précédent (${marque}) et dis-le.`, outils: ['documents'], memoire: true, canal: 'memoire', session: tour1.session, at: ctx.at })
       const relue = (tour2.memoire_lue || []).find(m => m.id === ecrite.id) || null
       const recherche = await villeOpenClawMemoireVue(db, { agent, q: marque })
       const retrouvee = (recherche.memoire || []).find(m => m.id === ecrite.id) || null
-      const ok = Boolean(ecrite && relue && retrouvee && relue.provenance && relue.provenance.includes('session:' + tour1.session) && tour2.ok)
+      const ok = Boolean(ecrite && relue && retrouvee && relue.provenance && relue.provenance.includes('session:' + tour1.session) && /tâche:/.test(relue.provenance) && /livraison:/.test(relue.provenance) && tour2.ok)
       const lignes = [
         { table: 'ville_openclaw_memoire', id: ecrite.id, agent, session: ecrite.session, execution_id: ecrite.execution_id, contenu: String(ecrite.contenu || '').slice(0, 260), provenance: ecrite.provenance, at: ecrite.at },
         { table: 'ville_openclaw_sessions', id: tour1.session, role: 'tour_ecriture', agent, ms: tour1.ms, cout: tour1.cout, memoire_ecrite_id: ecrite.id },
@@ -928,14 +1109,16 @@ function villeOpenClawJson(body, status = 200) {
   return Response.json(body, { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
 }
 
-async function villeOpenClawGet(db, pathname, env = null) {
+async function villeOpenClawGet(db, pathname, env = null, url = null) {
   await villeOpenClawEnsure(db)
   if (pathname === '/openclaw') return await villeOpenClawVue(db, env)
   if (pathname === '/openclaw/canaux') return await villeOpenClawCanauxVue(db, env)
-  if (pathname === '/openclaw/sessions') return { ok: true, sessions: (await sql(db, 'SELECT * FROM ville_openclaw_sessions ORDER BY at DESC LIMIT 50').all()).results.map(s => ({ ...s, contexte: villeOpenClawParse(s.contexte, null), resultat: villeOpenClawParse(s.resultat, null) })) }
+  if (pathname === '/openclaw/sessions') return { ok: true, sessions: await villeOpenClawSessionsVue(db, { limit: 100 }) }
+  if (pathname === '/openclaw/delegations') return { ok: true, delegations: await villeOpenClawDelegationsVue(db, { limit: 100 }) }
   if (pathname === '/openclaw/etapes') return { ok: true, etapes: (await sql(db, 'SELECT * FROM ville_openclaw_etapes ORDER BY id DESC LIMIT 100').all()).results.map(e => ({ ...e, ok: Number(e.ok) === 1 })) }
   if (pathname === '/openclaw/file') return { ok: true, file: ((await sql(db, 'SELECT * FROM ville_openclaw_file ORDER BY id DESC LIMIT 50').all()).results || []).map(r => ({ ...r, outils: villeOpenClawParse(r.outils, []), resultat: villeOpenClawParse(r.resultat, null) })) }
-  if (pathname === '/openclaw/memoire') return await villeOpenClawMemoireVue(db)
+  if (pathname === '/openclaw/memoire') return await villeOpenClawMemoireVue(db, { agent: url?.searchParams?.get('agent') || '', q: url?.searchParams?.get('q') || '', limit: Number(url?.searchParams?.get('limit')) || 40 })
+  if (pathname === '/openclaw/memoire/supprimer') return { ok: false, status: 405, error: 'Utiliser POST pour supprimer un souvenir.' }
   if (pathname === '/openclaw/presence') return await villeOpenClawPresenceVue(db)
   if (pathname === '/openclaw/compactions') return { ok: true, compactions: (await sql(db, 'SELECT * FROM ville_openclaw_compactions ORDER BY id DESC LIMIT 50').all()).results }
   if (pathname === '/openclaw/routines') return await villeOpenClawRoutinesVue(db)
@@ -952,6 +1135,7 @@ async function villeOpenClawPost(db, env, pathname, body = {}) {
   await villeOpenClawEnsure(db)
   const wrap = r => villeOpenClawJson(r.ok === false && r.error ? { ...r, message: r.error } : r, r.ok === false ? (r.status || 400) : 200)
   if (pathname === '/openclaw/webchat') return wrap(await villeOpenClawWebChat(db, env, body))
+  if (pathname === '/openclaw/memoire/supprimer') return wrap(await villeOpenClawMemoireSupprimer(db, body))
   if (pathname === '/openclaw/a2a') return wrap(await villeOpenClawA2A(db, env, body))
   if (pathname === '/openclaw/telegram/test') return wrap(await villeOpenClawTelegramTest(db, env, body))
   if (pathname === '/openclaw/executer') return wrap(await villeOpenClawMoteur(db, env, body))
@@ -992,6 +1176,7 @@ if (typeof globalThis !== 'undefined') {
     villeOpenClawTelegramEtat, villeOpenClawTelegramTest, villeOpenClawMoteur, villeOpenClawMettreEnFile,
     villeOpenClawTraiterFile, villeOpenClawReprendreFile, villeOpenClawFileEssai, villeOpenClawCompacter,
     villeOpenClawElaguer, villeOpenClawPiloter, villeOpenClawBasculerModele, villeOpenClawMemoireVue,
+    villeOpenClawMemoireSupprimer, villeOpenClawSessionsVue, villeOpenClawDelegationsVue,
     villeOpenClawPresenceVue, villeOpenClawVerifier, villeOpenClawGet, villeOpenClawPost,
     villeOpenClawRoutinesTick, villeOpenClawRoutineCreer, villeOpenClawRoutineLancer, villeOpenClawRoutinesVue,
     villeOpenClawRoutineModifier, villeRoutineDepuisTexte,

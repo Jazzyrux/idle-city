@@ -1100,13 +1100,13 @@ async function villeTranche2Verifier(db, verif, ctx = {}) {
   return null
 }
 
-async function villeStarnetTranche2Get(db, pathname, env = null) {
+async function villeStarnetTranche2Get(db, pathname, env = null, url = null) {
   if (typeof villeOrganisationEtendueGet === 'function') {
     const oe = await villeOrganisationEtendueGet(db, pathname, env)
     if (oe) return oe
   }
   if (typeof villeOpenClawGet === 'function') {
-    const oc = await villeOpenClawGet(db, pathname, env)
+    const oc = await villeOpenClawGet(db, pathname, env, url)
     if (oc) return oc
   }
   if (pathname === '/capacites') return await villeCapacitesVue(db)

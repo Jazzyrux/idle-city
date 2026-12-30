@@ -365,6 +365,7 @@ function openclawHtml(d) {
   const sessions = Array.isArray(oc.sessions) ? oc.sessions : []
   const file = Array.isArray(oc.file) ? oc.file : []
   const memoire = Array.isArray(oc.memoire) ? oc.memoire : []
+  const delegations = Array.isArray(oc.delegations) ? oc.delegations : []
   const presence = Array.isArray(oc.presence) ? oc.presence : []
   const api = oc.api || { cles: [], actives: 0, configuree: false }
   const blocages = Array.isArray(oc.blocages) ? oc.blocages : []
@@ -401,8 +402,10 @@ function openclawHtml(d) {
     <small>${esc(countDash(supervision.redemarrages))} redémarrage(s) automatique(s) · ${supervision.actif ? 'processus actif' : 'processus absent'}${supervision.arret_depuis ? ' · arrêt depuis ' + esc(whenDash(supervision.arret_depuis)) : ''}${supervision.dernier_arret ? ' · dernier arrêt ' + esc(whenDash(supervision.dernier_arret.at)) + ' (' + esc(dash(supervision.dernier_arret.motif)) + ')' : ''}${supervision.prochaine_relance_at ? ' · prochaine relance ' + esc(whenDash(supervision.prochaine_relance_at)) : ''}${supervision.derniere_pret_at ? ' · dernière gateway prête ' + esc(whenDash(supervision.derniere_pret_at)) : ''}.</small>
     ${supervision.cycle?.en_pause ? `<small data-openclaw-cycle-pause>Cycles en pause depuis ${esc(whenDash(supervision.cycle.depuis))} : ${esc(dash(supervision.cycle.motif || 'passerelle indisponible'))} — reprise automatique dès que la gateway revient, aucun échec daté en boucle.</small>` : `<small data-openclaw-cycle-pause>Cycles actifs${supervision.cycle?.derniere_pause_depuis ? ' · dernière pause depuis ' + esc(whenDash(supervision.cycle.derniere_pause_depuis)) + (supervision.cycle.reprise_at ? ', reprise ' + esc(whenDash(supervision.cycle.reprise_at)) : '') : ''}.</small>`}
   </article>` : ''
-  const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}">
-    <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
+  const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}" data-openclaw-session-agent="${esc(s.agent || '')}" data-openclaw-session-modele="${esc(s.modele || '')}" data-openclaw-session-cout="${esc(s.cout ?? '')}">
+    <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent_nom || s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
+    <small data-openclaw-session-conversation>Conversation : ${esc(dash(s.conversation || '—'))} · canal ${esc(dash(s.canal))} · modèle ${esc(dash(s.modele))} · coût ${esc(coutDash(s.cout))}</small>
+    <small data-openclaw-session-dernier-message>Dernier message : ${esc(dash(s.dernier_message || s.resultat?.texte || s.question))}</small>
     <small>${esc(dash(s.question))}</small>
     <small>${esc(countDash(s.ms))} ms · ${esc(coutDash(s.cout))} · ${esc(countDash(s.etapes?.length || 0))} étape(s) · ${esc(whenDash(s.at))} · tentative ${esc(countDash(s.tentative))}${s.retry_de ? ' · retry_de ' + esc(s.retry_de) : ''}</small>
     ${(s.etapes || []).slice(0, 8).map(e => `<small data-openclaw-step="${esc(e.id)}">${e.ok ? '✓' : '✗'} ${esc(dash(e.outil))} · ${esc(countDash(e.ms))} ms · ${esc(coutDash(e.cout))} · exécution n°${esc(dash(e.execution_id))} · ${esc(String(e.sortie || '').slice(0, 120))}</small>`).join('') || '<small>Étapes : ' + DASH + '</small>'}
@@ -411,7 +414,7 @@ function openclawHtml(d) {
     <h3>OpenClaw · canaux et moteur</h3>
     ${supervisionHtml}
     ${reelHtml}
-    <p class="muted">Canaux ${esc(countDash(c.canaux))} · branchés ${esc(countDash(c.canaux_branches))} · vérifiés en direct ${esc(countDash(c.canaux_verifies ?? 0))} · sessions ${esc(countDash(c.sessions))} · étapes ${esc(countDash(c.etapes))} · file ${esc(countDash(c.file))} (échecs ${esc(countDash(c.file_echecs))}) · souvenirs ${esc(countDash(c.memoire))} · présence ${esc(countDash(c.presence))}.</p>
+    <p class="muted">Canaux ${esc(countDash(c.canaux))} · branchés ${esc(countDash(c.canaux_branches))} · vérifiés en direct ${esc(countDash(c.canaux_verifies ?? 0))} · sessions ${esc(countDash(c.sessions))} · étapes ${esc(countDash(c.etapes))} · file ${esc(countDash(c.file))} (échecs ${esc(countDash(c.file_echecs))}) · souvenirs ${esc(countDash(c.memoire))} · délégations ${esc(countDash(c.delegations))} · présence ${esc(countDash(c.presence))}.</p>
     <h4>Canaux cœur (état réel)</h4>
     <div class="pieceList">${coeur.map(ch => `<article class="pieceJournal" data-openclaw-canal="${esc(ch.code)}" data-openclaw-canal-verifie="${ch.verifie ? '1' : '0'}">
       <b>${esc(dash(ch.label))} · <span class="pieceTag">${esc(dash(ch.etat))}</span>${ch.verifie ? ' · vérifié en direct' : (ch.code === 'telegram' ? ' · non sondé' : '')}</b>
@@ -450,6 +453,7 @@ function openclawHtml(d) {
     <h4>WebChat · conversation réelle</h4>
     <form class="pieceForm" id="openclawWebchatForm">
       <label>Agent<select class="pieceInput" name="agent">${options || '<option value="">—</option>'}</select></label>
+      <label>Fil isolé (facultatif)<input class="pieceInput" name="thread" type="text" maxlength="60" placeholder="ex. chat-a ou chat-b : deux fils, deux sessions"></label>
       <label>Message<input class="pieceInput" name="text" type="text" maxlength="1500" placeholder="Question réelle à l’agent" value="Quel est l’état réel de la ville ?" required></label>
       <button type="button" class="btn small" data-openclaw-webchat>Envoyer le message WebChat</button>
     </form>
@@ -471,7 +475,18 @@ function openclawHtml(d) {
       <label>Outils (vide = outils par défaut)<input class="pieceInput" name="outils" type="text" placeholder="observations, documents, connecteurs, istat"></label>
       <button type="button" class="btn small" data-openclaw-executer>Exécuter la chaîne d’outils</button>
     </form>
-    <div class="pieceList" id="openclawSessionsList">${sessions.slice(0, 3).map(sessionHtml).join('') || '<p class="muted">Aucune session du moteur pour le moment.</p>'}</div>
+    <h4>Sessions isolées par agent · dernier message, modèle et coût</h4>
+    <p class="muted">Une ligne par session réelle (agent, conversation, dernier message, modèle appelé, coût mesuré). Deux conversations du même agent ont deux sessions distinctes.</p>
+    <div class="pieceList" id="openclawSessionsList">${sessions.slice(0, 16).map(sessionHtml).join('') || '<p class="muted">Aucune session du moteur pour le moment.</p>'}</div>
+
+    <h4>Sous-agents · journal réel des délégations</h4>
+    <p class="muted">Chaque délégation réelle : parent, sous-agent (contexte séparé), tâche, résultat rendu, coût mesuré et dates.</p>
+    <div class="pieceList" id="openclawDelegationsList">${delegations.slice(0, 16).map(x => `<article class="pieceJournal" data-openclaw-delegation="${esc(x.id)}">
+      <b>Délégation n°${esc(x.id)} · ${esc(dash(x.parent_nom || x.parent))} → ${esc(dash(x.enfant_nom || x.enfant))} · <span class="pieceTag">${esc(dash(x.statut))}</span></b>
+      <small>Parent ${esc(dash(x.parent))} (session ${esc(dash(x.session_parent))}) → enfant ${esc(dash(x.enfant))} (session ${esc(dash(x.session_enfant))}) · tâche ${esc(dash(x.tache))} · coût ${esc(coutDash(x.cout))} · ${esc(countDash(x.ms))} ms · ${esc(whenDash(x.at))}</small>
+      <small>Mission : ${esc(dash(x.mission))}</small>
+      <small>Résultat rendu au parent : ${esc(dash(x.resultat))}</small>
+    </article>`).join('') || '<p class="muted">Aucune délégation réelle enregistrée.</p>'}</div>
 
     <h4>Compaction et élagage · preuve en base</h4>
     <p class="muted" data-openclaw-compactions>${esc(countDash((oc.compactions || []).length))} compaction(s) enregistrée(s) · ${esc(countDash((oc.etapes || []).filter(e => e.compacte).length))} étape(s) marquée(s) compactée(s).</p>
@@ -489,8 +504,15 @@ function openclawHtml(d) {
     </form>
     <div class="pieceList" id="openclawFileList">${file.slice(0, 5).map(x => `<article class="pieceJournal" data-openclaw-file="${esc(x.id)}"><b>File n°${esc(x.id)} · ${esc(dash(x.agent))} · <span class="pieceTag">${esc(dash(x.statut))}</span> · tentative ${esc(countDash(x.tentative))}</b><small>${esc(dash(x.question))} · outils ${esc((x.outils || []).join(', ') || DASH)} · ${esc(whenDash(x.at))}</small><small>Première trace : exécution n°${esc(dash(x.premiere_execution_id))}${x.premiere_erreur ? ' · ' + esc(x.premiere_erreur) : ''} · dernière exécution n°${esc(dash(x.execution_id))}${x.erreur ? ' · erreur : ' + esc(x.erreur) : ''}</small>${x.statut === 'echec' ? `<div class="row"><button type="button" class="btn small" data-openclaw-reprendre="${esc(x.id)}">Reprendre avec les outils par défaut</button></div>` : ''}</article>`).join('') || '<p class="muted">Aucun élément dans la file.</p>'}</div>
 
-    <h4>Mémoire active · provenance</h4>
-    <div class="pieceList" id="openclawMemoireList">${memoire.slice(0, 6).map(m => `<article class="pieceJournal" data-openclaw-memoire="${esc(m.id)}"><b>Souvenir n°${esc(m.id)} · ${esc(dash(m.agent))} · session ${esc(dash(m.session))}</b><small>${esc(whenDash(m.at))} · provenance ${esc(dash(m.provenance))}</small><small>${esc(String(m.contenu || '').slice(0, 300))}</small></article>`).join('') || '<p class="muted">Aucun souvenir actif enregistré.</p>'}</div>
+    <h4>Mémoire active · provenance et suppression</h4>
+    <p class="muted">Souvenirs réels écrits par le moteur (session, tâche, livraison), relus par le sens ; suppression définitive possible.</p>
+    <div class="pieceList" id="openclawMemoireList">${memoire.slice(0, 16).map(m => `<article class="pieceJournal" data-openclaw-memoire="${esc(m.id)}" data-openclaw-memoire-session="${esc(m.session || '')}" data-openclaw-memoire-tache="${esc(m.tache || '')}" data-openclaw-memoire-livraison="${esc(m.livraison || '')}">
+      <b>Souvenir n°${esc(m.id)} · ${esc(dash(m.agent))} · session ${esc(dash(m.session))}</b>
+      <small>${esc(whenDash(m.at))} · provenance ${esc(dash(m.provenance))}</small>
+      <small data-openclaw-memoire-provenance>Session ${esc(dash(m.session))} · tâche ${esc(dash(m.tache))} · livraison ${esc(dash(m.livraison))}</small>
+      <small>${esc(String(m.contenu || '').slice(0, 400))}</small>
+      <div class="row"><button type="button" class="btn small ghost" data-openclaw-memoire-supprimer="${esc(m.id)}">Supprimer ce souvenir</button></div>
+    </article>`).join('') || '<p class="muted">Aucun souvenir actif enregistré.</p>'}</div>
 
     <h4>Présence des agents</h4>
     <div class="pieceList">${presence.slice(0, 6).map(p => `<article class="pieceJournal" data-openclaw-presence="${esc(p.agent)}"><b>${esc(dash(p.agent_nom || p.agent))} · ${esc(dash(p.statut))}</b><small>session ${esc(dash(p.session))} · ${esc(whenDash(p.at))}</small></article>`).join('') || '<p class="muted">Aucune présence enregistrée.</p>'}</div>
@@ -754,9 +776,12 @@ if (typeof document !== 'undefined') {
       e.preventDefault()
       const form = ocWebchat.closest('form')
       const value = name => String(form?.querySelector(`[name="${name}"]`)?.value || '').trim()
-      await postDroits('/openclaw/webchat', { agent: value('agent'), text: value('text') })
+      const thread = value('thread')
+      await postDroits('/openclaw/webchat', { agent: value('agent'), text: value('text'), ...(thread ? { thread } : {}) })
       return
     }
+    const ocMemoireSuppr = e.target.closest('[data-openclaw-memoire-supprimer]')
+    if (ocMemoireSuppr) { e.preventDefault(); await postDroits('/openclaw/memoire/supprimer', { id: Number(ocMemoireSuppr.dataset.openclawMemoireSupprimer) }); return }
     const ocA2A = e.target.closest('[data-openclaw-a2a]')
     if (ocA2A) {
       e.preventDefault()

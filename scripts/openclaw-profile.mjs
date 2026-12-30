@@ -253,6 +253,9 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     agents: { ownership: 'explicit', defaults, entries },
     models: realMode ? { mode: 'merge', providers } : { providers },
   }
+  // Sessions isolées par pair canal+expéditeur (ex. deux chat_id Telegram) et par groupe.
+  // Chaque conversation a sa clé de session, son contexte et sa mémoire côté OpenClaw.
+  if (realMode) config.session = { dmScope: 'per-channel-peer', groupScope: 'per-group' }
 
   const pluginsCh = realMode ? openclawPluginChannelsFromEnv(env) : null
   if (telegramActif || pluginsCh) {

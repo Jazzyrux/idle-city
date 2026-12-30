@@ -658,8 +658,14 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
   const activeRows = (await sql(db, "SELECT agent FROM ville_autonomie_affectations WHERE statut='active'").all().results || [])
   const activeAgents = new Set(activeRows.map(r => r.agent))
   const available = needs.profilsInutilises.filter(p => !activeAgents.has(p.id) && byId.has(p.id))
-  if (!available.length || !needs.missionsSansAgent.length) return out
-  const missions = needs.missionsSansAgent.slice()
+  // Les tâches réellement en attente dans la file (sans agent) sont aussi des besoins
+  // d'affectation : un profil inutilisé existant est affecté avant toute création neuve.
+  const activeMissions = new Set((await sql(db, "SELECT mission FROM ville_autonomie_affectations WHERE statut='active'").all().results || []).map(r => r.mission))
+  const fileSansAgent = (needs.fileEnAttente || []).filter(t => t && !t.agent && t.bureau && !activeMissions.has('file:' + t.id)).map(t => ({
+    id: 'file:' + t.id, label: `file · ${t.titre || 'tâche n°' + t.id}`, projet: null, bureau: t.bureau, statut: t.etat || null, _file: t,
+  }))
+  if (!available.length || (!needs.missionsSansAgent.length && !fileSansAgent.length)) return out
+  const missions = [...needs.missionsSansAgent.slice(), ...fileSansAgent]
   for (const m of missions) {
     if (!m.bureau || !needs.bureauxById[m.bureau]) continue
     const pool = available.filter(p => !activeAgents.has(p.id) && !(p.id in out))
@@ -674,7 +680,7 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
         .sort((a, b) => (needs.bureauxById[a.bureau].score - needs.bureauxById[b.bureau].score) || a.executions - b.executions || a.id.localeCompare(b.id))[0]
       if (!other) break
       const source = needs.bureauxById[other.bureau]
-      if (source.score >= bureau.score) continue
+      if (!m._file && source.score >= bureau.score) continue
       agent = other
       mutatedFrom = source
     }
@@ -709,11 +715,19 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
     }).catch(() => null)
     if (updated) { ch.office = autonomieEffectiveOffice(updated); ch.hr = updated.hr }
     activeAgents.add(ch.id)
+    const idxLibre = needs.profilsInutilises.findIndex(p => p.id === ch.id)
+    if (idxLibre >= 0) needs.profilsInutilises.splice(idxLibre, 1)
+    if (m._file) {
+      // Le besoin de file est marqué servi pour la suite de la campagne (renfort).
+      const rowFile = needs.fileEnAttente.find(x => x === m._file || Number(x.id) === Number(m._file.id))
+      if (rowFile) { rowFile.agent = ch.id; rowFile._servi = true }
+      try { await sql(db, "UPDATE ville_hierarchie_taches SET agent=? WHERE id=? AND (agent IS NULL OR agent='')", ch.id, m._file.id).run() } catch {}
+    }
     const aff = await villeAutonomieLog(db, {
       cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: m.bureau, action: 'affecter',
-      cible: ch.id, cible_label: ch.name || ch.id, ref_mission: m.id, ref_projet: m.projet || null,
-      motif: `Profil inutilisé ${ch.name || ch.id} affecté à la mission sans agent « ${m.label} » · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.mesuresEnAttente} mesure(s) en attente, ${bureau.profilsInutilises} profil(s) inutilisé(s) avant affectation`,
-      declencheur: { mission: m.id, projet: m.projet || null, bureau: m.bureau, missionsSansAgent: bureau.missionsSansAgent, mesuresEnAttente: bureau.mesuresEnAttente, tachesBloquees: bureau.tachesBloquees, profilsInutilises: bureau.profilsInutilises, executionsAgent: agent.executions, livraisonsAgent: agent.livraisons },
+      cible: ch.id, cible_label: ch.name || ch.id, ref_mission: m.id, ref_projet: m.projet || null, ref_tache: m._file ? m._file.tache ?? m._file.id : null,
+      motif: `Profil inutilisé ${ch.name || ch.id} affecté à ${m._file ? 'la tâche en attente' : 'la mission sans agent'} « ${m.label} » · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.mesuresEnAttente} mesure(s) en attente, ${bureau.profilsInutilises} profil(s) inutilisé(s) avant affectation`,
+      declencheur: { mission: m.id, ...(m._file ? { file: m._file.id, titre: m._file.titre || null, etat: m._file.etat || null } : {}), projet: m.projet || null, bureau: m.bureau, missionsSansAgent: bureau.missionsSansAgent, mesuresEnAttente: bureau.mesuresEnAttente, tachesBloquees: bureau.tachesBloquees, profilsInutilises: bureau.profilsInutilises, executionsAgent: agent.executions, livraisonsAgent: agent.livraisons },
       avant: { affectation: affectationAvant, office: fromOffice },
       apres: { affectation, office: m.bureau },
       effet: { agent: ch.id, affectation: affectationId, mission: m.id, bureau: m.bureau, statut: 'active' },
@@ -729,7 +743,9 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
 // livrable OUTBOX exécuté par la mission ; la décision et la mesure de départ restent au journal.
 async function villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId = null, now = Date.now(), logRefus, version = 1 } = {}) {
   const mission = (needs.missionsSansAgent || []).find(m => m.bureau === bureau.id) || null
-  const tachesFile = (needs.fileEnAttente || []).filter(t => t.bureau === bureau.id)
+  const tachesFile = (needs.fileEnAttente || []).filter(t => t.bureau === bureau.id && !t._servi)
+  // Une tâche de file en attente est un besoin mesuré ; un profil inutilisé existant
+  // est affecté en priorité, sinon un agent neuf est créé.
   const tacheFile = tachesFile.find(t => !t.agent) || tachesFile[0] || null
   if (!mission && !tacheFile) return false
   const refId = mission ? `mission:${mission.id}` : `file:${tacheFile.id}`
@@ -747,10 +763,8 @@ async function villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId = 
       if (inchange) return false
     }
   }
-  let type = null
-  if (needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
-  else if (needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents) type = 'sous-agent'
-  const action = type === 'sous-agent' ? 'creer_sous_agent' : 'recruter'
+  let type = null, action = 'recruter', cr = null, affectationId = null, reuseProfil = false
+  let nom = '', roleLabel = '', direct = ''
   const declencheur = {
     bureau: bureau.id, zone: refId, zoneLabel: refLabel, role: 'mission', roleMesure: 'mission', mesure: 'mission', source: 'missions sans agent / file en attente',
     nombreMesuresManquantes: Math.max(1, (mission ? 1 : 0) + tachesFile.length, Number(bureau.mesuresEnAttente || 0)),
@@ -761,23 +775,74 @@ async function villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId = 
     agents: needs.agentsCount, plafondAgents: needs.capAgents, robots: needs.robotsCount, plafondRobots: needs.capRobots,
     coutAgent: needs.coutAgent, coutSousAgent: needs.coutSousAgent, coutRobot: needs.coutRobot, budgetRestant: bureau.budgetRestant,
   }
-  if (!type) {
-    const motif = `Renfort refusé pour le besoin mesuré du bureau ${bureau.label} (${refLabel}) : plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots} (budget compteur : ${bureau.budgetRestant} ₳ restants).`
-    await logRefus({ key, bureauId: bureau.id, action, cible: refId, cibleLabel: refLabel, motif, declencheur, type: null })
-    return true
-  }
   const zonePart = String(refLabel).replace(/\s+/g, ' ').trim().slice(0, 34)
-  const nom = `Renfort ${bureau.label} ${zonePart}`.slice(0, 60)
-  let hash = 2166136261
-  for (const c of `${bureau.id}|${refId}|${now}`) { hash ^= c.charCodeAt(0); hash = Math.imul(hash, 16777619) }
-  const tag = (hash >>> 0).toString(36).slice(0, 5)
-  const roleLabel = `Renfort ${tag} · ${bureau.label} · ${zonePart}`.slice(0, 120)
-  const direct = `Produire un livrable réel pour ${refLabel} du bureau ${bureau.label} : ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente, ${bureau.mesuresEnAttente} mesure(s) en attente.`
   const started = Date.now()
-  const cr = await villeEdictCreate(db, env, {
-    type, nom, role: roleLabel, directive: direct, bureau: bureau.id,
-    parent: type === 'sous-agent' ? 'taizi' : null, par: 'libu_hr', tache: null, texte: direct, roleMesure: 'mission',
-  })
+  // Profils inutilisés d'abord : un profil actif sans exécution ni livraison est affecté
+  // au besoin mesuré (mutation si besoin) avant toute création d'agent neuf.
+  const activeAffRows = (await sql(db, "SELECT agent FROM ville_autonomie_affectations WHERE statut='active'").all().results || [])
+  const activeAffSet = new Set(activeAffRows.map(r => r.agent))
+  const libres = (needs.profilsInutilises || []).filter(p => p && p.id && !activeAffSet.has(p.id) && (needs.agents || []).some(c => c.id === p.id && estAgentActif(c)))
+  const profilChoisi = libres.find(p => p.bureau === bureau.id) || libres.slice().sort((a, b) => (needs.bureauxById[a.bureau]?.score || 0) - (needs.bureauxById[b.bureau]?.score || 0) || String(a.id).localeCompare(String(b.id)))[0] || null
+  if (profilChoisi) {
+    reuseProfil = true
+    type = 'profil'
+    action = 'affecter'
+    const chP = (needs.agents || []).find(c => c.id === profilChoisi.id)
+    const hr = villeRhEtatLire(chP)
+    const fromOffice = autonomieEffectiveOffice(chP)
+    const cibleB = needs.org.bureaux.find(b => b.id === bureau.id)
+    if (fromOffice !== bureau.id) {
+      hr.office = bureau.id
+      villeRhMouvement(hr, { at: now, action: 'mutation', de: fromOffice, vers: bureau.id, motif: refLabel, par: 'libu_hr' })
+      await villeAutonomieLog(db, {
+        cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: bureau.id, action: 'muter',
+        cible: chP.id, cible_label: chP.name || chP.id, ref_mission: mission?.id || null, ref_projet: mission?.projet || null,
+        motif: `Mutation ${autonomieOfficeLabel(fromOffice) || '—'} → ${autonomieOfficeLabel(bureau.id) || '—'} pour affecter le profil inutilisé au besoin mesuré « ${refLabel} » · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente`,
+        declencheur: { de: fromOffice, vers: bureau.id, zone: refId, profilInutilise: chP.id, executionsAgent: profilChoisi.executions, livraisonsAgent: profilChoisi.livraisons, besoin: bureau.besoins },
+        avant: { office: fromOffice }, apres: { office: bureau.id }, effet: { agent: chP.id, bureau: bureau.id, bureauAvant: fromOffice },
+      })
+    }
+    const missionId = mission ? mission.id : `file:${tacheFile.id}`
+    const affectation = { mission: missionId, label: refLabel, projet: mission?.projet || null, bureau: bureau.id, role: 'mission', at: now, par: 'libu_hr' }
+    const affectationAvant = hr.affectation || null
+    hr.affectation = affectation
+    villeRhMouvement(hr, { at: now, action: 'affectation', mission: missionId, bureau: bureau.id, par: 'libu_hr' })
+    try {
+      const insAff = await sql(db, 'INSERT INTO ville_autonomie_affectations(mission,agent,role,bureau,projet,motif,cycle,at,statut) VALUES(?,?,?,?,?,?,?,?,?)',
+        missionId, chP.id, 'mission', bureau.id, mission?.projet || null, `Profil inutilisé affecté au besoin mesuré · ${refLabel}`, cycleId, now, 'active').run()
+      affectationId = insAff?.meta?.last_row_id ?? null
+    } catch { affectationId = null }
+    await setPersonnage(db, chP.id, { hr, ...(fromOffice !== bureau.id ? { office: bureau.id, building: cibleB?.building, room: cibleB?.room, shift: bureau.id === 'nuit' ? 'night' : 'day' } : {}) }).catch(() => null)
+    const idx = needs.profilsInutilises.findIndex(p => p.id === chP.id)
+    if (idx >= 0) needs.profilsInutilises.splice(idx, 1)
+    if (tacheFile && !mission) { const row = needs.fileEnAttente.find(x => Number(x.id) === Number(tacheFile.id)); if (row) { row.agent = chP.id; row._servi = true } }
+    nom = String(chP.name || chP.id).slice(0, 60)
+    roleLabel = `Profil ${nom} · ${bureau.label} · ${zonePart}`.slice(0, 120)
+    direct = `Produire un livrable réel pour ${refLabel} du bureau ${bureau.label} avec le profil inutilisé ${nom} : ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente, ${bureau.mesuresEnAttente} mesure(s) en attente.`
+    cr = { ok: true, cible: chP.id, cout: 0, budgetRestant: bureau.budgetRestant, message: `Profil inutilisé ${nom} affecté au besoin mesuré de ${bureau.label} (${refLabel}) · coût 0 ₳, reste ${bureau.budgetRestant} ₳.` }
+    declencheur.profilInutilise = chP.id
+    declencheur.executionsAgent = profilChoisi.executions
+    declencheur.livraisonsAgent = profilChoisi.livraisons
+  } else {
+    if (needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
+    else if (needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents) type = 'sous-agent'
+    action = type === 'sous-agent' ? 'creer_sous_agent' : 'recruter'
+    if (!type) {
+      const motif = `Renfort refusé pour le besoin mesuré du bureau ${bureau.label} (${refLabel}) : plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots} (budget compteur : ${bureau.budgetRestant} ₳ restants).`
+      await logRefus({ key, bureauId: bureau.id, action, cible: refId, cibleLabel: refLabel, motif, declencheur, type: null })
+      return true
+    }
+    nom = `Renfort ${bureau.label} ${zonePart}`.slice(0, 60)
+    let hash = 2166136261
+    for (const c of `${bureau.id}|${refId}|${now}`) { hash ^= c.charCodeAt(0); hash = Math.imul(hash, 16777619) }
+    const tag = (hash >>> 0).toString(36).slice(0, 5)
+    roleLabel = `Renfort ${tag} · ${bureau.label} · ${zonePart}`.slice(0, 120)
+    direct = `Produire un livrable réel pour ${refLabel} du bureau ${bureau.label} : ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente, ${bureau.mesuresEnAttente} mesure(s) en attente.`
+    cr = await villeEdictCreate(db, env, {
+      type, nom, role: roleLabel, directive: direct, bureau: bureau.id,
+      parent: type === 'sous-agent' ? 'taizi' : null, par: 'libu_hr', tache: null, texte: direct, roleMesure: 'mission',
+    })
+  }
   await villeAutonomieSetEtat(db, key, {
     v: version, at: now, type, ok: Boolean(cr.ok), cible: cr.cible || null, raison: cr.message,
     agents: needs.agentsCount, robots: needs.robotsCount, plafondAgents: needs.capAgents, plafondRobots: needs.capRobots,
@@ -794,10 +859,11 @@ async function villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId = 
     out.refus.push(dec)
     return true
   }
-  if (type === 'robot') needs.robotsCount++
-  else needs.agentsCount++
-  let affectationId = null
-  if (mission) {
+  if (!reuseProfil) {
+    if (type === 'robot') needs.robotsCount++
+    else needs.agentsCount++
+  }
+  if (mission && !affectationId) {
     try {
       const insAff = await sql(db, 'INSERT INTO ville_autonomie_affectations(mission,agent,role,bureau,projet,motif,cycle,at,statut) VALUES(?,?,?,?,?,?,?,?,?)',
         mission.id, cr.cible, roleLabel, bureau.id, mission.projet || null, `Recrutement pour besoin mesuré · ${mission.label}`, cycleId, now, 'active').run()
@@ -811,7 +877,7 @@ async function villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId = 
     ordreId = insOrdre.meta.last_row_id
     const item = { role: cr.cible, action: 'mission', titre: ordreTitre, consigne: direct, objectif: direct, livrable: `Livrable réel de l'agent ${cr.cible} pour ${bureau.label}.` }
     await sql(db, 'UPDATE ville_edict_taches SET plan=?,distribution=? WHERE id=?', JSON.stringify([item]), JSON.stringify([cr.cible]), ordreId).run()
-    await villeEdictTrace(db, ordreId, 'libu_hr', type === 'sous-agent' ? 'creer_sous_agent' : 'creer_agent', cr.message, 1).catch(() => {})
+    await villeEdictTrace(db, ordreId, 'libu_hr', reuseProfil ? 'affecter' : (type === 'sous-agent' ? 'creer_sous_agent' : 'creer_agent'), cr.message, 1).catch(() => {})
     const equipeRoles = new Map([[cr.cible, { agent: cr.cible, bureau: bureau.id, statut: 'actif' }]])
     const chNew = await getPersonnage(db, cr.cible)
     const exec = await villeEdictMissionExecuter(db, env, { tacheId: ordreId, item, index: 0, role: cr.cible, ch: chNew, consigne: direct, texte: direct, equipeRoles, now })
@@ -831,11 +897,13 @@ async function villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId = 
   out.created.push({ type, cible: cr.cible, nom, cout: cr.cout, bureau: bureau.id, zone: refId, mesure: 'mission', roleMesure: 'mission', tache: ordreId, tache_agent: tacheAgentId, tache_agent_erreur: tacheAgentErreur, mission: mission?.id || null, livraisons: livraisonIds, budgetRestant: cr.budgetRestant, message: cr.message })
   const dec = await villeAutonomieLog(db, {
     cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: bureau.id, action,
-    cible: cr.cible, cible_label: nom, ref_mission: mission?.id || null,
-    motif: `${type === 'sous-agent' ? 'Sous-agent créé' : 'Agent recruté'} pour le besoin mesuré de ${bureau.label} : ${refLabel} · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente · coût ${cr.cout} ₳, reste ${cr.budgetRestant} ₳.${tacheAgentId ? ` Tâche agent n°${tacheAgentId} exécutée avec ${livraisonIds.length} livraison(s).` : ''}${tacheAgentErreur ? ` Commande non aboutie : ${tacheAgentErreur}.` : ''}`,
-    declencheur, avant: { agents: needs.agentsCount - 1, robots: needs.robotsCount, budgetRestant: bureau.budgetRestant + cr.cout },
+    cible: cr.cible, cible_label: nom, ref_mission: mission?.id || (reuseProfil && tacheFile ? 'file:' + tacheFile.id : null), ref_tache: reuseProfil && !mission ? (tacheFile?.tache ?? tacheFile?.id ?? null) : null,
+    motif: reuseProfil
+      ? `Profil inutilisé ${nom} affecté et mis au travail pour le besoin mesuré de ${bureau.label} : ${refLabel} · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente · coût 0 ₳, reste ${cr.budgetRestant} ₳ (aucune création neuve).${tacheAgentId ? ` Tâche agent n°${tacheAgentId} exécutée avec ${livraisonIds.length} livraison(s).` : ''}${tacheAgentErreur ? ` Commande non aboutie : ${tacheAgentErreur}.` : ''}`
+      : `${type === 'sous-agent' ? 'Sous-agent créé' : 'Agent recruté'} pour le besoin mesuré de ${bureau.label} : ${refLabel} · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente · coût ${cr.cout} ₳, reste ${cr.budgetRestant} ₳.${tacheAgentId ? ` Tâche agent n°${tacheAgentId} exécutée avec ${livraisonIds.length} livraison(s).` : ''}${tacheAgentErreur ? ` Commande non aboutie : ${tacheAgentErreur}.` : ''}`,
+    declencheur, avant: { agents: reuseProfil ? needs.agentsCount : needs.agentsCount - 1, robots: needs.robotsCount, budgetRestant: bureau.budgetRestant + cr.cout },
     apres: { cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, tache: ordreId, tache_agent: tacheAgentId, affectation: affectationId, livraisons: livraisonIds },
-    effet: { cree: true, type, cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, zone: refId, roleMesure: 'mission', mesure: 'mission', tache: ordreId, tache_agent: tacheAgentId, tache_agent_erreur: tacheAgentErreur, mission: mission?.id || null, affectation: affectationId, livraisons: livraisonIds },
+    effet: { cree: !reuseProfil, type, cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, zone: refId, roleMesure: 'mission', mesure: 'mission', tache: ordreId, tache_agent: tacheAgentId, tache_agent_erreur: tacheAgentErreur, mission: mission?.id || null, affectation: affectationId, livraisons: livraisonIds },
   })
   out.creations.push(dec)
   return true
@@ -1118,9 +1186,9 @@ async function villeAutonomieCloreBloquees(db, { cycleId = null, now = Date.now(
     const attempts = Number(attemptsRow?.n || 0)
     const escaladesRows = (await sql(db, "SELECT id FROM ville_autonomie_decisions WHERE action='escalader_jules' AND statut='escaladee' AND ref_tache=? ORDER BY id", t.id).all()).results || []
     const escaladeOuverte = Boolean(escEtat && escEtat.statut === 'ouverte' && Number(escEtat.tache) === Number(t.id))
-    // Une escalade ouverte est une attente humaine : Taizi la clôt sans attendre que
-    // les reprises automatiques soient épuisées. Un blocage sans escalade reprend son cours normal.
-    if (attempts < max && !escaladesRows.length && !escaladeOuverte) continue
+    // Tant que des reprises automatiques restent possibles, la tâche n'est pas close :
+    // une escalade ouverte ne bloque plus la reprise (elle est close par la boucle restantes).
+    if (attempts < max) continue
     const deja = await autonomieFirst(db, "SELECT id FROM ville_autonomie_decisions WHERE ref_tache=? AND action='clore_bloquee' LIMIT 1", t.id)
     if (deja && !escaladesRows.length && !escaladeOuverte) continue
     const resultats = autonomieParse(t.resultats, [])
@@ -1430,11 +1498,8 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
     const failedRoles = failed.map(r => r.role).filter(Boolean)
     const reason = failed.map(r => r.texte).filter(Boolean).join(' ; ').slice(0, 300) || String(t.rapport || '').slice(0, 300) || 'aucune trace de résultat'
     const bureau = failedRoles[0] ? roles.find(r => r.id === failedRoles[0])?.office || null : null
-    // Une escalade ouverte est une attente humaine : aucune relance automatique avant
-    // que Taizi ne la clôture réellement dans la campagne sans attente.
-    const escDec = await autonomieFirst(db, "SELECT id FROM ville_autonomie_decisions WHERE action='escalader_jules' AND statut='escaladee' AND ref_tache=? LIMIT 1", t.id)
-    const escEtat = await villeAutonomieGetEtat(db, 'escalade', null)
-    if (escDec || (escEtat && escEtat.statut === 'ouverte' && Number(escEtat.tache) === Number(t.id))) continue
+    // Une escalade ouverte n'empêche jamais une reprise automatique encore possible :
+    // seule l'épuisement réel des tentatives (attempts >= maxRetries) arrête la relance.
     if (attempts < maxRetries) {
       let redistributed = false, vers = null, de = null
       if (Array.isArray(planItems) && failedRoles.length) {

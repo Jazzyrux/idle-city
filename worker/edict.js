@@ -845,7 +845,7 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
       'robot', cible, name, office, par || 'gongbu', cost, par || 'gongbu', tache, now).run()
     await villeBudgetDebiter(db, { agent: cible, bureau: office, type: 'creation', ref: 'creation:' + cre.meta.last_row_id, tache, cout: cost, at: now, detail: 'Création robot · ' + name }).catch(() => null)
     const message = `Robot « ${name} » fabriqué par ${par || 'gongbu'} · fonction : ${fonction} · statut : actif · coût ${cost} ₳ · bureau ${b?.label || office}.`
-    return { ok: true, message, cible, cout: cost, budgetRestant: budget - spent - cost, robot: { id: cible, nom: name, fonction, statut: 'actif', cout: cost, cree_par: par || 'gongbu', bureau: office, tache, at: now } }
+    return { ok: true, message, cible, cout: cost, budgetRestant: Math.max(0, budget - spent - cost), robot: { id: cible, nom: name, fonction, statut: 'actif', cout: cost, cree_par: par || 'gongbu', bureau: office, tache, at: now } }
   }
   if (!parent && type === 'sous-agent') parent = 'taizi'
   if (parent) { const p = await getPersonnage(db, parent); if (!p) return refuse(`Parent inconnu : ${parent}.`, 404) }
@@ -887,8 +887,9 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
     await villeAddMessage(db, { channel: 'person:' + parent, personnage: parent, sender: 'libu_hr', role: 'assistant', body: `${baseName} (${type === 'sous-agent' ? 'sous-agent' : 'agent'}) enregistré par libu_hr : ${direct.slice(0, 200)}`, kind: 'sous-agent', meta: { agent: id, parent, cout: cost } }).catch(() => {})
     await sql(db, 'INSERT INTO ville_memoire(personnage,body,kind,at,source) VALUES(?,?,?,?,?)', parent, `Sous-agent créé : ${baseName} (${id}) — ${direct.slice(0, 200)}`, 'longue', now, 'libu_hr').run()
   }
-  const message = `${type === 'sous-agent' ? 'Sous-agent' : 'Agent'} « ${baseName} » enregistré par libu_hr (id ${id}, bureau ${b?.label || office}${parent ? ', parent ' + parent : ''}) · coût ${cost} ₳ · reste ${budget - spent - cost} ₳ sur le bureau.`
-  return { ok: true, message, cible: id, cout: cost, budgetRestant: budget - spent - cost, agent: { id, name: baseName, role: data.role, office, parent: parent || null, directive: direct } }
+  const reste = Math.max(0, budget - spent - cost)
+  const message = `${type === 'sous-agent' ? 'Sous-agent' : 'Agent'} « ${baseName} » enregistré par libu_hr (id ${id}, bureau ${b?.label || office}${parent ? ', parent ' + parent : ''}) · coût ${cost} ₳ · reste ${reste} ₳ sur le bureau.`
+  return { ok: true, message, cible: id, cout: cost, budgetRestant: reste, agent: { id, name: baseName, role: data.role, office, parent: parent || null, directive: direct } }
 }
 
 async function villeEdictExecuteCreation(db, env, { item, tacheId, par, texte }) {

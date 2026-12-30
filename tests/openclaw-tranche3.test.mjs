@@ -261,13 +261,14 @@ test('OpenClaw · moteur multi-outils, sessions isolées, file et réessai, mém
     assert.match(prodFile, new RegExp('Première trace : exécution n°' + fail.execution_id))
     assert.match(prodFile, /dernière exécution n°\d+/)
 
-    // Mémoire active : le souvenir d'une exécution est relu au tour suivant avec sa provenance.
+    // Mémoire active : dans la même session, le souvenir d'une exécution est relu au tour suivant avec sa provenance.
     const marqueMemo = 'SOUVENIR-OC-' + Date.now()
-    const tour1 = await oc.villeOpenClawMoteur(f.DB, f.env, { agent: 'libu', question: `Retiens ${marqueMemo} pour le tour suivant.`, outils: ['observations'], memoire: true, canal: 'memoire' })
+    const sessionMemo = 'memoire-libu-' + Date.now()
+    const tour1 = await oc.villeOpenClawMoteur(f.DB, f.env, { agent: 'libu', question: `Retiens ${marqueMemo} pour le tour suivant.`, outils: ['observations'], memoire: true, canal: 'memoire', session: sessionMemo })
     assert.equal(tour1.ok, true)
     assert.ok(tour1.memoire_ecrite?.id, 'souvenir écrit en base')
     assert.match(tour1.memoire_ecrite.provenance, new RegExp('session:' + tour1.session))
-    const tour2 = await oc.villeOpenClawMoteur(f.DB, f.env, { agent: 'libu', question: 'Rappelle le souvenir du tour précédent.', outils: ['documents'], memoire: true, canal: 'memoire' })
+    const tour2 = await oc.villeOpenClawMoteur(f.DB, f.env, { agent: 'libu', question: 'Rappelle le souvenir du tour précédent.', outils: ['documents'], memoire: true, canal: 'memoire', session: sessionMemo })
     assert.equal(tour2.ok, true)
     const relu = tour2.memoire_lue.find(m => m.id === tour1.memoire_ecrite.id)
     assert.ok(relu, 'souvenir relu au tour suivant')

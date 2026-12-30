@@ -369,7 +369,7 @@ async function villeModel(env, ch, history, question, context, opts = {}) {
       ? 'Réponds en Markdown structuré et complet, sans JSON, sans inventer de fait ni de chiffre.'
       : 'Réponds en français, brièvement, en texte simple, sans JSON et sans balises Markdown, sans inventer de chiffre.'
     const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} ${format} Tiens compte de l'historique et cite les résultats réels des outils fournis.\n\n` + lines.join('\n')
-    const gwOpts = { session: 'ville-' + ch.id, agent: ch.id }
+    const gwOpts = { session: opts.session || ('ville-' + ch.id), agent: ch.id }
     if (Number.isFinite(Number(opts.maxTokens)) && Number(opts.maxTokens) > 0) gwOpts.maxTokens = Number(opts.maxTokens)
     let r
     try { r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], gwOpts) }
@@ -404,20 +404,25 @@ async function villeModel(env, ch, history, question, context, opts = {}) {
   throw Object.assign(Error('Aucun modèle configuré sur ce serveur'), { status: 503 })
 }
 
-async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) {
+async function villeRespond(db, env, ch, channel, text, { kind = 'chat', conversation = null, session: sessionOpt = null, tache = null, livraison = null } = {}) {
   // Aucune permission, aucun budget, aucune approbation ne bloque une demande de Jules :
   // l'agent exécute réellement la demande avec ses outils et rend le résultat dans le fil.
+  const suffixeConv = String(channel || '').startsWith('person:' + ch.id + ':') ? String(channel).slice(('person:' + ch.id + ':').length) : ''
+  const conv = villeOpenClawConvKey(conversation ?? suffixeConv) || null
+  const sessionChoisie = sessionOpt || villeOpenClawSessionId(ch.id, conv)
+  // Le contexte est relu depuis la base pour CE canal (jamais depuis une variable globale).
   const allHistory = await villeHistory(db, channel, 12)
   // Le message en cours est déjà stocké : on ne le renvoie pas une seconde fois comme historique.
   const history = allHistory.length && allHistory.at(-1).role === 'user' && allHistory.at(-1).body === text ? allHistory.slice(0, -1) : allHistory
   const started = Date.now()
   try {
-    let modelAnswer = '', model = ch.model || 'auto', reasoning = '', toolsTrace = [], session = 'ville-' + ch.id, competences = [], contextUsed = false, engine = null, memoireLue = [], memoireCitee = []
+    let modelAnswer = '', model = ch.model || 'auto', reasoning = '', toolsTrace = [], session = sessionChoisie, competences = [], contextUsed = false, engine = null, memoireLue = [], memoireCitee = []
     let toolRun = { tools: [], refusals: [], facts: [] }
     if (env?.GATEWAY && typeof villeOcAgentBoucle === 'function') {
       // Moteur OpenClaw réel : modèle + appels d'outils (fichiers, commandes, web, mémoire, sous-agents).
       // File d'attente par agent : deux messages rapprochés passent tous les deux, dans l'ordre.
-      const lancer = () => villeOcAgentBoucle(db, env, ch, { question: text, history, channel, session, maxEtapes: 8 })
+      // Chaque conversation a sa session : le contexte et la mémoire ne débordent pas d'un fil à l'autre.
+      const lancer = () => villeOcAgentBoucle(db, env, ch, { question: text, history, channel, session: sessionChoisie, conversation: conv, tache, livraison, maxEtapes: 8 })
       const r = typeof villeOcEnFile === 'function' ? await villeOcEnFile('agent:' + ch.id, lancer) : await lancer()
       engine = { ...(r.engine || {}) }
       if (r.file) engine.file = r.file
@@ -431,14 +436,14 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
       const baseContext = await villeContext(db, env, ch)
       toolRun = await villeRunTools(db, env, ch, text, channel)
       const context = [toolRun.facts.join('\n'), baseContext].filter(Boolean).join('\n')
-      const res = await villeModel(env, ch, history, text, context)
+      const res = await villeModel(env, ch, history, text, context, { session: sessionChoisie })
       modelAnswer = res.text; model = res.model; reasoning = res.reasoning || ''; contextUsed = Boolean(context)
       toolsTrace = toolRun.tools || []
       for (const refusal of toolRun.refusals) if (!String(modelAnswer).toLowerCase().includes('refus')) modelAnswer += '\n\n' + refusal
     }
     let answer = villeMessageText(modelAnswer, 8000)
     if (!answer && toolsTrace.length) answer = `Outils exécutés : ${toolsTrace.map(t => `${t.outil} → ${t.resume}`).join(' | ')}`
-    const meta = { contextUsed, tools: toolsTrace, session, ...(competences.length ? { competences } : {}), ...(reasoning ? { reasoning } : {}), ...(engine ? { engine, memoire_lue: memoireLue, memoire_citee: memoireCitee } : {}) }
+    const meta = { contextUsed, tools: toolsTrace, session, ...(conv ? { conversation: conv } : {}), ...(competences.length ? { competences } : {}), ...(reasoning ? { reasoning } : {}), ...(engine ? { engine, memoire_lue: memoireLue, memoire_citee: memoireCitee } : {}) }
     let msg
     try {
       msg = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: answer, kind, model, meta })
@@ -450,10 +455,26 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
     try { stored = await sql(db, 'SELECT id,channel,role,kind,model FROM ville_messages WHERE id=?', msg.id).first() } catch {}
     if (!stored || stored.channel !== channel || stored.role !== 'assistant') throw Error('Réponse du modèle non enregistrée dans le fil')
     const exModele = await villeBudgetEnregistrerExecution(db, {
-      personnage: ch.id, kind: 'modele', tool: model, input: { question: text.slice(0, 300), modele: model },
+      personnage: ch.id, kind: 'modele', tool: model, input: { question: text.slice(0, 300), modele: model, session }, 
       output: answer.slice(0, 900), ok: true, at: started, ms: Date.now() - started, bureau: ch.office || null, facturer: true,
       detail: 'réponse modèle',
     }).catch(() => null)
+    // Trace de session : modèle, dernier message et coût réel cumulé (lus par l'écran).
+    try {
+      const fin = Date.now(), coutEx = Number(exModele?.cout) || 0
+      const avantS = await sql(db, 'SELECT id FROM ville_openclaw_sessions WHERE id=?', session).first()
+      if (avantS) {
+        await sql(db, 'UPDATE ville_openclaw_sessions SET cout=COALESCE(cout,0)+?, modele=?, dernier_message=?, fin=?, ms=?, statut=?, conversation=COALESCE(conversation, ?) WHERE id=?',
+          coutEx, model || null, answer.slice(0, 600), fin, Math.max(0, fin - started), 'termine', conv, session).run()
+      } else {
+        await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative,modele,dernier_message,conversation)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)`,
+          session, ch.id, String(channel).slice(0, 60), text.slice(0, 600),
+          JSON.stringify({ session, agent: ch.id, conversation: conv, question: text, channel }).slice(0, 2000),
+          JSON.stringify({ ok: true, texte: answer.slice(0, 1200), source: env?.GATEWAY ? 'moteur' : 'modele' }).slice(0, 4000),
+          'termine', started, fin, Math.max(0, fin - started), coutEx, model || null, answer.slice(0, 600), conv).run()
+      }
+    } catch {}
     // La mémoire et l'activité ne doivent pas transformer une réponse déjà écrite en échec.
     await villeRemember(db, ch.id, `Échange : ${text.slice(0, 160)} → ${answer.slice(0, 240)}`, 'courte', 'chat:' + channel).catch(() => null)
     const at = Date.now()
@@ -461,7 +482,7 @@ async function villeRespond(db, env, ch, channel, text, { kind = 'chat' } = {}) 
       await sql(db, 'UPDATE ville_personnages SET data=?,updated=? WHERE id=?',
         JSON.stringify({ ...ch, status: 'done', lastAt: at, lastExecutionAt: at, lastAction: 'Chat · ' + String(text).slice(0, 80), lastOk: 1, lastResult: answer.slice(0, 200), history: [{ at, kind: 'chat', question: text.slice(0, 160), answer: answer.slice(0, 200), ok: true }, ...(ch.history || [])].slice(0, 30) }), at, ch.id).run()
     } catch {}
-    return { ok: true, message: msg, cout: exModele?.cout ?? null }
+    return { ok: true, message: msg, cout: exModele?.cout ?? null, session, conversation: conv }
   } catch (error) {
     const message = villeMessageText(error?.message || error, 240)
     await villeBudgetEnregistrerExecution(db, {
@@ -484,11 +505,19 @@ async function villeChat(db, env, body) {
   const text = String(body?.text || '').trim()
   if (!text || text.length > 1500) return { status: 400, body: { error: 'Message vide ou trop long (1500 caractères maximum)' } }
   const chars = await getPersonnages(db)
-  const channel = String(body?.channel || (body?.personnage ? 'person:' + body.personnage : '')).trim()
-  if (!channel) return { status: 400, body: { error: 'Canal manquant' } }
+  const channelBrut = String(body?.channel || (body?.personnage ? 'person:' + body.personnage : '')).trim()
+  if (!channelBrut) return { status: 400, body: { error: 'Canal manquant' } }
 
-  if (channel.startsWith('person:')) {
-    const id = channel.slice(7)
+  if (channelBrut.startsWith('person:')) {
+    const morceaux = channelBrut.slice(7).split(':')
+    const id = morceaux[0]
+    const convBrut = body?.conversation ?? body?.thread ?? body?.session ?? body?.chat_id ?? morceaux.slice(1).join(':') ?? ''
+    const convKey = villeOpenClawConvKey(convBrut)
+    const conversation = convKey || null
+    // Deux conversations du même agent = deux canaux et deux sessions isolés.
+    const channel = 'person:' + id + (conversation ? ':' + conversation : '')
+    const tacheBody = body?.tache ?? null
+    const livraisonBody = body?.livraison ?? null
     const ch = chars.find(c => c.id === id)
     if (!ch) return { status: 404, body: { error: 'Personnage inconnu' } }
     // Routines OpenClaw : créer, voir, mettre en pause, reprendre, lancer ou supprimer depuis le chat.
@@ -519,14 +548,15 @@ async function villeChat(db, env, body) {
       const messages = await villeHistory(db, channel, 4)
       return { status: 200, body: { ok: true, output: result.output, messages } }
     }
-    const result = await villeRespond(db, env, ch, channel, text)
+    const result = await villeRespond(db, env, ch, channel, text, { conversation, tache: tacheBody, livraison: livraisonBody })
     const messages = await villeHistory(db, channel, 4)
     if (!result.ok) return { status: result.status, body: { ok: false, error: result.error, budget_bloque: Boolean(result.budget_bloque), messages } }
-    return { status: 200, body: { ok: true, message: result.message, cout: result.cout ?? null, messages } }
+    return { status: 200, body: { ok: true, message: result.message, cout: result.cout ?? null, messages, session: result.session || null, conversation: result.conversation || null } }
   }
 
   // Canal de groupe : mention @Nom ou chef du bureau par défaut.
-  const canal = await sql(db, 'SELECT * FROM ville_canaux WHERE id=?', channel).first()
+  const channelGroupe = channelBrut
+  const canal = await sql(db, 'SELECT * FROM ville_canaux WHERE id=?', channelGroupe).first()
   if (!canal) return { status: 404, body: { error: 'Canal inconnu' } }
   const memberIds = JSON.parse(canal.members || '[]')
   const members = chars.filter(c => memberIds.includes(c.id))
@@ -537,13 +567,13 @@ async function villeChat(db, env, body) {
   }
   responders = responders.slice(0, 3)
   if (!responders.length) return { status: 400, body: { error: 'Aucun membre dans ce canal' } }
-  await villeAddMessage(db, { channel, personnage: null, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
+  await villeAddMessage(db, { channel: channelGroupe, personnage: null, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
   const replies = []
   for (const ch of responders) {
-    const r = await villeRespond(db, env, ch, channel, text, { kind: 'groupe' })
+    const r = await villeRespond(db, env, ch, channelGroupe, text, { kind: 'groupe' })
     if (r.ok) replies.push(r.message)
   }
-  const messages = await villeHistory(db, channel, 12)
+  const messages = await villeHistory(db, channelGroupe, 12)
   if (!replies.length) return { status: 502, body: { error: 'Aucune réponse du modèle', messages, replies: responders.map(c => c.id) } }
   return { status: 200, body: { ok: true, replies, messages } }
 }
@@ -644,7 +674,7 @@ async function villeApi(req, env, url) {
       const routines = typeof villeOpenClawRoutinesVue === 'function' ? await villeOpenClawRoutinesVue(db, { runs: 8 }).catch(() => ({ routines: [], runs: [] })) : { routines: [], runs: [] }
       return VILLE_JSON({ taches: tasks, approbations: approvals, routines: routines.routines || [], routines_runs: routines.runs || [] })
     }
-    { const starnet = await villeStarnetGet(db, pathname, env); if (starnet) return VILLE_JSON(starnet) }
+    { const starnet = await villeStarnetGet(db, pathname, env, url); if (starnet) return VILLE_JSON(starnet) }
     if (pathname === '/executions') {
       const executions = (await sql(db, 'SELECT * FROM ville_executions ORDER BY id DESC LIMIT 100').all()).results.map(e => ({ ...e, input: e.input ? JSON.parse(e.input) : null }))
       const livrables = (await sql(db, 'SELECT id,at,personnage,bureau,connector,query,summary,rows,run_id,file FROM ville_outputs ORDER BY id DESC LIMIT 50').all()).results

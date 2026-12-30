@@ -104,8 +104,8 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'recherche_web', description: 'Chercher réellement sur le web et renvoyer les titres, adresses et extraits trouvés.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Mots-clés de recherche.' } }, required: ['requete'] } } },
     { type: 'function', function: { name: 'lire_page', description: 'Ouvrir une page web réelle (http/https public) et en extraire le titre et le texte lisible.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Adresse http(s) publique.' }, limite: { type: 'integer', description: 'Nombre maximum de caractères (défaut 4000).' } }, required: ['url'] } } },
     { type: 'function', function: { name: 'navigateur_ouvrir', description: 'Ouvrir une page dans un vrai navigateur headless Chromium (Playwright), attendre son rendu, puis extraire le titre et le texte visible ou le contenu d’un sélecteur CSS.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Adresse http(s) publique à ouvrir.' }, selecteur: { type: 'string', description: 'Sélecteur CSS facultatif, ex. #resultat ou main' }, limite: { type: 'integer', description: 'Nombre maximum de caractères renvoyés (défaut 4000).' } }, required: ['url'] } } },
-    { type: 'function', function: { name: 'memoire_ecrire', description: 'Enregistrer un souvenir durable pour cet agent.', parameters: { type: 'object', properties: { texte: { type: 'string', description: 'Information à retenir.' } }, required: ['texte'] } } },
-    { type: 'function', function: { name: 'memoire_lire', description: 'Relire les souvenirs de l’agent, filtrés par mots-clés si fournis.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Mots-clés facultatifs.' } } } } },
+    { type: 'function', function: { name: 'memoire_ecrire', description: 'Enregistrer un souvenir durable pour cet agent avec sa provenance réelle (session courante, tâche et livraison si connues).', parameters: { type: 'object', properties: { texte: { type: 'string', description: 'Information à retenir.' }, tache: { type: 'string', description: 'Numéro de tâche réelle liée (facultatif).' }, livraison: { type: 'string', description: 'Numéro de livraison réelle liée (facultatif).' } }, required: ['texte'] } } },
+    { type: 'function', function: { name: 'memoire_lire', description: 'Relire les souvenirs de l’agent par le sens (même conversation et souvenirs durables), avec leur provenance.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Question ou mots-clés facultatifs.' } } } } },
     { type: 'function', function: { name: 'sous_agent', description: 'Confier une mission à un autre agent (sous-agent réel) et recevoir sa réponse.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant d’un agent de la ville (facultatif).' }, mission: { type: 'string', description: 'Demande précise confiée au sous-agent.' } }, required: ['mission'] } } },
     { type: 'function', function: { name: 'competence', description: 'Invoquer une compétence réelle du catalogue OpenClaw et recevoir son instruction réelle avant d’agir.', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code de la compétence : ' + (typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue().map(c => c.code).join(', ') : 'fichiers, code, web, memoire') } }, required: ['code'] } } },
     { type: 'function', function: { name: 'workflow', description: 'Exécuter un workflow réel de plusieurs outils tracés (ex. etat_projet : lit package.json et liste la racine).', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code du workflow : ' + (typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef().map(w => w.code).join(', ') : 'etat_projet') } }, required: ['code'] } } },
@@ -295,18 +295,33 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
   if (nom === 'memoire_ecrire') {
     const texte = String(args?.texte || '').trim().slice(0, 800)
     if (!texte) throw Error('Souvenir vide.')
+    const tacheBrute = args?.tache ?? ctx.tache ?? null
+    const livraisonBrute = args?.livraison ?? ctx.livraison ?? null
+    let tache = tacheBrute != null && String(tacheBrute).trim() ? String(tacheBrute).trim().slice(0, 40) : null
+    let livraison = livraisonBrute != null && String(livraisonBrute).trim() ? String(livraisonBrute).trim().slice(0, 40) : null
+    // Une provenance n'est retenue que si l'objet réel existe en base ; sinon « — ».
+    if (tache && !(await villeOcIdReel(db, 'edict', tache) || await villeOcIdReel(db, 'taches_agents', tache))) tache = null
+    if (livraison && !(await villeOcIdReel(db, 'livraisons', livraison))) livraison = null
+    const sess = ctx.session || null
+    const provenance = `session:${sess || '—'} · tâche:${tache || '—'} · livraison:${livraison || '—'} · outil:memoire_ecrire`
     await villeRemember(db, ch.id, texte, 'longue', 'outil:memoire')
-    try {
-      await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,at) VALUES(?,?,?,?,?,?)',
-        ch.id, ctx.session || null, null, texte, 'outil:memoire_ecrire', Date.now()).run()
-    } catch {}
-    return { ok: true, resume: `souvenir enregistré (${texte.length} caractères)`, sortie: 'Souvenir enregistré : ' + texte }
+    const ins = await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,tache,livraison,at) VALUES(?,?,?,?,?,?,?,?)',
+      ch.id, sess, null, texte, provenance, tache, livraison, Date.now()).run()
+    return { ok: true, resume: `souvenir n°${ins.meta.last_row_id} enregistré (${texte.length} caractères, provenance session:${sess || '—'} · tâche:${tache || '—'} · livraison:${livraison || '—'})`, sortie: `Souvenir enregistré : ${texte}` }
   }
   if (nom === 'memoire_lire') {
-    const q = String(args?.requete || '').trim().toLowerCase()
-    const rows = await villeMemory(db, ch.id, 40)
-    const hits = q ? rows.filter(m => String(m.body || '').toLowerCase().includes(q)) : rows
-    return { ok: true, resume: `${hits.length} souvenir(s) relus`, sortie: hits.slice(0, 12).map(m => `- ${m.body}`).join('\n') || 'Aucun souvenir enregistré.' }
+    const q = String(args?.requete || '').trim()
+    let hits = []
+    if (q) hits = await villeOcMemoirePertinente(db, ch, q, { session: ctx.session || null })
+    else {
+      const same = (await sql(db, 'SELECT id,contenu,provenance,session,tache,livraison,at FROM ville_openclaw_memoire WHERE agent=? AND (session=? OR session IS NULL) ORDER BY id DESC LIMIT 12', ch.id, ctx.session || null).all()).results || []
+      const durable = (await sql(db, "SELECT id,body,source,at FROM ville_memoire WHERE personnage=? AND kind IN ('longue','openclaw') AND COALESCE(source,'') NOT LIKE 'chat:%' AND COALESCE(source,'') NOT LIKE 'webchat:%' ORDER BY id DESC LIMIT 12", ch.id).all()).results || []
+      const vus = new Set()
+      for (const m of same) { const k = String(m.contenu || '').slice(0, 120); if (!k || vus.has(k)) continue; vus.add(k); hits.push({ ref: 'oc-' + m.id, contenu: m.contenu, provenance: m.provenance, session: m.session, tache: m.tache, livraison: m.livraison, at: m.at, score: 1 }) }
+      for (const m of durable) { const k = String(m.body || '').slice(0, 120); if (!k || vus.has(k)) continue; vus.add(k); hits.push({ ref: 'ville-' + m.id, contenu: m.body, provenance: m.source || '—', at: m.at, score: 0 }) }
+      hits = hits.slice(0, 12)
+    }
+    return { ok: true, resume: `${hits.length} souvenir(s) relus`, sortie: hits.slice(0, 12).map(m => `- [souvenir ${m.ref}] ${m.contenu}`).join('\n') || 'Aucun souvenir enregistré.' }
   }
   if (nom === 'sous_agent') {
     if ((ctx.profondeur || 0) >= 1) throw Error('Profondeur de sous-agents limitée à 1.')
@@ -318,9 +333,39 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     const cible = (demande && (chars.find(c => c.id === demande || String(c.name || '').toLowerCase() === demande))) || actifs.sort((a, b) => String(a.id) === 'taizi' ? -1 : String(b.id) === 'taizi' ? 1 : 0)[0]
     if (!cible) throw Error('Aucun autre agent disponible pour déléguer.')
     const session = `sous-${ch.id}-${cible.id}-${Date.now()}`
-    const r = await villeOcAgentBoucle(db, env, cible, { question: mission, history: [], channel: ctx.channel || ('person:' + ch.id), session, profondeur: (ctx.profondeur || 0) + 1, sousAgent: true })
-    if (!r.ok) throw Error(r.error || 'Le sous-agent a échoué.')
-    return { ok: true, resume: `sous-agent ${cible.name || cible.id} · ${r.tools?.length || 0} outil(s) · ${(r.text || '').slice(0, 120)}`, sortie: `Réponse de ${cible.name || cible.id} : ${r.text || ''}` }
+    const debut = Date.now()
+    let r = null, erreurSous = null
+    try {
+      // Contexte séparé : historique vide, session propre, aucune mémoire du parent.
+      r = await villeOcAgentBoucle(db, env, cible, { question: mission, history: [], channel: ctx.channel || ('person:' + ch.id), session, profondeur: (ctx.profondeur || 0) + 1, sousAgent: true, tache: args?.tache ?? ctx.tache ?? null, livraison: args?.livraison ?? ctx.livraison ?? null })
+    } catch (e) { erreurSous = String(e?.message || e).slice(0, 240) }
+    const fin = Date.now()
+    let exEnfant = null
+    if (r) {
+      try {
+        exEnfant = await villeBudgetEnregistrerExecution(db, {
+          personnage: cible.id, kind: 'modele', tool: r.model || cible.model || 'auto',
+          input: { question: mission.slice(0, 300), session, parent: ch.id, sous_agent: true },
+          output: String(r.ok ? r.text : (r.error || '')).slice(0, 900), ok: Boolean(r.ok), at: debut, ms: Math.max(0, fin - debut),
+          bureau: cible.office || null, facturer: Boolean(r.ok), detail: `sous-agent de ${ch.id}`,
+        }).catch(() => null)
+      } catch { exEnfant = null }
+    }
+    const tacheBrute = args?.tache ?? ctx.tache ?? null
+    let tache = tacheBrute != null && String(tacheBrute).trim() ? String(tacheBrute).trim().slice(0, 40) : null
+    if (tache && !(await villeOcIdReel(db, 'edict', tache) || await villeOcIdReel(db, 'taches_agents', tache))) tache = null
+    const cout = Number(exEnfant?.cout) || 0
+    if (exEnfant?.id) { try { await sql(db, 'UPDATE ville_openclaw_sessions SET cout=COALESCE(cout,0)+?, modele=COALESCE(modele,?) WHERE id=?', cout, r?.model || cible.model || null, session).run() } catch {} }
+    const okSous = Boolean(r?.ok)
+    const resultat = String(okSous ? (r.text || '') : (erreurSous || r?.error || 'échec du sous-agent')).slice(0, 1200)
+    let delId = null
+    try {
+      const insD = await sql(db, 'INSERT INTO ville_openclaw_delegations(parent,enfant,session_parent,session_enfant,tache,mission,resultat,statut,cout,execution_enfant_id,at,fin,ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        ch.id, cible.id, ctx.session || null, session, tache, mission.slice(0, 1200), resultat, okSous ? 'termine' : 'echec', cout, exEnfant?.id ?? null, debut, fin, Math.max(0, fin - debut)).run()
+      delId = insD.meta.last_row_id
+    } catch {}
+    if (!okSous) throw Error((erreurSous || r?.error || 'Le sous-agent a échoué.') + (delId ? ` (délégation n°${delId} tracée en échec)` : ''))
+    return { ok: true, resume: `sous-agent ${cible.name || cible.id} · ${r.tools?.length || 0} outil(s) · ${cout} ₳ · ${resultat.slice(0, 120)}`, sortie: `Réponse de ${cible.name || cible.id} : ${r.text || ''}` }
   }
   if (nom === 'git_livrer') {
     if (typeof villeGitMissionPublier !== 'function') throw Error('Accès git GitHub indisponible dans ce runtime.')
@@ -424,36 +469,32 @@ async function villeOcAgentOutil(db, env, ch, nom, args, ctx = {}) {
   return { ok, sortie, resume: resume.slice(0, 400), ms, execution_id: executionId, etape_id: etapeId, ...(sousOutils ? { sous_outils: sousOutils } : {}) }
 }
 
-// Mémoire : seuls les souvenirs durables et réellement liés à la question sont rappelés.
-const VILLE_OC_MOTS_VIDES = new Set(['quelle', 'quel', 'quels', 'quelles', 'comment', 'pourquoi', 'quand', 'combien', 'est', 'sont', 'avec', 'pour', 'dans', 'cette', 'plus', 'mais', 'comme', 'faire', 'fait', 'faut', 'veux', 'peux', 'suis', 'tout', 'tous', 'toute', 'toutes', 'bien', 'merci', 'bonjour', 'salut', 'hello', 'quoi', 'votre', 'nous', 'vous', 'elle', 'ils', 'elles', 'avez', 'etait', 'etre', 'avoir', 'aussi', 'alors', 'donc', 'dont', 'sans', 'sous', 'entre', 'apres', 'avant', 'demain', 'aujourd', 'maintenant', 'celui', 'celle', 'cela', 'ceci', 'leur', 'leurs', 'mes', 'tes', 'ses', 'nos', 'vos', 'mon', 'ton', 'son', 'une', 'des', 'les', 'aux', 'par', 'sur', 'que', 'qui', 'ne', 'pas', 'ici', 'alors'])
-function villeOcSansAccent(texte) {
-  return String(texte || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-}
-function villeOcMotsCles(texte) {
-  return [...new Set(villeOcSansAccent(texte).match(/[a-z0-9]{4,}/g) || [])].filter(m => !VILLE_OC_MOTS_VIDES.has(m))
-}
-function villeOcMemoireScore(question, contenu) {
-  const mots = villeOcMotsCles(question)
-  if (!mots.length) return 0
-  const cible = villeOcSansAccent(contenu)
-  return mots.filter(m => cible.includes(m)).length
-}
-async function villeOcMemoirePertinente(db, ch, question) {
+// Mémoire : seuls les souvenirs de la même conversation (ou les souvenirs durables
+// explicites) et réellement liés à la question par le sens sont rappelés.
+async function villeOcMemoirePertinente(db, ch, question, { session = null } = {}) {
   let oc = [], ville = []
-  try { oc = (await sql(db, "SELECT id,contenu,at FROM ville_openclaw_memoire WHERE agent=? AND COALESCE(provenance,'') NOT LIKE 'session:%' AND COALESCE(provenance,'') NOT LIKE 'hook:%' ORDER BY id DESC LIMIT 40", ch.id).all()).results || [] } catch {}
-  try { ville = (await sql(db, "SELECT id,body,at FROM ville_memoire WHERE personnage=? AND (kind IN ('longue','openclaw') OR source='proprietaire' OR source LIKE 'outil:memoire%') AND COALESCE(source,'') NOT LIKE 'chat:%' AND COALESCE(source,'') NOT LIKE 'webchat:%' ORDER BY id DESC LIMIT 40", ch.id).all()).results || [] } catch {}
+  try {
+    oc = session
+      ? (await sql(db, "SELECT id,contenu,provenance,tache,livraison,session,at FROM ville_openclaw_memoire WHERE agent=? AND (session=? OR session IS NULL) AND COALESCE(provenance,'') NOT LIKE 'hook:%' ORDER BY id DESC LIMIT 80", ch.id, session).all()).results || []
+      : (await sql(db, "SELECT id,contenu,provenance,tache,livraison,session,at FROM ville_openclaw_memoire WHERE agent=? AND COALESCE(provenance,'') NOT LIKE 'hook:%' ORDER BY id DESC LIMIT 80", ch.id).all()).results || []
+  } catch {}
+  // Les souvenirs écrits par l'outil memoire_ecrire restent dans la conversation (table OpenClaw
+  // scopée session) ; seuls les souvenirs durables du propriétaire ou du moteur sont globaux.
+  try { ville = (await sql(db, "SELECT id,body,source,at FROM ville_memoire WHERE personnage=? AND (source='proprietaire' OR (kind IN ('longue','openclaw') AND COALESCE(source,'') NOT LIKE 'outil:memoire%')) AND COALESCE(source,'') NOT LIKE 'chat:%' AND COALESCE(source,'') NOT LIKE 'webchat:%' ORDER BY id DESC LIMIT 60", ch.id).all()).results || [] } catch {}
   const vus = new Set(), candidats = []
   const ajouter = (m, ref, source, texte, at) => {
     const t = String(texte || '').trim()
     const cle = villeOcSansAccent(t).slice(0, 120)
     if (!t || vus.has(cle)) return
     vus.add(cle)
-    candidats.push({ ref, id: m.id, source, contenu: t, at: Number(at) || 0 })
+    candidats.push({ ref, id: m.id, source, contenu: t, provenance: m.provenance || null, session: m.session || null, tache: m.tache ?? null, livraison: m.livraison ?? null, at: Number(at) || 0 })
   }
   for (const m of oc) ajouter(m, 'oc-' + m.id, 'openclaw', m.contenu, m.at)
   for (const m of ville) ajouter(m, 'ville-' + m.id, 'ville', m.body, m.at)
-  return candidats.map(m => ({ ...m, score: villeOcMemoireScore(question, m.contenu) }))
-    .filter(m => m.score > 0)
+  return candidats.map(m => {
+    const r = villeOcRechercheParSens(question, m.contenu)
+    return { ...m, score: r.score }
+  }).filter(m => m.score >= 1)
     .sort((a, b) => b.score - a.score || b.at - a.at)
     .slice(0, 2)
 }
@@ -562,11 +603,15 @@ async function villeOcModele(env, ch, messages, { session, tools = null, engine 
 
 // Boucle d'agent : modèle → appels d'outils réels → résultats → réponse finale.
 // `session` est stable par agent pour le fil courant (sessions isolées par agent).
-async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel = '', session = null, profondeur = 0, sousAgent = false, maxEtapes = 8 } = {}) {
+async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel = '', session = null, profondeur = 0, sousAgent = false, maxEtapes = 8, conversation = null, tache = null, livraison = null } = {}) {
   try { if (typeof villeOpenClawEnsure === 'function') await villeOpenClawEnsure(db) } catch {}
   const q = String(question || '').trim()
   if (!q) return { ok: false, status: 400, error: 'Message vide.' }
   const sess = String(session || ('ville-' + ch.id)).slice(0, 120)
+  let tacheValide = tache != null && String(tache).trim() ? String(tache).trim().slice(0, 40) : null
+  let livraisonValide = livraison != null && String(livraison).trim() ? String(livraison).trim().slice(0, 40) : null
+  if (tacheValide && !(await villeOcIdReel(db, 'edict', tacheValide) || await villeOcIdReel(db, 'taches_agents', tacheValide))) tacheValide = null
+  if (livraisonValide && !(await villeOcIdReel(db, 'livraisons', livraisonValide))) livraisonValide = null
   const dossier = villeOcDossierAgent(ch)
   const competences = villeOcCompetences(q)
   const schemas = villeOcAgentSchemas().filter(s => {
@@ -601,7 +646,7 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
     }
   } catch {}
   const baseContext = await villeContext(db, env, ch).catch(() => '')
-  const memoireOc = await villeOcMemoirePertinente(db, ch, q)
+  const memoireOc = await villeOcMemoirePertinente(db, ch, q, { session: sess })
   const lignes = []
   lignes.push(`Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament || '—'} Façon de parler : ${ch.speech || '—'} Consigne : ${ch.instruction || '—'}`)
   lignes.push(`Date : ${new Date().toISOString()}. Dossier de travail de l’agent : ${dossier}. Racine du projet : ${villeOcRacine()}.`)
@@ -621,6 +666,7 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   lignes.push('Message du propriétaire : ' + q)
   const messages = [{ role: 'user', content: lignes.join('\n').slice(-9000) }]
   const trace = []
+  const execCtx = { session: sess, channel, profondeur, question: q, tache: tacheValide, livraison: livraisonValide, conversation }
   let model = ch.model || 'auto', reasoning = '', premierModeleRendu = null
   let texteFinal = ''
   let finalSansOutils = null
@@ -669,7 +715,11 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
           messages.push({ role: 'tool', tool_call_id: String(call.id || ('appel-invalide-' + etape)), name: nom || 'outil', content: 'Erreur de validation (aucune action exécutée) : ' + erreurArgs })
           continue
         }
-        const res = await villeOcAgentOutil(db, env, ch, nom, args, { session: sess, channel, profondeur, question: q })
+        const res = await villeOcAgentOutil(db, env, ch, nom, args, execCtx)
+        if (nom === 'mission_router' && res.ok) {
+          const mt = String(res.resume || '').match(/t[aâ]che r[eé]elle n[°\s]*(\d+)/i)
+          if (mt && !tacheValide) { tacheValide = mt[1]; execCtx.tache = mt[1] }
+        }
         trace.push({ outil: nom, args: villeOcArgsTrace(args), ok: res.ok, resume: res.resume, ms: res.ms, execution_id: res.execution_id, etape_id: res.etape_id })
         if (Array.isArray(res.sous_outils)) {
           for (const so of res.sous_outils) trace.push({ outil: so.outil, args: so.args || {}, ok: so.ok, resume: so.resume, ms: so.ms, execution_id: so.execution_id, etape_id: so.etape_id, via: nom })
@@ -742,25 +792,27 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
     }
   }
   const duree = Math.max(0, Date.now() - started)
+  const finBoucle = Date.now()
   try {
-    await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)
+    await sql(db, `INSERT INTO ville_openclaw_sessions(id,agent,canal,question,contexte,resultat,statut,at,fin,ms,cout,retry_de,tentative,modele,dernier_message,conversation)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)
       ON CONFLICT(id) DO UPDATE SET agent=excluded.agent,canal=excluded.canal,question=excluded.question,contexte=excluded.contexte,resultat=excluded.resultat,
-        statut=excluded.statut,at=excluded.at,fin=excluded.fin,ms=excluded.ms,cout=excluded.cout`,
+        statut=excluded.statut,at=excluded.at,fin=excluded.fin,ms=excluded.ms,cout=excluded.cout,modele=excluded.modele,dernier_message=excluded.dernier_message,conversation=excluded.conversation`,
       sess, ch.id, String(channel || 'chat').slice(0, 60), q.slice(0, 600),
-      JSON.stringify({ memoire_lue: memoireOc.length, competences: competences.map(c => c.code), etapes: trace.length, sous_agent: Boolean(sousAgent), engine: { essais: engine.essais, retries: engine.retries.length, compaction: engine.compaction ? { session: Boolean(engine.compaction.session), en_vol: Boolean(engine.compaction.en_vol), avant_vol: engine.compaction.avant_vol ?? null, apres_vol: engine.compaction.apres_vol ?? null } : null, bascule: engine.bascule || null } }).slice(0, 2000),
+      JSON.stringify({ session: sess, conversation: conversation || null, tache: tacheValide || null, livraison: livraisonValide || null, memoire_lue: memoireOc.length, competences: competences.map(c => c.code), etapes: trace.length, sous_agent: Boolean(sousAgent), engine: { essais: engine.essais, retries: engine.retries.length, compaction: engine.compaction ? { session: Boolean(engine.compaction.session), en_vol: Boolean(engine.compaction.en_vol), avant_vol: engine.compaction.avant_vol ?? null, apres_vol: engine.compaction.apres_vol ?? null } : null, bascule: engine.bascule || null } }).slice(0, 2000),
       JSON.stringify({ ok: true, texte: String(texteFinal).slice(0, 1200), outils: trace.map(t => ({ outil: t.outil, ok: t.ok, ms: t.ms, etape_id: t.etape_id })) }).slice(0, 4000),
-      'termine', started, Date.now(), duree, 0).run()
-    await sql(db, 'UPDATE ville_openclaw_presence SET session=?,statut=?,at=?,maj=? WHERE agent=?', sess, 'actif', Date.now(), Date.now(), ch.id).run()
+      'termine', started, finBoucle, duree, 0, null, model || null, String(texteFinal || '').slice(0, 600), conversation || null).run()
+    await sql(db, 'UPDATE ville_openclaw_presence SET session=?,statut=?,at=?,maj=? WHERE agent=?', sess, 'actif', finBoucle, finBoucle, ch.id).run()
   } catch {}
   if (trace.length) {
     try {
       const contenu = `Demande « ${q.slice(0, 150)} » → ${trace.map(t => `${t.outil}: ${String(t.resume || '').slice(0, 120)}`).join(' | ').slice(0, 600)}`
-      await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,at) VALUES(?,?,?,?,?,?)',
-        ch.id, sess, trace.at(-1)?.execution_id ?? null, contenu, `session:${sess} · étapes ${trace.map(t => t.etape_id).filter(Boolean).join(',')}`, Date.now()).run()
+      const provenance = `session:${sess} · tâche:${tacheValide || '—'} · livraison:${livraisonValide || '—'} · étapes ${trace.map(t => t.etape_id).filter(Boolean).join(',')}`
+      await sql(db, 'INSERT INTO ville_openclaw_memoire(agent,session,execution_id,contenu,provenance,tache,livraison,at) VALUES(?,?,?,?,?,?,?,?)',
+        ch.id, sess, trace.at(-1)?.execution_id ?? null, contenu, provenance, tacheValide || null, livraisonValide || null, finBoucle).run()
     } catch {}
   }
-  return { ok: true, text: String(texteFinal || ''), tools: trace, model, reasoning, session: sess, ms: duree, competences: competences.map(c => c.code), memoire_lue: memoireOc.map(m => m.ref), memoire_citee: memoireCitee, engine }
+  return { ok: true, text: String(texteFinal || ''), tools: trace, model, reasoning, session: sess, ms: duree, competences: competences.map(c => c.code), memoire_lue: memoireOc.map(m => m.ref), memoire_citee: memoireCitee, engine, tache: tacheValide || null, livraison: livraisonValide || null }
 }
 
 if (typeof globalThis !== 'undefined') {

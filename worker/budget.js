@@ -407,9 +407,9 @@ async function villeCallModelForRetry(db, env, ch, input, model) {
 }
 
 
-async function villeStarnetGet(db, pathname, env = null) {
+async function villeStarnetGet(db, pathname, env = null, url = null) {
   if (typeof villeStarnetTranche2Get === 'function') {
-    const t2 = await villeStarnetTranche2Get(db, pathname, env)
+    const t2 = await villeStarnetTranche2Get(db, pathname, env, url)
     if (t2) return t2
   }
   if (typeof villeStarReelGet === 'function') {
