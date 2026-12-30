@@ -82,10 +82,10 @@ test('Écran flottant · panneau au-dessus de la ville : moitié haute au plus s
   assert.doesNotMatch(js, /innerWidth\s*=/, 'aucune largeur d’écran forcée')
 })
 
-test('Écran flottant · barre d’onglets vivante : 6 onglets dont Activité en premier, sans chiffre ni libellé de données en dur', async () => {
+test('Écran flottant · barre d’onglets vivante : 7 onglets dont Activité en premier et Paramètres, sans chiffre ni libellé de données en dur', async () => {
   const DB = openDB()
   const js = await (await worker.fetch(new Request('https://local/src/ecran.js'), { DB })).text()
-  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions'])
+  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions', 'parametres'])
   for (const [id, label] of ECRAN_TABS) {
     assert.ok(label.length > 0)
     assert.doesNotMatch(label, /\d/, 'libellé d’onglet sans chiffre figé : ' + label)

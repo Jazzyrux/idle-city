@@ -52,8 +52,8 @@ test('Interface unique · un seul point d’entrée vers l’écran, aucun menu 
   assert.doesNotMatch(ecran, /showModal\(\)/)
   assert.match(ecran, /data-ecran-tab/)
   assert.match(ecran, /data-fiche-back/)
-  // Les 6 onglets de l'écran unique restent atteignables, Activité en tête ; l'ancien HUD (feuille + 5 onglets du bas) n'existe plus.
-  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions'])
+  // Les 7 onglets de l'écran unique restent atteignables, Activité en tête et Paramètres en dernier ; l'ancien HUD (feuille + 5 onglets du bas) n'existe plus.
+  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions', 'parametres'])
   for (const gone of ['class="sheet"', 'class="sheethead"', 'class="peek"', 'class="tabs"', 'data-act="toggleSheet"', 'data-tab=', 'function cityTab', 'function peopleTab', 'function buildingsTab', 'function dataTab', 'function settingsTab', 'const TABS=']) {
     assert.ok(!arch.includes(gone), 'ancien HUD retiré : ' + gone)
   }

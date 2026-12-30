@@ -542,6 +542,7 @@ async function villeApi(req, env, url) {
   const db = env.DB
   await ensureVille(db)
   const pathname = url.pathname.replace(/^\/api\/ville/, '').replace(/\/+$/, '') || '/'
+  if (pathname === '/console' || pathname.startsWith('/console/')) return await villeConsoleApi(req, env, pathname, url)
   if (req.method === 'GET') {
     if (pathname === '/organisation') {
       const org = villeOrg()

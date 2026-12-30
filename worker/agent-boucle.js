@@ -85,9 +85,14 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'sous_agent', description: 'Confier une mission à un autre agent (sous-agent réel) et recevoir sa réponse.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant d’un agent de la ville (facultatif).' }, mission: { type: 'string', description: 'Demande précise confiée au sous-agent.' } }, required: ['mission'] } } },
     { type: 'function', function: { name: 'competence', description: 'Invoquer une compétence réelle du catalogue OpenClaw et recevoir son instruction réelle avant d’agir.', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code de la compétence : ' + (typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue().map(c => c.code).join(', ') : 'fichiers, code, web, memoire') } }, required: ['code'] } } },
     { type: 'function', function: { name: 'workflow', description: 'Exécuter un workflow réel de plusieurs outils tracés (ex. etat_projet : lit package.json et liste la racine).', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code du workflow : ' + (typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef().map(w => w.code).join(', ') : 'etat_projet') } }, required: ['code'] } } },
+    { type: 'function', function: { name: 'gateway_etat', description: 'Consulter l’état réel de la gateway : fournisseurs, bassins direction et micro, modèle actif et journal récent.', parameters: { type: 'object', properties: {} } } },
+    { type: 'function', function: { name: 'gateway_redemarrer', description: 'Redémarrer réellement la gateway : elle est reconstruite depuis la base et le redémarrage est inscrit au journal.', parameters: { type: 'object', properties: {} } } },
+    { type: 'function', function: { name: 'modele_changer', description: 'Changer le fournisseur ou le modèle d’un bassin (direction payant ou micro gratuit) ; le choix est enregistré en base et la gateway rechargée.', parameters: { type: 'object', properties: { bassin: { type: 'string', enum: ['direction', 'micro'], description: 'Bassin à modifier.' }, modele: { type: 'string', description: 'Nom du modèle (facultatif : modèle actuel du fournisseur).' }, fournisseur: { type: 'string', description: 'Nom ou slug du fournisseur (facultatif : fournisseur actuel du bassin).' } }, required: ['bassin'] } } },
+    { type: 'function', function: { name: 'cle_ajouter', description: 'Ajouter une clé de fournisseur compatible OpenAI dans le coffre en base (jamais réaffichée) et recharger la gateway à chaud.', parameters: { type: 'object', properties: { nom: { type: 'string', description: 'Nom du fournisseur, ex. DeepSeek ou sandbase.' }, base_url: { type: 'string', description: 'Base URL compatible OpenAI, ex. https://api.deepseek.com.' }, modele: { type: 'string', description: 'Modèle par défaut du fournisseur.' }, cle: { type: 'string', description: 'Clé secrète ; rangée chiffrée au coffre, jamais réaffichée.' }, type: { type: 'string', enum: ['payant', 'gratuit'], description: 'payant pour la direction, gratuit pour le micro (déduit du nom si absent).' } }, required: ['nom', 'base_url', 'modele', 'cle'] } } },
   ]
 }
-const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow']
+const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
+const VILLE_OC_OUTILS_PILOTAGE = ['gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
 
 // File d'attente par agent : deux demandes rapprochées passent l'une après l'autre, aucune n'est perdue.
 // Chaque résultat porte `file = { cle, rang, attente_ms, fin }` pour la trace visible.
@@ -233,6 +238,35 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     if (!r.ok) throw Error(r.error || 'Le sous-agent a échoué.')
     return { ok: true, resume: `sous-agent ${cible.name || cible.id} · ${r.tools?.length || 0} outil(s) · ${(r.text || '').slice(0, 120)}`, sortie: `Réponse de ${cible.name || cible.id} : ${r.text || ''}` }
   }
+  if (VILLE_OC_OUTILS_PILOTAGE.includes(nom)) {
+    const controle = env?.GATEWAY_CONTROL
+    if (!controle) throw Error('Contrôle de la gateway indisponible sur ce serveur.')
+    if (nom === 'gateway_etat') {
+      const e = await controle.etat()
+      const d = e?.resume?.direction, m = e?.resume?.micro
+      const lignes = [
+        `Gateway : ${e?.actif ? 'active' : 'sans fournisseur actif'} · mode ${e?.mode || '—'} · source ${e?.source || '—'} · génération ${e?.generation ?? '—'}`,
+        d ? `Direction : ${d.nom} / ${d.modele} · ${d.disponible ? 'clé prête' : 'clé absente'} · ${Number(d.appels) || 0} appel(s) · ${(Number(d.cout_usd) || 0).toFixed(6)} $` : 'Direction : —',
+        m ? `Micro : ${(m.fournisseurs || []).join(' → ') || 'aucun fournisseur'} · ${Number(m.appels_gratuits) || 0} appel(s) gratuit(s) · ${Number(m.attentes) || 0} attente(s)` : 'Micro : —',
+        e?.journal?.length ? `Dernier événement : ${e.journal[0].action} — ${e.journal[0].detail || ''}` : 'Aucun événement au journal.',
+      ]
+      return { ok: true, resume: 'état de la gateway consulté', sortie: lignes.join('\n') }
+    }
+    if (nom === 'gateway_redemarrer') {
+      const e = await controle.restart(ch.id)
+      return { ok: true, resume: `gateway redémarrée (génération ${e?.generation ?? '—'})`, sortie: `${e?.message || 'Gateway redémarrée.'}${e?.resume?.direction ? ` Direction : ${e.resume.direction.nom} / ${e.resume.direction.modele}.` : ''}` }
+    }
+    if (nom === 'modele_changer') {
+      const r = await controle.modeleChangerOutil(args || {}, ch.id)
+      if (!r?.ok) throw Error(r?.error || 'Changement de modèle impossible.')
+      return { ok: true, resume: r.resume || 'modèle changé', sortie: r.sortie || r.resume || 'Modèle changé.' }
+    }
+    if (nom === 'cle_ajouter') {
+      const r = await controle.cleAjouterOutil(args || {}, ch.id)
+      if (!r?.ok) throw Error(r?.error || 'Ajout de clé impossible.')
+      return { ok: true, resume: r.resume || 'clé ajoutée au coffre', sortie: r.sortie || r.resume || 'Clé ajoutée.' }
+    }
+  }
   if (nom === 'competence' || nom.startsWith('competence_')) {
     if (typeof villeOcExecuterCompetence !== 'function') throw Error('Catalogue des compétences indisponible.')
     const code = nom === 'competence' ? args?.code : (args?.code || nom.slice('competence_'.length))
@@ -247,7 +281,10 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
 
 function villeOcArgsTrace(args) {
   const out = {}
-  for (const [k, v] of Object.entries(args || {})) out[k] = typeof v === 'string' ? v.slice(0, 300) : v
+  for (const [k, v] of Object.entries(args || {})) {
+    if (/cle|key|token|secret|password|passwd/i.test(k)) { out[k] = '•••'; continue }
+    out[k] = typeof v === 'string' ? v.slice(0, 300) : v
+  }
   return out
 }
 async function villeOcTracerEtape(db, ch, nom, args, resultat, { started, ms, session, executionId }) {
@@ -323,6 +360,7 @@ async function villeOcModele(env, ch, messages, { session, tools = null, engine 
   if (!Array.isArray(st.retries)) st.retries = []
   // L'identité de l'agent est transmise à la passerelle : elle seule classe le bassin (direction/micro).
   const options = { session, agent: ch.id }
+  if (ch.model && ch.model !== 'auto') options.model = ch.model
   if (tools && tools.length) { options.tools = tools; options.tool_choice = 'auto' }
   const delai = Math.max(0, Math.min(5000, Number(env?.VILLE_OC_RETRY_MS ?? 150)))
   const appeler = async opts => {
@@ -384,7 +422,22 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   const sess = String(session || ('ville-' + ch.id)).slice(0, 120)
   const dossier = villeOcDossierAgent(ch)
   const competences = villeOcCompetences(q)
-  const schemas = villeOcAgentSchemas()
+  const schemas = villeOcAgentSchemas().filter(s => {
+    const nom = s.function?.name || ''
+    if (VILLE_OC_OUTILS_PILOTAGE.includes(nom)) {
+      let bassin = ch.bassin === 'direction' || ch.bassin === 'micro' ? ch.bassin : null
+      if (!bassin) {
+        try {
+          bassin = typeof env?.GATEWAY_CONTROL?.classerAgent === 'function'
+            ? env.GATEWAY_CONTROL.classerAgent({ id: ch.id, role: ch.role || '', chef: ch.chef === true, kind: ch.kind || '' })
+            : ((ch.kind === 'robot' || ch.kind === 'sous-agent') ? 'micro' : 'micro')
+        } catch { bassin = 'micro' }
+      }
+      if (!(ch.id === 'taizi' || ch.id === 'main' || bassin === 'direction')) return false
+    }
+    if (Array.isArray(ch.outils) && ch.outils.length) return ch.outils.includes(nom)
+    return true
+  })
   // Moteur : trace visible (file, compaction, réessais, bascule).
   const engine = { file: null, compaction: null, essais: 0, retries: [], bascule: null }
   // Compaction automatique de l'historique long : les étapes anciennes de la session sont résumées

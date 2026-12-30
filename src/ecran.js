@@ -10,6 +10,7 @@ import { renderEcranFiche, ficheAtlasUrl } from './outputs.js'
 import { autonomieViewHtml } from './autonomie.js'
 import { piecesOverviewHtml, pieceDetailHtml, outboxFileHtml, setPiecesFocus } from './pieces.js'
 import { activiteViewHtml } from './activite.js'
+import { consoleViewHtml, handleConsoleClick, handleConsoleChange, handleConsoleForm } from './console.js'
 
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const fin = v => typeof v === 'number' && Number.isFinite(v)
@@ -28,6 +29,7 @@ export const ECRAN_TABS = [
   ['objectifs', 'Objectifs'],
   ['bureaux', 'Bureaux et agents'],
   ['decisions', 'Décisions autonomes'],
+  ['parametres', 'Paramètres'],
 ]
 
 // Routes réelles lues par l'écran (aucune donnée inventée, aucune route dupliquée).
@@ -46,6 +48,10 @@ export const ECRAN_ROUTES = {
   goal: '/api/starnet/goal',
   world: '/api/starnet/world',
   roadmap: '/api/starnet/roadmap',
+  consoleFournisseurs: '/api/ville/console/fournisseurs',
+  consoleModeles: '/api/ville/console/modeles',
+  consoleAgents: '/api/ville/console/agents',
+  consoleGateway: '/api/ville/console/gateway',
 }
 
 const FICHE_LABELS = {
@@ -63,7 +69,7 @@ async function getJson(url) {
 }
 
 // Rafraîchissement réel : toutes les routes sont relues, une lecture en échec reste absente (« — »).
-export async function refreshEcran() {
+export async function refreshEcran(force = false) {
   if (typeof fetch !== 'function') return ecranState.data
   const seq = ++ecranState.seq
   ecranState.loading = true
@@ -77,7 +83,19 @@ export async function refreshEcran() {
   ecranState.error = failed.length === keys.length ? 'Lecture des données de la ville impossible.' : ''
   ecranState.loading = false
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ecran-updated'))
-  if (ecranState.dlg?.open) renderEcran()
+  const actif = typeof document !== 'undefined' ? document.activeElement : null
+  let saisie = Boolean(actif && typeof actif.closest === 'function' && actif.closest('[data-console-form]'))
+  // Ne jamais réinitialiser un formulaire des Paramètres en cours de saisie ou déjà rempli (rafraîchissement auto).
+  if (!force && !saisie && ecranState.dlg?.open && typeof document !== 'undefined') {
+    for (const f of document.querySelectorAll('[data-console-form]')) {
+      for (const el of f.querySelectorAll('input, select, textarea')) {
+        if (el.type === 'hidden') continue
+        if (el.type === 'checkbox' ? el.checked : String(el.value ?? '') !== '') { saisie = true; break }
+      }
+      if (saisie) break
+    }
+  }
+  if (ecranState.dlg?.open && (force || !saisie)) renderEcran()
   return data
 }
 
@@ -434,6 +452,7 @@ export function ecranView(tab, data, ui = {}) {
   if (tab === 'objectifs') return objectifsView(d)
   if (tab === 'bureaux') return bureauxView(d)
   if (tab === 'decisions') return decisionsView(d)
+  if (tab === 'parametres') return consoleViewHtml(d)
   return productionView(d)
 }
 
@@ -534,8 +553,16 @@ function ensureEcran() {
     grip.addEventListener('pointerup', stop); grip.addEventListener('pointercancel', stop)
   }
   dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); dlg.close() } })
+  dlg.addEventListener('submit', e => {
+    const form = e.target?.closest?.('[data-console-form]')
+    if (form) { e.preventDefault(); handleConsoleForm(form) }
+  })
+  dlg.addEventListener('change', e => { handleConsoleChange(e.target) })
   dlg.addEventListener('click', e => {
     const t = e.target
+    if (typeof t.closest === 'function' && t.closest('[data-console-section],[data-console-editer-fournisseur],[data-console-annuler-edition],[data-console-supprimer-fournisseur],[data-console-tester-fournisseur],[data-console-enregistrer-fournisseur],[data-console-tester-modele],[data-console-enregistrer-modele],[data-console-creer-agent],[data-console-configurer-agent],[data-console-annuler-edition-agent],[data-console-annuler-sous-agent],[data-console-enregistrer-agent-edition],[data-console-arreter-agent],[data-console-relancer-agent],[data-console-promouvoir-agent],[data-console-sous-agent],[data-console-redemarrer-gateway]')) {
+      e.stopPropagation(); void handleConsoleClick(t); return
+    }
     const hudAct = t.closest('[data-hud-act]')
     if (hudAct) { e.stopPropagation(); window.dispatchEvent(new CustomEvent('hud-action', { detail: { act: hudAct.dataset.hudAct } })); return }
     const tab = t.closest('[data-ecran-tab]')
@@ -703,5 +730,10 @@ if (typeof window !== 'undefined') {
     else openEcran('production', { fiche: String(o.kind) + ':' + String(o.id) })
   })
   window.addEventListener('ecran-close', () => { ecranState.dlg?.close() })
+  window.addEventListener('ecran-console-refresh', e => {
+    if (!ecranState.dlg?.open) return
+    if (e.detail?.recharger) { void refreshEcran(Boolean(e.detail?.force)); return }
+    renderEcran()
+  })
   setInterval(() => { if (!document.hidden && !ecranState.loading) refreshEcran() }, 12000)
 }

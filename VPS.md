@@ -1,6 +1,6 @@
 # ATLAS sur un VPS Hetzner
 
-Un seul conteneur Linux x86-64 lance la ville, la base SQLite, OpenClaw, le navigateur à la demande et un modèle local. Le calcul d’inférence est sérialisé. Une forte charge augmente l’attente et peut provoquer des délais dépassés. Il n’y a ni autoscaling ni appel payant par défaut. En production, les bassins d’inférence peuvent utiliser une rotation de fournisseurs gratuits (`IDLE_INFERENCE_PROVIDERS`) et, si `DEEPSEEK_API_KEY` est fournie, une clé payante DeepSeek réservée aux agents de direction ; voir `docs/INFERENCE-BASSINS.md`.
+Un seul conteneur Linux x86-64 lance la ville, la base SQLite, OpenClaw, le navigateur à la demande et un modèle local. Le calcul d’inférence est sérialisé. Une forte charge augmente l’attente et peut provoquer des délais dépassés. Il n’y a ni autoscaling ni appel payant par défaut. En production, les fournisseurs et les clés s’ajoutent depuis l’écran **Écran → Paramètres → Fournisseurs et clés** : le serveur démarre sans clé et prend les ajouts à chaud. `IDLE_INFERENCE_PROVIDERS` et `DEEPSEEK_API_KEY` restent des replis facultatifs ; voir `docs/INFERENCE-BASSINS.md` et `docs/PARAMETRES-CONSOLE.md`.
 
 Prévoir Docker Engine avec Compose v2. Point de départ proposé pour le modèle livré par défaut : 16 Go de RAM et 30 Go libres. Dimensionnement à vérifier sur la charge réelle.
 
@@ -23,7 +23,7 @@ Ouvrir http://127.0.0.1:3000/productions ou http://127.0.0.1:3000/ pour la ville
 
 ## Bassins de modèles
 
-Le gateway d’inférence sépare deux bassins configurés dans `deploiement/providers.json` : la **direction** (Taizi, ministres, RH, encadrement) sur DeepSeek officiel (`deepseek-flash`, clé unique `DEEPSEEK_API_KEY`, aucun repli gratuit) et les **micro-workers** (sous-agents, tâches ponctuelles, robots) sur la rotation gratuite `IDLE_INFERENCE_PROVIDERS` (`sandbase → orcarouter → tokenharbor → vaaya`, cooldown 60 s, attente si tout est épuisé). Sans `DEEPSEEK_API_KEY`, le bassin direction est marqué indisponible avec un blocage daté dans le panneau OpenClaw ; le micro continue de fonctionner. Le panneau affiche le coût réel par bassin (direction en `$`, micro en nombre d’appels gratuits). Détails : `docs/INFERENCE-BASSINS.md`.
+Le gateway d’inférence sépare deux bassins : la **direction** (Taizi, ministres, RH, encadrement) sur un fournisseur payant (DeepSeek officiel par défaut, aucun repli gratuit) et les **micro-workers** (sous-agents, tâches ponctuelles, robots) sur la rotation des fournisseurs gratuits (`sandbase → orcarouter → tokenharbor → vaaya` par défaut, cooldown 60 s, attente si tout est épuisé). Les fournisseurs, les clés (rangées chiffrées dans le coffre SQLite, jamais réaffichées), le choix des modèles par bassin et les agents se gèrent depuis **Écran → Paramètres** ; chaque changement recharge la gateway à chaud et s’inscrit au journal. Le serveur démarre sans clé : sans fournisseur disponible, le bassin direction est marqué indisponible avec un blocage daté dans le panneau OpenClaw et le micro reste en attente. Taizi dispose aussi d’outils pour consulter et redémarrer sa gateway, changer son modèle et ajouter une clé. Détails : `docs/INFERENCE-BASSINS.md` et `docs/PARAMETRES-CONSOLE.md`.
 
 ## Bascule
 

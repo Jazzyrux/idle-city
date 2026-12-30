@@ -5,7 +5,7 @@ import {createReadStream,existsSync,mkdirSync,renameSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import {openClaw} from './gateway.mjs'
-import {inferenceGatewayFromEnv,providersFromEnv} from './inference.mjs'
+import {createGatewayRuntime,providersFromEnv,infCompterFournisseurs} from './inference.mjs'
 import {chatService,sessionPool} from './desk.mjs'
 import {openDB} from './db.mjs'
 import http from 'node:http'
@@ -14,11 +14,13 @@ import {startEdictCycleLoop} from './cycle-loop.mjs'
 
 const root=resolve(process.env.ATLAS_DATA||'/data')
 mkdirSync(root,{recursive:true})
-// Le modèle distant (Token Harbor ou autre fournisseur OpenAI-compatible) est lu d'abord
-// dans l'environnement. Le llama local de 18897 reste le repli quand aucun modèle externe
-// n'est configuré.
+const DB=openDB(resolve(root,'city.sqlite'))
+// Les fournisseurs et clés peuvent vivre en base (écran Paramètres → Fournisseurs et clés).
+// Le modèle distant est lu d'abord en base et dans l'environnement. Le llama local de 18897
+// reste le repli quand aucun fournisseur n'est configuré.
 const providers=providersFromEnv(process.env)
-const externalModel=Boolean(providers.length||process.env.ATLAS_INFERENCE_URL||process.env.ATLAS_INFERENCE_KEY)
+const nbBase=await infCompterFournisseurs(DB)
+const externalModel=Boolean(providers.length||nbBase>0||process.env.ATLAS_INFERENCE_URL||process.env.ATLAS_INFERENCE_KEY)
 const inferenceUrl=process.env.ATLAS_INFERENCE_URL||'http://127.0.0.1:18897/v1'
 const inferenceModel=process.env.ATLAS_MODEL||'auto'
 const inferenceKey=process.env.ATLAS_INFERENCE_KEY||'local'
@@ -46,14 +48,15 @@ if(!externalModel)env.OPENCLAW_TELEMETRY_ENDPOINT='http://127.0.0.1:18897/disabl
 mkdirSync(resolve(root,'.gev'),{recursive:true})
 mkdirSync(resolve(root,'.starnet-workspace'),{recursive:true})
 process.env.ATLAS_DATA_ROOT=root
-const DB=openDB(resolve(root,'city.sqlite'))
 let proc=null,gatewayDown=false,gatewayReady=false
-let GATEWAY=null
-if(providers.length){
- // Rotation automatique entre fournisseurs compatibles OpenAI : aucun fournisseur unique imposé.
- GATEWAY=inferenceGatewayFromEnv(process.env,{db:DB})
+let runtime
+if(providers.length||nbBase>0){
+ // Rotation automatique entre fournisseurs compatibles OpenAI : fournisseurs en base et/ou
+ // dans l'environnement, direction payante et micro gratuit séparés (bassins).
+ runtime=createGatewayRuntime({db:DB,env:process.env})
+ await runtime.refresh('demarrage','serveur')
  gatewayReady=true
- console.log(`[inférence] rotation automatique entre ${providers.length} fournisseur(s) : ${providers.map(p=>p.name).join(' → ')}`)
+ console.log(`[inférence] ${nbBase} fournisseur(s) en base, ${providers.length} dans l'environnement · bassins direction et micro`)
 }else{
  // Le profil est régénéré (ou conservé s'il est identique) pour qu'un redéploiement prenne
  // le fournisseur et le modèle de l'environnement, même si un ancien openclaw.json existe.
@@ -61,12 +64,15 @@ if(providers.length){
  proc=spawn(process.env.OPENCLAW_BIN||'openclaw',['gateway','run','--port','18789'],{env,stdio:'inherit'})
  proc.on('exit',code=>{gatewayDown=true;console.error(`Passerelle OpenClaw arrêtée (code ${code ?? '—'}) : le serveur reste actif, les réponses signaleront l'erreur.`)})
  proc.on('error',error=>{gatewayDown=true;console.error('Passerelle OpenClaw introuvable :',error.message)})
- GATEWAY=openClaw(env)
- if(!GATEWAY)throw Error('Local gateway required')
+ const legacy=openClaw(env)
+ if(!legacy)throw Error('Local gateway required')
+ runtime=createGatewayRuntime({db:DB,env:process.env,legacy})
+ await runtime.refresh('demarrage','serveur')
 }
-const ready=()=>providers.length?Promise.resolve(true):!gatewayDown&&fetch(env.IDLE_OPENCLAW_URL+'/readyz',{signal:AbortSignal.timeout(3000)}).then(r=>r.ok).catch(()=>false)
+const GATEWAY=runtime.gateway
+const ready=()=>(providers.length||nbBase>0||runtime.aDesFournisseurs())?Promise.resolve(true):!gatewayDown&&fetch(env.IDLE_OPENCLAW_URL+'/readyz',{signal:AbortSignal.timeout(3000)}).then(r=>r.ok).catch(()=>false)
 async function waitGateway(){
- if(providers.length)return
+ if(providers.length||nbBase>0||runtime.aDesFournisseurs())return
  const deadline=Date.now()+180000
  while(!gatewayDown&&Date.now()<deadline){
   if(await ready()){gatewayReady=true;console.log('OpenClaw gateway prêt sur 127.0.0.1:18789');return}
@@ -74,7 +80,7 @@ async function waitGateway(){
  }
  if(!gatewayDown){gatewayDown=true;proc?.kill();console.error('Passerelle OpenClaw non prête après 180 s : le serveur reste actif, les réponses signaleront l’erreur.')}
 }
-const services={DB,GATEWAY,DESK_CHAT:chatService(process.env,GATEWAY),DESK_WEB:sessionPool({IDLE_CHROMIUM:process.env.IDLE_CHROMIUM,IDLE_FETCH:process.env.IDLE_FETCH})}
+const services={DB,GATEWAY,GATEWAY_CONTROL:runtime,DESK_CHAT:chatService(process.env,GATEWAY),DESK_WEB:sessionPool({IDLE_CHROMIUM:process.env.IDLE_CHROMIUM,IDLE_FETCH:process.env.IDLE_FETCH})}
 const request=(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)
 // Le proxy local réécrit Host en boucle locale ; son origine est acceptée soit
 // telle quelle (http://<host>), soit l'origine publique qu'il annonce dans

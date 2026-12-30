@@ -1,6 +1,8 @@
 # Inférence · deux bassins de modèles séparés
 
-Le gateway d'inférence (`scripts/inference.mjs`) route chaque appel modèle vers un seul bassin, selon le **rôle ou l'agent**, jamais selon la taille du prompt. La configuration vit dans un seul fichier, `deploiement/providers.json`, recopié dans le bundle serveur au build (`/data/ville/bassins.json`) pour que le panneau OpenClaw lise exactement la même source.
+Le gateway d'inférence (`scripts/inference.mjs`) route chaque appel modèle vers un seul bassin, selon le **rôle ou l'agent**, jamais selon la taille du prompt. La configuration des rôles et des valeurs par défaut vit dans un seul fichier, `deploiement/providers.json`, recopié dans le bundle serveur au build (`/data/ville/bassins.json`) pour que le panneau OpenClaw lise exactement la même source.
+
+Les fournisseurs, leurs clés, les modèles choisis et les agents se gèrent maintenant depuis l'écran **Écran → Paramètres** (fournisseurs et clés, modèles, agents, gateway) ; voir `docs/PARAMETRES-CONSOLE.md`. Les choix enregistrés en base sont lus par la gateway à chaud et priment sur les variables d'environnement. Le serveur démarre sans clé.
 
 ## Les deux bassins
 
@@ -25,13 +27,13 @@ Les appelants transmettent l'identité de l'agent au gateway (`options.agent = c
 
 ## Clé payante absente
 
-`DEEPSEEK_API_KEY` est lue dans l'environnement au moment de l'appel. Si elle est absente :
+La clé payante est lue d'abord dans le coffre SQLite (fournisseur `deepseek` ou fournisseur payant choisi dans Paramètres → Modèles), puis dans `env.DEEPSEEK_API_KEY` en repli quand aucun fournisseur n'est enregistré en base. Si aucune clé n'est disponible :
 
 - le gateway ne plante pas : un appel `direction` répond 503 `Bassin direction indisponible : clé payante absente (DEEPSEEK_API_KEY). Aucun repli sur les fournisseurs gratuits.` sans aucun appel réseau ;
-- le blocage daté `direction` est créé dans `ville_openclaw_blocages` (même table et même affichage que le blocage Telegram) et reste visible dans le panneau OpenClaw ;
+- le blocage daté `direction` est créé dans `ville_openclaw_blocages` (même table et même affichage que le blocage Telegram) et reste visible dans le panneau OpenClaw ; le motif indique aussi d'ajouter la clé depuis Paramètres → Fournisseurs et clés ;
 - le bassin `micro` continue de fonctionner normalement sur les fournisseurs gratuits.
 
-Quand la clé est présente, le blocage `direction` disparaît.
+Quand la clé est présente (coffre ou environnement), le blocage `direction` disparaît. Une clé ajoutée ou modifiée depuis l'écran est prise en compte immédiatement, sans redéploiement.
 
 ## Coût réel par bassin
 
@@ -42,11 +44,13 @@ Le gateway enregistre chaque appel réel dans la table `ville_inference_bassins`
 
 Le panneau OpenClaw affiche une section « Bassins de modèles · direction payant et micro gratuit » avec l'état du bassin direction (disponible ou indisponible), le modèle, le coût payant en `$`, les tokens (dont cache) et le prix au million ; pour le micro, la rotation, le cooldown, le nombre d'appels gratuits et les attentes. `GET /api/ville/openclaw/bassins` renvoie la même vue en JSON.
 
-## Variables d'environnement
+## Variables d'environnement et écran
 
-- `IDLE_INFERENCE_PROVIDERS` : liste JSON des fournisseurs gratuits du bassin micro (nom, `baseUrl`, `model`, `apiKey`, `cooldownSeconds`). Sans cette variable, l'ancien chemin OpenClaw/local reste utilisé (aucune rotation).
-- `DEEPSEEK_API_KEY` : clé unique du bassin direction. À ajouter dans `.env` sur le VPS quand elle est disponible, puis `docker compose up -d`.
+- L'écran **Paramètres → Fournisseurs et clés** permet d'ajouter n'importe quel fournisseur compatible OpenAI (DeepSeek payant, les quatre gratuits, autre) avec base URL, modèle et clé. Les clés sont rangées chiffrées dans le coffre en base (`ville_cles_coffre`) et jamais réaffichées.
+- `IDLE_INFERENCE_PROVIDERS` : liste JSON des fournisseurs gratuits du bassin micro (nom, `baseUrl`, `model`, `apiKey`, `cooldownSeconds`). Reste lue en repli quand la base ne contient aucun fournisseur et complète le catalogue de l'écran ; sans aucun fournisseur en base ni variable, l'ancien chemin OpenClaw/local reste utilisé.
+- `DEEPSEEK_API_KEY` : clé du bassin direction en repli quand aucun fournisseur n'est enregistré en base. Plus besoin de la coller dans `.env` sur le VPS : l'écran suffit et la prise en compte est immédiate.
+- **Paramètres → Modèles** choisit le fournisseur et le modèle de chaque bassin (prix affichés, test en un clic) ; le choix est stocké dans `ville_inference_modeles` et lu par la gateway.
 
 ## Tests
 
-`node --test tests/bassins-inference.test.mjs` après `node scripts/build.mjs` : classement par rôle/agent (y compris prompt très long et sous-agent), rotation gratuite et attente sans appel payant, clé absente et blocage daté, coût en dollars et compteurs affichés dans le panneau.
+`node --test tests/bassins-inference.test.mjs tests/console-parametres.test.mjs tests/console-outils-taizi.test.mjs tests/console-ecran.test.mjs` après `node scripts/build.mjs` : classement par rôle/agent (y compris prompt très long et sous-agent), rotation gratuite et attente sans appel payant, clé absente et blocage daté, coût en dollars et compteurs affichés dans le panneau, écrans Paramètres et outils de Taizi.

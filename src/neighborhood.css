@@ -719,3 +719,41 @@ body.inside #note{top:calc(max(8px,env(safe-area-inset-top)) + 116px)}
 #ecranAir .pieceRecrQuestions{display:grid;gap:3px;margin:4px 0}
 #ecranAir .pieceFileActions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 @media(max-width:600px){#ecranAir .pieceInput{font-size:16px}}
+
+/* ── Écran Paramètres · fournisseurs et clés, modèles, agents, gateway (mobile 390 px d'abord) ── */
+.consoleTabs{display:flex;gap:4px;min-height:52px;overflow-x:auto;overflow-y:hidden;padding:2px 0 6px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.consoleTabs::-webkit-scrollbar{display:none}
+.consoleTab{flex:0 0 auto;min-height:44px;min-width:44px;padding:8px 8px;border-radius:22px;border:1px solid #335364;background:#12303f;color:#dff8f8;font:600 12px system-ui;cursor:pointer;white-space:nowrap}
+.consoleTab[aria-selected=true]{background:#93f0cc;color:#0a2a35;border-color:#93f0cc}
+.consoleStack{display:grid;gap:10px;min-width:0}
+.consoleList{display:grid;gap:8px;min-width:0}
+.consoleCard{background:#0e2938;border:1px solid #2b5a66;border-radius:14px;padding:10px 12px;display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+.consoleCard h4{margin:0;font-size:14px;color:#eafaf7}
+.consoleTop{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.consoleTop b{font-size:14px;color:#eafaf7;overflow-wrap:anywhere}
+.consoleBadge{display:inline-flex;align-items:center;min-height:24px;padding:2px 8px;border-radius:999px;border:1px solid #335364;background:#12303f;color:#cfeae4;font:700 10.5px system-ui;letter-spacing:.02em;white-space:nowrap}
+.consoleBadge.ok{color:#9ef4ce;border-color:#2f7f6c}
+.consoleBadge.ko{color:#ffc08f;border-color:#8a5a3a}
+.consoleBadge.payant{color:#ffe0a3;border-color:#8a733a}
+.consoleBadge.gratuit{color:#9fe6ff;border-color:#3a6f8a}
+.consoleBtns{display:flex;flex-wrap:wrap;gap:6px;margin-top:3px}
+.consoleBtn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:8px 12px;border-radius:11px;border:1px solid #3c6270;background:#16394a;color:#eafaf7;font:600 12.5px system-ui;cursor:pointer;text-align:center}
+.consoleBtn.primary{background:#93f0cc;color:#0a2a35;border-color:#93f0cc}
+.consoleBtn.danger{color:#ffd0c0;border-color:#8a5040}
+.consoleBtn[disabled]{opacity:.55;cursor:default}
+.consoleBtn:hover{border-color:#8ff0cf}
+.consoleForm{display:grid;gap:8px;margin-top:4px;padding:10px 12px;border:1px solid #2b5a66;border-radius:14px;background:#0b2230;min-width:0}
+.consoleForm label{display:grid;gap:4px;font-size:12px;color:#bfe6e0;min-width:0}
+.consoleInput{width:100%;max-width:100%;min-height:44px;padding:9px 11px;border-radius:10px;border:1px solid #335364;background:#0e2635;color:#f1fff9;font:inherit;font-size:16px}
+.consoleGrid3{display:grid;grid-template-columns:1fr;gap:8px;min-width:0}
+.consoleSous{display:grid;gap:5px;min-width:0}
+.consoleOutils{display:grid;grid-template-columns:1fr;gap:4px;min-width:0}
+.consoleCheck{display:flex!important;align-items:center;gap:8px;min-height:44px;padding:6px 9px;border:1px solid #2b5a66;border-radius:10px;background:#0e2635;color:#dff8f8;font-size:12.5px;cursor:pointer}
+.consoleCheck input{width:20px;height:20px;min-height:20px;flex:none;accent-color:#93f0cc}
+.consoleListSimple{margin:0;padding-left:18px;display:grid;gap:3px;font-size:12px;color:#cfeae4;overflow-wrap:anywhere}
+.consoleMsg{margin:6px 0;padding:9px 11px;border-radius:11px;font-size:12.5px;overflow-wrap:anywhere;border:1px solid #2f7f6c;background:#0e2e2b;color:#b9f4df}
+.consoleMsg.ko{border-color:#8a5040;background:#2e1d18;color:#ffd0c0}
+.consoleJournalList{display:grid;gap:6px;min-width:0}
+.consoleJournal{padding:8px 10px;border:1px solid #234653;border-radius:11px;background:#0c2431;display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.consoleJournal p{margin:0;font-size:12px;color:#cfeae4}
+@media(min-width:600px){.consoleGrid3{grid-template-columns:repeat(3,minmax(0,1fr))}.consoleOutils{grid-template-columns:repeat(2,minmax(0,1fr))}}
