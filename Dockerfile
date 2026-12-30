@@ -24,7 +24,7 @@ COPY services services
 COPY data data
 COPY docs docs
 COPY deploiement deploiement
-COPY scripts/vps.mjs scripts/desk.mjs scripts/gateway.mjs scripts/inference.mjs scripts/idle-inference.mjs scripts/db.mjs scripts/openclaw-profile.mjs scripts/openclaw-probe.mjs scripts/cycle-loop.mjs scripts/preuve-github.mjs scripts/preuve-autonomie.mjs scripts/
+COPY scripts/vps.mjs scripts/desk.mjs scripts/gateway.mjs scripts/inference.mjs scripts/idle-inference.mjs scripts/db.mjs scripts/openclaw-profile.mjs scripts/openclaw-probe.mjs scripts/openclaw-supervisor.mjs scripts/cycle-loop.mjs scripts/preuve-github.mjs scripts/preuve-autonomie.mjs scripts/
 USER node
 RUN node --check scripts/vps.mjs && node -e "import('./dist/server/index.js').then(m=>{if(!m.default.fetch)process.exit(1)})" && node -e "require('playwright-core');import('node-llama-cpp').then(m=>m.getLlama({gpu:false,build:'never'}))"
 VOLUME ["/data"]

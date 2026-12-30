@@ -636,7 +636,9 @@ async function villeOpenClawVue(db, env = null) {
   const names = new Map(chars.map(c => [c.id, c.name || c.id]))
   const a2a = a2aRows.reverse().map(r => ({ ...r, de_nom: names.get(r.de) || r.de, vers_nom: names.get(r.vers) || r.vers }))
   return {
-    ok: true, at: Date.now(), canaux: canaux.canaux, reel, counts: {
+    ok: true, at: Date.now(), canaux: canaux.canaux, reel,
+    supervision: typeof env?.OPENCLAW_SUPERVISION === 'function' ? env.OPENCLAW_SUPERVISION() : null,
+    counts: {
       canaux: canaux.total, canaux_branches: canaux.branches, canaux_verifies: canaux.canaux.filter(c => c.verifie).length,
       sessions: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_sessions').first())?.n || 0),
       etapes: Number((await sql(db, 'SELECT COUNT(*) n FROM ville_openclaw_etapes').first())?.n || 0),

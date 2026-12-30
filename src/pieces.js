@@ -376,6 +376,7 @@ function openclawHtml(d) {
   const bassinDir = oc.bassins?.direction || null
   const bassinMicro = oc.bassins?.micro || null
   const reel = oc.reel || null
+  const supervision = oc.supervision || null
   const reelDispo = Boolean(reel && reel.disponible === true && reel.at)
   const tgReel = reel?.telegram || null
   const tsDash = ms => Number(ms) > 0 ? whenDash(Number(ms)) : DASH
@@ -395,6 +396,11 @@ function openclawHtml(d) {
       <small>Sonde réelle du ${esc(whenDash(reel.at))} · source ${esc(dash(reel.source))} · ${esc(countDash(reel.duree_ms))} ms</small>`
       : `<small>${esc(reel?.raison || 'Sonde du gateway OpenClaw absente : aucun état vérifié affiché.')}</small>`}
   </article>`
+  const supervisionHtml = supervision ? `<article class="pieceCard" data-openclaw-supervision="${esc(supervision.statut || '—')}" data-openclaw-supervision-pret="${supervision.pret ? 'oui' : 'non'}">
+    <b>Supervision gateway · ${supervision.pret ? 'prête' : (supervision.statut === 'relance_attente' ? 'arrêtée, relance automatique programmée' : 'non prête')}${supervision.cycle?.en_pause ? ' · cycles en pause' : ''}</b>
+    <small>${esc(countDash(supervision.redemarrages))} redémarrage(s) automatique(s) · ${supervision.actif ? 'processus actif' : 'processus absent'}${supervision.arret_depuis ? ' · arrêt depuis ' + esc(whenDash(supervision.arret_depuis)) : ''}${supervision.dernier_arret ? ' · dernier arrêt ' + esc(whenDash(supervision.dernier_arret.at)) + ' (' + esc(dash(supervision.dernier_arret.motif)) + ')' : ''}${supervision.prochaine_relance_at ? ' · prochaine relance ' + esc(whenDash(supervision.prochaine_relance_at)) : ''}${supervision.derniere_pret_at ? ' · dernière gateway prête ' + esc(whenDash(supervision.derniere_pret_at)) : ''}.</small>
+    ${supervision.cycle?.en_pause ? `<small data-openclaw-cycle-pause>Cycles en pause depuis ${esc(whenDash(supervision.cycle.depuis))} : ${esc(dash(supervision.cycle.motif || 'passerelle indisponible'))} — reprise automatique dès que la gateway revient, aucun échec daté en boucle.</small>` : `<small data-openclaw-cycle-pause>Cycles actifs${supervision.cycle?.derniere_pause_depuis ? ' · dernière pause depuis ' + esc(whenDash(supervision.cycle.derniere_pause_depuis)) + (supervision.cycle.reprise_at ? ', reprise ' + esc(whenDash(supervision.cycle.reprise_at)) : '') : ''}.</small>`}
+  </article>` : ''
   const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}">
     <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
     <small>${esc(dash(s.question))}</small>
@@ -403,6 +409,7 @@ function openclawHtml(d) {
   </article>`
   return `<section class="pieceSection" id="ecranOpenClaw">
     <h3>OpenClaw · canaux et moteur</h3>
+    ${supervisionHtml}
     ${reelHtml}
     <p class="muted">Canaux ${esc(countDash(c.canaux))} · branchés ${esc(countDash(c.canaux_branches))} · vérifiés en direct ${esc(countDash(c.canaux_verifies ?? 0))} · sessions ${esc(countDash(c.sessions))} · étapes ${esc(countDash(c.etapes))} · file ${esc(countDash(c.file))} (échecs ${esc(countDash(c.file_echecs))}) · souvenirs ${esc(countDash(c.memoire))} · présence ${esc(countDash(c.presence))}.</p>
     <h4>Canaux cœur (état réel)</h4>

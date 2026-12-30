@@ -1,12 +1,12 @@
-import {spawn,execFileSync} from 'node:child_process'
+import {execFileSync} from 'node:child_process'
 import {resolve} from 'node:path'
 import {chmodSync,createReadStream,existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
-import {setTimeout as wait} from 'node:timers/promises'
 import {openClaw} from './gateway.mjs'
 import {createGatewayRuntime,providersFromEnv,infCompterFournisseurs,infMigrerCleEnvVault,loadInferenceConfig,bassinPourAgent} from './inference.mjs'
 import {writeOpenClawProfile,openclawTelegramFromEnv,openclawVilleMcpUrl} from './openclaw-profile.mjs'
 import {createOpenClawProbe} from './openclaw-probe.mjs'
+import {createOpenClawSupervisor} from './openclaw-supervisor.mjs'
 import {chatService,sessionPool} from './desk.mjs'
 import {openDB} from './db.mjs'
 import http from 'node:http'
@@ -96,7 +96,7 @@ const agents=agentRows.map(row=>{
 }).filter(a=>/^[a-zA-Z0-9_-]{1,80}$/.test(a.id))
 if(!agents.some(a=>a.id==='taizi'))agents.push({id:'taizi',basin:'direction'})
 
-let runtime,proc=null,gatewayDown=false,gatewayReady=false
+let runtime,supervisor
 const cliDir=resolve(cliHome,'.openclaw')
 const cliConfigFile=resolve(cliDir,'openclaw.json')
 function miroirProfilCli(content){
@@ -118,13 +118,6 @@ async function syncProfile(){
   return true
  }catch(e){console.error('[openclaw] profil non écrit :',e?.message||e);return false}
 }
-function lancerOpenClaw(){
- const child=spawn(openclawBin,['gateway','run','--port',String(openclawPort)],{env:openclawEnv,stdio:'inherit'})
- proc=child
- child.on('exit',code=>{if(proc!==child)return;gatewayDown=true;gatewayReady=false;console.error(`Passerelle OpenClaw arrêtée (code ${code??'—'}) : le serveur reste actif, les réponses signaleront l'erreur.`)})
- child.on('error',error=>{if(proc!==child)return;gatewayDown=true;gatewayReady=false;console.error('Passerelle OpenClaw introuvable :',error.message)})
-}
-
 // Runtime d'observation d'Idle City (journaux, fournisseurs, bassins) : il reste la source
 // de l'écran Paramètres et du coffre ; chaque changement régénère le profil OpenClaw à chaud.
 runtime=createGatewayRuntime({db:DB,env:process.env,onChange:()=>syncProfile()})
@@ -139,7 +132,6 @@ await runtime.refresh('demarrage','serveur')
 // Le profil OpenClaw réel est écrit (mode 0600) avant le démarrage du gateway : fournisseurs
 // direction/micro, agents, canal Telegram, serveur MCP local de la ville et consignes taizi.
 await syncProfile()
-lancerOpenClaw()
 console.log(`[openclaw] moteur réel ${openclawBin} · gateway ${openclawUrl} · profil ${configFile} (copie CLI ${cliConfigFile}) · auth token généré et conservé · ${agents.length} agent(s) · Telegram ${telegram.token?(telegram.chatId?'canal activé, allowlist chat '+telegram.chatId:'canal activé, allowlist vide (TELEGRAM_CHAT_ID absent)'):'jeton absent'} · ${nbBase} fournisseur(s) en base, ${providers.length} dans l'environnement`)
 
 const OPENCLAW_REEL=createOpenClawProbe({env:{...openclawEnv,OPENCLAW_CONFIG_PATH:configFile},bin:openclawBin,url:openclawUrl,token:gatewayToken,configPath:configFile,httpTimeoutMs:8000,cliTimeoutMs:25000,versionTimeoutMs:15000})
@@ -156,7 +148,6 @@ async function readyHttp(path,timeout=3000){
  }catch{return {ok:false,http:null,body:null}}
 }
 async function ready(){
- if(gatewayDown)return false
  for(const path of ['/readyz','/ready']){
   const r=await readyHttp(path)
   if(r.body&&typeof r.body.ready==='boolean')return r.body.ready===true
@@ -167,19 +158,20 @@ async function ready(){
  }
  return false
 }
-async function waitGateway(){
- const deadline=Date.now()+180000
- while(!gatewayDown&&Date.now()<deadline){
-  if(await ready()){
-   gatewayReady=true
-   console.log('OpenClaw gateway prêt sur 127.0.0.1:18789')
-   void OPENCLAW_REEL({force:true}).then(reel=>console.log(`[openclaw] sonde réelle : ok=${reel.ok} sonde=${reel.sonde?.type||'aucune'}(${reel.sonde?.endpoint||'—'}) version=${reel.version||'—'} canaux=${(reel.channels?.configured||[]).join(',')||'aucun'} telegram=${reel.telegram?`${reel.telegram.lifecycle}/${reel.telegram.connected?'connecté':'non connecté'}/${reel.telegram.mode||'—'}`:'absent'}${(reel.errors||[]).length?' erreurs='+reel.errors.join(' | '):''}`)).catch(()=>{})
-   return
-  }
-  await wait(1000)
- }
- if(!gatewayDown){gatewayDown=true;gatewayReady=false;proc?.kill();console.error('Passerelle OpenClaw non prête après 180 s : le serveur reste actif, les réponses signaleront l’erreur.')}
-}
+// État visible des cycles quand la gateway est en panne (mis à jour par la boucle Édict).
+const cycleGateway={en_pause:false,depuis:null,reprise_at:null,derniere_pause_depuis:null,motif:null}
+// Superviseur unique du processus gateway : démarrage au boot du conteneur, relance
+// automatique sur tout arrêt (code 0, SIGTERM, crash, OOM, erreur de spawn) avec backoff
+// court plafonné, remise à zéro du backoff dès que la gateway est réellement prête.
+supervisor=createOpenClawSupervisor({
+ bin:openclawBin,env:openclawEnv,port:openclawPort,readyImpl:ready,syncProfile,
+ minDelayMs:1000,maxDelayMs:30000,startupTimeoutMs:180000,
+ onReady:async()=>{
+  const reel=await OPENCLAW_REEL({force:true}).catch(()=>null)
+  if(reel)console.log(`[openclaw] sonde réelle : ok=${reel.ok} sonde=${reel.sonde?.type||'aucune'}(${reel.sonde?.endpoint||'—'}) version=${reel.version||'—'} canaux=${(reel.channels?.configured||[]).join(',')||'aucun'} telegram=${reel.telegram?`${reel.telegram.lifecycle}/${reel.telegram.connected?'connecté':'non connecté'}/${reel.telegram.mode||'—'}`:'absent'}${(reel.errors||[]).length?' erreurs='+reel.errors.join(' | '):''}`)
+ },
+})
+supervisor.start()
 // L'état lu par l'UI vient de la sonde réelle du gateway (readyz, modèles, canaux) ; sans
 // gateway prêt, la gateway est déclarée inactive et le motif réel est affiché.
 const etatOrigine=runtime.etat.bind(runtime)
@@ -191,16 +183,19 @@ runtime.etat=async()=>{
 const restartOrigine=runtime.restart.bind(runtime)
 runtime.restart=async(auteur='proprietaire')=>{
  const res=await restartOrigine(auteur)
- // Profil régénéré par onChange, puis redémarrage réel du processus OpenClaw.
- const old=proc;proc=null;gatewayDown=false;gatewayReady=false
- try{old?.kill()}catch{}
- if(old&&old.exitCode===null)await Promise.race([new Promise(r=>old.once('exit',r)),wait(3000)])
- lancerOpenClaw()
- await Promise.race([waitGateway(),wait(6000)])
+ // Profil régénéré par onChange, puis redémarrage réel du processus OpenClaw via le superviseur.
+ await supervisor.restart('redémarrage manuel')
+ await supervisor.waitReady(6000)
  const reel=await OPENCLAW_REEL({force:true}).catch(()=>null)
  return {...res,openclaw_reel:reel,message:res.message+' Moteur OpenClaw redémarré avec le profil à jour.'}
 }
-const services={DB,GATEWAY,GATEWAY_CONTROL:runtime,DESK_CHAT:chatService(process.env,GATEWAY),DESK_WEB:sessionPool({IDLE_CHROMIUM:process.env.IDLE_CHROMIUM,IDLE_FETCH:process.env.IDLE_FETCH}),OPENCLAW_REEL,IDLE_MCP_TOKEN:mcpToken}
+const services={DB,GATEWAY,GATEWAY_CONTROL:runtime,DESK_CHAT:chatService(process.env,GATEWAY),DESK_WEB:sessionPool({IDLE_CHROMIUM:process.env.IDLE_CHROMIUM,IDLE_FETCH:process.env.IDLE_FETCH}),OPENCLAW_REEL,IDLE_MCP_TOKEN:mcpToken,
+ OPENCLAW_SUPERVISION:()=>{
+  const iso=ms=>Number.isFinite(ms)&&ms>0?new Date(ms).toISOString():null
+  const s=supervisor.etat(),c=cycleGateway
+  return {...s,cycle:{...c,depuis_iso:iso(c.depuis),reprise_at_iso:iso(c.reprise_at),derniere_pause_iso:iso(c.derniere_pause_depuis)}}
+ }
+}
 const request=(path,options)=>worker.fetch(new Request('http://localhost'+path,options),services)
 // Le proxy local réécrit Host en boucle locale ; son origine est acceptée soit
 // telle quelle (http://<host>), soit l'origine publique qu'il annonce dans
@@ -224,14 +219,13 @@ const server=http.createServer(async(req,res)=>{
   if(!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)||!req.url.startsWith('/')||req.url.startsWith('//'))return res.writeHead(403).end()
   if(!origineAutorisee(req,host))return res.writeHead(403).end()
   if(req.headers['sec-fetch-site']==='cross-site')return res.writeHead(403).end()
-  if(req.url==='/healthz')return res.writeHead(gatewayReady&&await ready()?200:503).end()
+  if(req.url==='/healthz')return res.writeHead(supervisor.isReady()&&await ready()?200:503).end()
   const r=await worker.fetch(new Request('http://'+host+req.url,{method:req.method,headers:req.headers,body:['GET','HEAD'].includes(req.method)?undefined:req,duplex:'half'}),services)
   res.writeHead(r.status,{...Object.fromEntries(r.headers),'x-frame-options':'DENY'})
   res.end(Buffer.from(await r.arrayBuffer()))
  }catch{res.writeHead(500).end()}
 })
 server.listen(villePort,process.env.ATLAS_BIND||'127.0.0.1',()=>console.log('ATLAS READY'))
-void waitGateway()
 let waking=false
 setInterval(async()=>{
  if(waking)return
@@ -242,7 +236,14 @@ setInterval(async()=>{
 // (scripts/cycle-loop.mjs), intervalle court et reprise automatique après redémarrage.
 // Le cycle autonome est coupé par défaut : aucun travail ne part tant que le
 // propriétaire ne l'a pas demandé explicitement (EDICT_CYCLE_ON=1).
-if (process.env.EDICT_CYCLE_ON === '1') startEdictCycleLoop({request})
+if (process.env.EDICT_CYCLE_ON === '1') startEdictCycleLoop({
+ request,
+ gatewayReady:()=>supervisor.isReady(),
+ onGatewayState:s=>{
+  if(s.enPause)Object.assign(cycleGateway,{en_pause:true,depuis:s.depuis,reprise_at:null,motif:s.motif||'Passerelle OpenClaw indisponible'})
+  else Object.assign(cycleGateway,{en_pause:false,derniere_pause_depuis:s.depuis??cycleGateway.depuis,reprise_at:s.repriseAt??Date.now(),motif:null})
+ }
+})
 // La ville STARNET avance côté serveur même sans navigateur ouvert (simulation déterministe, aucun appel d'IA).
 if (typeof worker.trumanTick === 'function') setInterval(() => { worker.trumanTick(DB).catch(() => {}) }, 15000)
 // Réveils programmés OpenClaw : toutes les 10 s, les routines dues lancent la vraie boucle d'outils et tracent leur passage.
@@ -257,15 +258,12 @@ if(process.env.ATLAS_AUTO==='1')setInterval(async()=>{
   console.log('Cycle',s.cycle??s.status)
  }catch{console.error('Cycle interrupted')}finally{running=false}
 },3600000)
-let failures=0
-setInterval(async()=>{
- if(gatewayDown)return
- failures=await ready()?0:failures+1
- if(failures>=3){gatewayDown=true;gatewayReady=false;proc?.kill();console.error('Passerelle OpenClaw injoignable : le serveur reste actif, les réponses signaleront l’erreur.')}
-},30000)
+// Filet de sécurité : si le processus gateway a disparu sans événement exploitable,
+// le superviseur programme sa relance (backoff plafonné) sans intervention manuelle.
+setInterval(()=>supervisor.verifier(),15000)
 for(const signal of ['SIGTERM','SIGINT'])process.on(signal,async()=>{
  server.close()
  await services.DESK_WEB?.stop().catch(()=>{})
- proc?.kill()
+ await supervisor?.stop().catch(()=>{})
  process.exit(0)
 })
