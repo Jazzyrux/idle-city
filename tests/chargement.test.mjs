@@ -57,7 +57,8 @@ test('Chargement à froid · aucune largeur fixe > 390 px ne peut déborder sur 
   assert.match(css, /\.hudtop \.brand\{min-width:0\}/)
   assert.doesNotMatch(css, /grid-template-columns:auto auto 1fr auto auto/)
   // Aucun min-width > 390 px ni largeur fixe > 390 px hors media query de bureau.
-  const withoutDesktop = css.replace(/@media\(min-width:760px\)\{[^}]*\}\}?/g, '')
+  const withoutDesktop = css.replace(/@media\s*\(min-width:\s*\d+px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g, '')
+  assert.ok(!/@media\s*\(min-width:/.test(withoutDesktop), 'toutes les media queries de bureau sont retirées avant contrôle')
   for (const m of withoutDesktop.matchAll(/min-width:\s*(\d+)px/g)) assert.ok(+m[1] <= 390, 'min-width trop grand : ' + m[0])
   for (const m of withoutDesktop.matchAll(/(?<![-\w])width:\s*(\d+)px/g)) assert.ok(+m[1] <= 390, 'width trop grande : ' + m[0])
   // Le canvas est plein écran ; la page ne défile pas horizontalement.
@@ -65,8 +66,8 @@ test('Chargement à froid · aucune largeur fixe > 390 px ne peut déborder sur 
   assert.match(css, /html,body\{[^}]*overflow:hidden/)
 })
 
-test('Chargement à froid · l’écran unique garde ses 6 onglets (Activité en tête), Production commence par les livraisons, anciens menus fusionnés', () => {
-  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions'])
+test('Chargement à froid · l’écran unique garde ses 7 onglets (Activité en tête, Paramètres en dernier), Production commence par les livraisons, anciens menus fusionnés', () => {
+  assert.deepEqual(ECRAN_TABS.map(([id]) => id), ['activite', 'production', 'globe', 'objectifs', 'bureaux', 'decisions', 'parametres'])
   const data = {
     city: {
       deliveries: 3,

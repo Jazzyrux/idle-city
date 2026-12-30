@@ -181,8 +181,8 @@ test('Hiérarchie enrichie · parent, état, agent, zone et mesure réels à cha
     assert.deepEqual(subDetail.subtask.mesure, sub.mesure)
     assert.equal(subDetail.agent.id, 'hubu')
 
-    // Une seule vue, 6 onglets ; chaque écran de travail pointe vers la même hiérarchie réelle.
-    assert.equal(ECRAN_TABS.length, 6)
+    // Une seule vue, 7 onglets (dont Paramètres) ; chaque écran de travail pointe vers la même hiérarchie réelle.
+    assert.equal(ECRAN_TABS.length, 7)
     const [taches, prod, activite, autonomie, organisation, personnages, droits, outbox, city, goalSn, roadmap] = await Promise.all([
       getSafe('/edict/taches'), getSafe('/edict/production'), getSafe('/edict/activite'), getSafe('/edict/autonomie'),
       getSafe('/organisation'), getSafe('/personnages'), getSafe('/droits'), getSafe('/outbox'), getSafe('/city'), getSafe('/../starnet/goal'), getSafe('/../starnet/roadmap'),
@@ -241,5 +241,5 @@ test('Hiérarchie enrichie · Décisions autonomes relie chaque décision à sa 
   assert.match(html, /data-fiche="mission:mission:tache:7"/)
   assert.match(html, /data-fiche="project:atlas:pays:IT"/)
   assert.match(html, /data-fiche="task:7"/)
-  assert.equal(ECRAN_TABS.length, 6)
+  assert.equal(ECRAN_TABS.length, 7)
 })

@@ -5,7 +5,7 @@ import {createReadStream,existsSync,mkdirSync,renameSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import {openClaw} from './gateway.mjs'
-import {createGatewayRuntime,providersFromEnv,infCompterFournisseurs} from './inference.mjs'
+import {createGatewayRuntime,providersFromEnv,infCompterFournisseurs,infMigrerCleEnvVault} from './inference.mjs'
 import {chatService,sessionPool} from './desk.mjs'
 import {openDB} from './db.mjs'
 import http from 'node:http'
@@ -19,8 +19,9 @@ const DB=openDB(resolve(root,'city.sqlite'))
 // Le modèle distant est lu d'abord en base et dans l'environnement. Le llama local de 18897
 // reste le repli quand aucun fournisseur n'est configuré.
 const providers=providersFromEnv(process.env)
-const nbBase=await infCompterFournisseurs(DB)
-const externalModel=Boolean(providers.length||nbBase>0||process.env.ATLAS_INFERENCE_URL||process.env.ATLAS_INFERENCE_KEY)
+let nbBase=await infCompterFournisseurs(DB)
+const cleEnvPresente=Boolean(String(process.env.DEEPSEEK_API_KEY||'').trim())
+const externalModel=Boolean(providers.length||nbBase>0||cleEnvPresente||process.env.ATLAS_INFERENCE_URL||process.env.ATLAS_INFERENCE_KEY)
 const inferenceUrl=process.env.ATLAS_INFERENCE_URL||'http://127.0.0.1:18897/v1'
 const inferenceModel=process.env.ATLAS_MODEL||'auto'
 const inferenceKey=process.env.ATLAS_INFERENCE_KEY||'local'
@@ -50,10 +51,17 @@ mkdirSync(resolve(root,'.starnet-workspace'),{recursive:true})
 process.env.ATLAS_DATA_ROOT=root
 let proc=null,gatewayDown=false,gatewayReady=false
 let runtime
-if(providers.length||nbBase>0){
+if(providers.length||nbBase>0||cleEnvPresente){
  // Rotation automatique entre fournisseurs compatibles OpenAI : fournisseurs en base et/ou
  // dans l'environnement, direction payante et micro gratuit séparés (bassins).
  runtime=createGatewayRuntime({db:DB,env:process.env})
+ // Migration idempotente : la clé DeepSeek de compose.override passe dans le coffre en base
+ // via la route des fournisseurs, sans toucher aux fournisseurs gratuits de l'environnement.
+ const migration=await infMigrerCleEnvVault(DB,runtime,process.env)
+ if(migration.migre){
+  nbBase=await infCompterFournisseurs(DB)
+  console.log(`[inférence] clé DeepSeek migrée dans le coffre en base (empreinte ${migration.cle_empreinte||'—'}), fournisseurs gratuits conservés`)
+ }else if(migration.ok===false)console.error('[inférence] migration clé DeepSeek impossible :',migration.error||migration.raison)
  await runtime.refresh('demarrage','serveur')
  gatewayReady=true
  console.log(`[inférence] ${nbBase} fournisseur(s) en base, ${providers.length} dans l'environnement · bassins direction et micro`)

@@ -710,7 +710,9 @@ export function createGatewayRuntime(options = {}) {
         const modele = (i === 0 && selMicro?.modele ? infTexte(selMicro.modele, 120) : '') || r.modele
         micro.push({ name: r.slug, baseUrl: r.base_url, model: modele, apiKey: cle, cooldownSeconds: Number(r.cooldown_seconds) > 0 ? Number(r.cooldown_seconds) : DEFAULT_COOLDOWN_SECONDS })
       }
-    } else if (!rowsPourChoix.length) {
+    } else {
+      // Aucun fournisseur gratuit en base : la rotation de l'environnement reste active,
+      // même quand un fournisseur payant (DeepSeek migré) est enregistré en base.
       micro = providersFromEnv(env)
     }
     source = rowsPourChoix.length ? 'base' : (providersFromEnv(env).length ? 'environnement' : 'aucun')
@@ -801,6 +803,41 @@ export function createGatewayRuntime(options = {}) {
     cleAjouterOutil: (args, auteur) => infRuntimeCleAjouterOutil(ctx, runtime, args, auteur),
   }
   return runtime
+}
+
+// Migration idempotente : range la clé payante fournie par l'environnement dans le coffre en base
+// via la même opération que la route POST /api/ville/console/fournisseurs, puis recharge la gateway
+// à chaud. Si le coffre possède déjà la clé de ce fournisseur, rien n'est réécrit.
+// Les fournisseurs gratuits de l'environnement ne sont ni copiés ni modifiés.
+export async function infMigrerCleEnvVault(db, runtime, env = globalThis.process?.env || {}, auteur = 'migration') {
+  if (!db || !runtime || typeof runtime.fournisseurAjouter !== 'function') return { ok: false, migre: false, raison: 'runtime_indisponible' }
+  const cfg = runtime.ctx?.cfg || loadInferenceConfig()
+  const dirCfg = cfg?.bassins?.direction?.fournisseur || null
+  const cleEnvNom = String(dirCfg?.cle_env || 'DEEPSEEK_API_KEY').trim() || 'DEEPSEEK_API_KEY'
+  const cle = String(env?.[cleEnvNom] || '').trim()
+  if (!cle) return { ok: true, migre: false, raison: 'cle_env_absente' }
+  await infAssurerTablesConsole(db)
+  const rows = await infRowsFournisseurs(db)
+  const slug = infSlugify(dirCfg?.nom || 'deepseek')
+  const row = rows.find(r => r.slug === slug) || rows.find(r => r.type === 'payant' && /deepseek/i.test(r.slug + ' ' + r.nom)) || null
+  if (row && row.type !== 'payant') return { ok: true, migre: false, raison: 'fournisseur_existant_non_payant' }
+  if (row?.cle_empreinte && row?.cle_statut === 'configure') {
+    return { ok: true, migre: false, raison: 'deja_au_coffre', fournisseur_id: row.id, slug: row.slug, cle_empreinte: String(row.cle_empreinte).slice(0, 12) + '…' }
+  }
+  if (row) {
+    const res = await runtime.fournisseurModifier({ id: row.id, cle }, auteur)
+    if (!res?.ok) return { ok: false, migre: false, raison: res?.error || 'echec', error: res?.error || 'Échec de la migration de la clé.' }
+    return { ok: true, migre: true, fournisseur_id: res.fournisseur?.id ?? row.id, slug: row.slug, cle_empreinte: res.fournisseur?.cle_empreinte || null }
+  }
+  const prix = dirCfg?.prix_usd_par_million_tokens || { entree: 0.15, sortie: 0.60, cache_hit: 0.003 }
+  const res = await runtime.fournisseurAjouter({
+    nom: dirCfg?.libelle || 'DeepSeek officiel', slug, type: 'payant',
+    base_url: dirCfg?.baseUrl || 'https://api.deepseek.com', modele: dirCfg?.model || 'deepseek-flash',
+    cle, prix_entree: prix.entree, prix_sortie: prix.sortie, prix_cache: prix.cache_hit,
+    cooldown_seconds: cfg?.bassins?.micro?.cooldown_seconds ?? DEFAULT_COOLDOWN_SECONDS,
+  }, auteur)
+  if (!res?.ok) return { ok: false, migre: false, raison: res?.error || 'echec', error: res?.error || 'Échec de la migration de la clé.' }
+  return { ok: true, migre: true, fournisseur_id: res.fournisseur?.id ?? null, slug: res.fournisseur?.slug || slug, cle_empreinte: res.fournisseur?.cle_empreinte || null }
 }
 
 export function inferenceGatewayFromEnv(env = globalThis.process?.env || {}, options = {}) {

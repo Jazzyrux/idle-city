@@ -8,6 +8,9 @@
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;height:100%;background:var(--tr-bg);color:var(--tr-txt);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
 body.trBody{overflow:hidden}
+/* Le bandeau d’activité flottant reste sous la barre haute (deux rangées sur mobile). */
+body.trBody #activiteLive{top:calc(152px + env(safe-area-inset-top))}
+@media (min-width:721px){body.trBody #activiteLive{top:calc(64px + env(safe-area-inset-top))}}
 #activiteLive[hidden],#parler[hidden]{display:none!important}
 #trApp{position:fixed;inset:0;overflow:hidden;background:#0c1928;user-select:none;-webkit-user-select:none}
 #trCanvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none}
@@ -57,6 +60,10 @@ body.trBody{overflow:hidden}
   font:700 12px/1 system-ui,sans-serif;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:5px;backdrop-filter:blur(8px);box-shadow:var(--tr-ombre)}
 .trIcone:hover{border-color:rgba(255,209,102,.6)}
 .trIcone[aria-pressed="true"]{background:#123a33;border-color:#35b6a1;color:#c9fff3}
+.trIconePrim{background:#93f0cc;border-color:#93f0cc;color:#051e28}
+.trIconePrim:hover{background:#a9f7dd;border-color:#d8fff1}
+.trIconeParam{border-color:rgba(147,240,204,.55);color:#c9fff3}
+.trIconeParam:hover{border-color:#93f0cc}
 
 /* ── Boutons génériques ── */
 .trBtn{min-height:44px;padding:9px 14px;border-radius:12px;border:1px solid rgba(147,211,255,.28);background:#12293d;color:var(--tr-txt);
@@ -205,7 +212,7 @@ code{font:12px ui-monospace,Menlo,monospace;background:#06141f;padding:1px 4px;b
   #trClock i{font-size:8px;padding:2px 4px}
   .trPlan{padding:5px 4px;font-size:10px;min-height:44px}
   #trPlus{gap:3px;flex:none;order:5;flex:1 1 100%;margin-left:0;justify-content:flex-end}
-  .trIcone{padding:6px 9px;font-size:11px;min-height:44px;border-radius:10px}
+  .trIcone{padding:6px 6px;font-size:10px;min-height:44px;border-radius:10px;gap:3px;letter-spacing:-.01em}
   #trToast{top:calc(156px + env(safe-area-inset-top))}
   #trTop{padding-left:calc(8px + env(safe-area-inset-left));padding-right:calc(8px + env(safe-area-inset-right))}
   .trLabel{font-size:10.5px;padding:3px 6px;gap:4px}

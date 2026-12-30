@@ -11,11 +11,15 @@ if(!AGENTS.url && !AGENTS.local && !process.env.IDLE_MODEL){
  AGENTS.turns=3
 }
 import {openClaw} from './gateway.mjs'
-import {createGatewayRuntime} from './inference.mjs'
+import {createGatewayRuntime,infMigrerCleEnvVault} from './inference.mjs'
 import {sessionPool,chatService} from './desk.mjs'
 const DB=openDB(sextant?'.idle.sqlite':'.idle.sqlite.ecosystem')
 const RUNTIME=sextant?null:createGatewayRuntime({db:DB,env:process.env})
-if(RUNTIME){await RUNTIME.refresh('demarrage','serveur');RUNTIME.setLegacy(openClaw(process.env))}
+if(RUNTIME){
+ const migration=await infMigrerCleEnvVault(DB,RUNTIME,process.env)
+ if(migration.migre)console.log(`[inférence] clé DeepSeek migrée dans le coffre en base (empreinte ${migration.cle_empreinte||'—'})`)
+ await RUNTIME.refresh('demarrage','serveur');RUNTIME.setLegacy(openClaw(process.env))
+}
 const GATEWAY=RUNTIME?RUNTIME.gateway:openClaw(process.env)
 if(GATEWAY&&sextant)throw Error('OpenClaw exige le mode écosystème')
 const DESK_WEB=sextant?null:sessionPool(process.env),DESK_CHAT=sextant?null:chatService(process.env,GATEWAY)

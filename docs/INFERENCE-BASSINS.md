@@ -48,7 +48,7 @@ Le panneau OpenClaw affiche une section « Bassins de modèles · direction paya
 
 - L'écran **Paramètres → Fournisseurs et clés** permet d'ajouter n'importe quel fournisseur compatible OpenAI (DeepSeek payant, les quatre gratuits, autre) avec base URL, modèle et clé. Les clés sont rangées chiffrées dans le coffre en base (`ville_cles_coffre`) et jamais réaffichées.
 - `IDLE_INFERENCE_PROVIDERS` : liste JSON des fournisseurs gratuits du bassin micro (nom, `baseUrl`, `model`, `apiKey`, `cooldownSeconds`). Reste lue en repli quand la base ne contient aucun fournisseur et complète le catalogue de l'écran ; sans aucun fournisseur en base ni variable, l'ancien chemin OpenClaw/local reste utilisé.
-- `DEEPSEEK_API_KEY` : clé du bassin direction en repli quand aucun fournisseur n'est enregistré en base. Plus besoin de la coller dans `.env` sur le VPS : l'écran suffit et la prise en compte est immédiate.
+- `DEEPSEEK_API_KEY` : clé du bassin direction en repli quand le coffre est vide, et source de la migration automatique vers le coffre au démarrage (via la route des fournisseurs, sans toucher aux gratuits). Après migration, retirer la variable de `compose.override.yml` et de son exemple : la clé reste lue dans le volume SQLite. Plus besoin de la coller dans `.env` sur le VPS : l'écran suffit et la prise en compte est immédiate.
 - **Paramètres → Modèles** choisit le fournisseur et le modèle de chaque bassin (prix affichés, test en un clic) ; le choix est stocké dans `ville_inference_modeles` et lu par la gateway.
 
 ## Tests

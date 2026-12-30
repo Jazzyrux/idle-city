@@ -1,6 +1,27 @@
 # Paramètres · fournisseurs et clés, modèles, agents, gateway
 
-L’écran unique de la ville (bouton « Écran », onglet **Paramètres**) contient tout ce qui pilote l’inférence et les agents. Le serveur démarre sans clé : chaque clé, chaque choix de modèle et chaque agent s’ajoute depuis l’écran, sans redéployer. Aucune clé n’est écrite dans le dépôt, dans `compose.yaml` ni dans le front.
+L’écran unique de la ville (boutons **Écran** et **Paramètres** de la vue principale `/`, onglet **Paramètres**) contient tout ce qui pilote l’inférence et les agents. Sur `/`, les deux boutons sont dans la barre du haut, visibles à 390 px, et ouvrent le même module `src/ecran.js` que `/ancien` : une seule implémentation, aucun dialogue dupliqué. Le serveur démarre sans clé : chaque clé, chaque choix de modèle et chaque agent s’ajoute depuis l’écran, sans redéployer. Aucune clé n’est écrite dans le dépôt, dans `compose.yaml`, dans `compose.override.example.yml` ni dans le front.
+
+## 0. Procédure complète depuis l’interface (aucune commande, aucun redéploiement)
+
+Tout se fait depuis un navigateur, y compris à 390 px. Ouvrir `http://127.0.0.1:3000/` (ou l’adresse servie par le tunnel SSH), puis :
+
+1. **Ouvrir l’écran** : toucher **Paramètres** dans la barre du haut de la vue principale. Le même écran s’ouvre directement sur l’onglet **Paramètres** ; le bouton **Écran** ouvre ce même écran sur son onglet courant. Les quatre onglets des paramètres sont toujours visibles : **Fournisseurs et clés**, **Modèles**, **Agents**, **Gateway**.
+2. **Ajouter une clé** : dans **Fournisseurs et clés**, choisir **DeepSeek officiel** dans « Fournisseur connu » (le formulaire remplit le type `payant`, `https://api.deepseek.com`, `deepseek-flash` et les prix 0,15 / 0,60 / 0,003 $/M), coller la clé dans le champ **Clé**, puis toucher **Enregistrer la clé**. La clé est chiffrée dans le coffre SQLite, la carte affiche l’empreinte et « clé au coffre », et la gateway est rechargée immédiatement (`génération` + 1, journal `cle_ajoutee`). La clé n’est jamais réaffichée.
+3. **Tester** : sur la carte du fournisseur, toucher **Tester**. Un vrai appel court est envoyé (`max_tokens: 16`, consigne « Réponds uniquement : OK ») avec la clé du coffre ; le résultat (réponse, modèle, durée ou erreur) s’affiche et s’inscrit au journal. Le même bouton **Tester** existe sur chaque bassin dans **Modèles**.
+4. **Choisir un modèle pour chaque bassin** : ouvrir **Modèles**. Dans **Bassin direction (payant)**, choisir le fournisseur payant et saisir le modèle, puis **Tester** et **Enregistrer le choix**. Dans **Bassin micro (gratuits)**, choisir le fournisseur gratuit et le modèle, puis **Tester** et **Enregistrer le choix**. Chaque carte indique le fournisseur, le modèle effectif, le prix, l’état de la clé et si le choix vient de la base ou de la valeur par défaut ; la rotation micro affiche l’ordre réel. Le choix est enregistré dans `ville_inference_modeles` et relu à chaud.
+5. **Redémarrer la gateway** : ouvrir **Gateway**, vérifier l’état (active, génération, source base/environnement, résumé direction et micro) puis toucher **Redémarrer la gateway**. La gateway est reconstruite depuis la base (fournisseurs, clés du coffre, choix des modèles), la génération augmente, les cooldowns sont remis à zéro et `redemarrage` s’inscrit au journal. Le rechargement est immédiat, sans redéploiement.
+
+Confirmation : ajouter ou modifier une clé, tester un fournisseur ou un modèle, choisir le modèle de chaque bassin, gérer les agents et redémarrer la gateway se font **entièrement depuis l’interface**, sans éditer un fichier ni relancer le serveur. Taizi peut aussi faire ces opérations avec ses outils `cle_ajouter`, `modele_changer`, `gateway_etat` et `gateway_redemarrer` (voir plus bas).
+
+## 0 bis. Migration de la clé DeepSeek de l’environnement vers le coffre
+
+- Au démarrage de `scripts/vps.mjs` (et de `scripts/serve.mjs`), `infMigrerCleEnvVault` lit `DEEPSEEK_API_KEY`. Si la clé est présente et que le coffre n’a pas déjà de clé pour le fournisseur `deepseek`, elle est rangée dans le coffre par la même opération que la route `POST /api/ville/console/fournisseurs` (chiffrement AES-256-GCM, empreinte, journal `cle_ajoutee` avec auteur `migration`, rechargement à chaud de la gateway). Aucune clé n’est écrite en clair en base, dans le journal ou dans les réponses.
+- La migration est **idempotente** : si le coffre possède déjà la clé de DeepSeek (ou si elle a été ajoutée depuis l’écran), rien n’est réécrit et la gateway n’est pas rechargée inutilement. Si le coffre est vide et que `DEEPSEEK_API_KEY` est absente, rien ne se passe et le serveur démarre normalement.
+- **Fournisseurs gratuits conservés** : la migration n’ajoute que DeepSeek en base. La rotation gratuite de `IDLE_INFERENCE_PROVIDERS` reste lue dans l’environnement et reste active même quand un fournisseur payant est enregistré en base ; aucun fournisseur gratuit n’est copié, modifié ou supprimé.
+- **Ordre de déploiement sur le VPS** : déployer cette version, laisser le premier démarrage migrer la clé (le journal `GET /api/ville/console/gateway` montre `cle_ajoutee` / `migration` et la direction passe en source `base`), puis **retirer la ligne `DEEPSEEK_API_KEY` de `compose.override.yml` et de son exemple/template** en gardant `IDLE_INFERENCE_PROVIDERS`. Recréer le conteneur avec `docker compose up -d` (sans reconstruire l’image) : la clé reste lue dans le volume `/data/city.sqlite`.
+- **Fallback intact** : tant que le coffre est vide, `DEEPSEEK_API_KEY` dans l’environnement continue de servir le bassin direction (source `environnement`) ; les appels réels utilisent cette clé sans migration préalable. Voir `tests/console-migration.test.mjs`.
+- Le dépôt ne contient aucun `compose.override.yml` ni clé en clair ; `compose.override.example.yml` montre l’override sans clé payante, avec `IDLE_INFERENCE_PROVIDERS` pour les gratuits.
 
 Le module d’écran est `src/console.js` (rendu et actions), intégré à `src/ecran.js` ; les styles mobiles sont dans `src/neighborhood.css` ; les routes sont dans `worker/console.js` ; le contrôle réel (coffre, gateway, journal) est dans `scripts/inference.mjs` (`createGatewayRuntime`). Les serveurs `scripts/serve.mjs` et `scripts/vps.mjs` branchent ce runtime sur `env.GATEWAY` et `env.GATEWAY_CONTROL`.
 
@@ -81,7 +102,7 @@ Toutes sous `/api/ville/console`. Les POST exigent l’en-tête `x-city: 1` et u
 
 ## Variables d’environnement
 
-- Aucune clé n’est obligatoire au démarrage. `DEEPSEEK_API_KEY` et `IDLE_INFERENCE_PROVIDERS` restent lus en repli quand aucun fournisseur n’est enregistré en base ou pour compléter le catalogue ; les clés ajoutées par l’écran vivent dans le coffre SQLite et ne dépendent pas de `.env`.
+- Aucune clé n’est obligatoire au démarrage. `DEEPSEEK_API_KEY` reste lue en repli quand le coffre est vide, et sert de source à la migration automatique vers le coffre au premier démarrage ; une fois la clé au coffre, la variable peut être retirée de `compose.override.yml`. `IDLE_INFERENCE_PROVIDERS` reste lue pour la rotation des fournisseurs gratuits et pour compléter le catalogue. Les clés ajoutées par l’écran vivent dans le coffre SQLite et ne dépendent pas de `.env`.
 - `GATEWAY_CONTROL` est injecté par `scripts/serve.mjs` et `scripts/vps.mjs` ; il n’y a rien à définir à la main.
 - `deploiement/providers.json` reste la source des rôles de direction, des noms des quatre gratuits et des prix par défaut DeepSeek. Aucune clé n’y figure.
 
@@ -90,9 +111,11 @@ Toutes sous `/api/ville/console`. Les POST exigent l’en-tête `x-city: 1` et u
 Après `node scripts/build.mjs` :
 
 ```sh
-node --test tests/console-parametres.test.mjs tests/console-outils-taizi.test.mjs tests/console-ecran.test.mjs
+node --test tests/console-parametres.test.mjs tests/console-outils-taizi.test.mjs tests/console-ecran.test.mjs tests/console-migration.test.mjs tests/ecran-racine.test.mjs
 ```
 
 - `tests/console-parametres.test.mjs` : protection des routes, CRUD fournisseurs, coffre chiffré et clé jamais réaffichée, test en un clic, modification/suppression, prise en compte à chaud, choix des modèles, persistance et relecture par la gateway, gestion complète des agents, redémarrage et journal.
 - `tests/console-outils-taizi.test.mjs` : mission réelle de Taizi exécutant `cle_ajouter`, `modele_changer`, `gateway_etat`, `gateway_redemarrer` ; masquage de la clé ; absence des outils de pilotage pour le micro ; filtrage par `outils` et transmission du modèle d’agent.
 - `tests/console-ecran.test.mjs` : rendu des quatre sections avec des données de routes réelles, absence de JSON brut et de clé, boutons et formulaires reliés aux routes avec en-têtes et corps, câblage dans l’écran unique, aucune liste figée dans le front, zones tactiles de 44 px et styles mobile 390 px.
+- `tests/console-migration.test.mjs` : migration idempotente de `DEEPSEEK_API_KEY` vers le coffre via la route fournisseurs, clé chiffrée et jamais réaffichée, prise à chaud, rotation des quatre gratuits conservée, coffre prioritaire après retrait de la variable, repli par variable si le coffre est vide, hooks `vps.mjs` et `serve.mjs`, absence de clé en clair dans les compose.
+- `tests/ecran-racine.test.mjs` : boutons Écran et Paramètres dans la vue principale, styles et module unique `src/ecran.js` partagés avec `/ancien`, quatre onglets des paramètres présents, zone tactile 44 px à 390 px.

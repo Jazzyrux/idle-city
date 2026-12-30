@@ -1,0 +1,9 @@
+# Exemple d'override Compose pour Idle City.
+# La clé payante DeepSeek vit dans le coffre SQLite depuis Écran → Paramètres →
+# Fournisseurs et clés (ou y est migrée au démarrage depuis l'environnement).
+# Ne jamais écrire de clé en clair dans ce fichier.
+services:
+  ville:
+    environment:
+      # Fournisseurs gratuits du bassin micro (rotation), inchangés.
+      IDLE_INFERENCE_PROVIDERS: "${IDLE_INFERENCE_PROVIDERS:-[]}"

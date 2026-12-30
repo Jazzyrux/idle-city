@@ -2,6 +2,7 @@
 // L'écran ne calcule aucune règle du monde : il lit /api/truman/etat et envoie /api/truman/action.
 import { createTrumanScene } from './truman-scene.js'
 import * as F from './truman-fiches.js'
+import { openEcran } from './ecran.js'
 
 if (/production/.test(location.hash)) location.replace('/ancien#production')
 
@@ -13,7 +14,7 @@ const els = {
   near: $('trNear'), nearBtn: $('trNearBtn'), nearAide: $('trNearAide'),
   toast: $('trToast'), fallback: $('trFallback'), fallbackInfo: $('trFallbackInfo'),
   joy: $('trJoy'), joyKnob: $('trJoyKnob'), journalBtn: $('trJournal'), aideBtn: $('trAide'),
-  carteBtn: $('trCarte'), ecoBtn: $('trEco'),
+  carteBtn: $('trCarte'), ecoBtn: $('trEco'), ecranBtn: $('trEcran'), parametresBtn: $('trParametres'),
 }
 
 const etat = {
@@ -273,6 +274,8 @@ els.carteBtn?.addEventListener('click', () => {
 els.ecoBtn?.addEventListener('click', () => {
   if (etat.panneau?.type === 'economie') fermerPanneau(); else ouvrirPanneau({ type: 'economie' })
 })
+els.ecranBtn?.addEventListener('click', () => { fermerPanneau(); openEcran() })
+els.parametresBtn?.addEventListener('click', () => { fermerPanneau(); openEcran('parametres') })
 els.panelFermer?.addEventListener('click', fermerPanneau)
 els.panelFond?.addEventListener('click', fermerPanneau)
 els.panel?.addEventListener('pointerdown', () => { etat.interaction = Date.now() }, true)
