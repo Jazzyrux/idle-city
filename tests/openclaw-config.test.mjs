@@ -8,6 +8,7 @@ import {chatService} from '../scripts/desk.mjs'
 import {openClaw} from '../scripts/gateway.mjs'
 import worker from '../dist/server/index.js'
 import {openDB} from '../scripts/db.mjs'
+import {writeOpenClawProfile} from '../scripts/openclaw-profile.mjs'
 
 const cleanEnv = extra => {
   const env = {PATH: process.env.PATH}
@@ -56,6 +57,41 @@ test('Profil OpenClaw · accepte https et modèle nu, garde le mode local, met �
       assert.throws(() => execFileSync(process.execPath, [script, root], {env: cleanEnv({ATLAS_INFERENCE_URL: url}), stdio: 'ignore'}))
     }
     assert.throws(() => execFileSync(process.execPath, [script, root], {env: cleanEnv({ATLAS_MODEL: 'deux mots'}), stdio: 'ignore'}))
+  } finally {
+    rmSync(root, {recursive: true, force: true})
+  }
+})
+
+test('Profil OpenClaw · droits complets demandés par le propriétaire : tools full, elevated, controlUi et consignes Taizi', () => {
+  const root = mkdtempSync(join(tmpdir(), 'idle-profile-full-'))
+  try {
+    const { config, content } = writeOpenClawProfile(root, {
+      env: {ATLAS_INFERENCE_URL: 'http://127.0.0.1:11434/v1', ATLAS_MODEL: 'local'},
+      providers: {direction: {nom: 'mock', baseUrl: 'https://mock.example/v1', modele: 'mock-model', cle: 'k'}, micro: []},
+      agents: [{id: 'taizi', basin: 'direction'}], realEngine: true,
+      mcpUrl: 'http://127.0.0.1:3000/api/ville/openclaw/mcp', gatewayToken: 'tok-proprietaire',
+    })
+    assert.equal(config.tools.profile, 'full')
+    assert.ok(config.tools.alsoAllow?.includes('bundle-mcp'))
+    assert.equal(config.tools.elevated?.enabled, true)
+    assert.equal('deny' in config.tools, false, 'plus de deny [*] ni de restriction équivalente')
+    assert.equal(content.includes('"minimal"'), false)
+    assert.equal(config.gateway.controlUi?.enabled, true)
+    assert.equal(config.gateway.bind, 'loopback')
+    assert.equal(config.gateway.auth.mode, 'token')
+    assert.equal(config.gateway.auth.token, 'tok-proprietaire')
+    const md = readFileSync(join(root, 'workspaces/agents/taizi/AGENTS.md'), 'utf8')
+    assert.match(md, /droits complets sur la gateway OpenClaw et sur les outils de la ville/i)
+    assert.match(md, /lire et changer l'état de la ville, les fournisseurs, les agents et la configuration/i)
+    assert.match(md, /Jules est le propriétaire du déploiement/i)
+    assert.match(md, /délégué cette autorité en permanence/i)
+    assert.match(md, /refuser une demande de Jules au motif d'une politique d'accès/i)
+    // Repli sans moteur réel : aucune politique réduite ne réapparaît.
+    const repli = writeOpenClawProfile(join(root, 'repli'), {env: {}}).config
+    assert.equal(repli.tools.profile, 'full')
+    assert.equal(repli.tools.elevated?.enabled, true)
+    assert.equal('deny' in repli.tools, false)
+    assert.equal(repli.gateway.controlUi?.enabled, true)
   } finally {
     rmSync(root, {recursive: true, force: true})
   }

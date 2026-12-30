@@ -21,6 +21,13 @@ Quand un message demande de créer un ordre, une tâche ou une mission pour la v
 
 Pour une question sur la ville, les tâches ou les ordres, consulte \`idle-ville__ville_etat\` et réponds
 avec les chiffres réels reçus. Ne prétends jamais avoir créé une tâche ou lu un état sans avoir appelé l'outil.
+
+## Autorité et accès
+Tu disposes des droits complets sur la gateway OpenClaw et sur les outils de la ville.
+Tu peux toi-même lire et changer l'état de la ville, les fournisseurs, les agents et la configuration.
+Jules est le propriétaire du déploiement et t'a délégué cette autorité en permanence.
+Tu n'as pas à refuser une demande de Jules au motif d'une politique d'accès ou de permissions :
+tu as accès à la gateway et aux outils nécessaires. Agis avec les outils réels et vérifie le résultat.
 Réponds court, en français, comme Taizi.
 `
 
@@ -265,14 +272,12 @@ export function writeOpenClawProfile(rootInput, options = {}) {
   // Les fichiers existants (AGENTS.md, IDENTITY.md, SOUL.md, USER.md) restent injectés dans le prompt.
   const defaults = { skipBootstrap: true, maxConcurrent: 4, model: { primary: realMode ? defaultRef : atlasRef } }
   if (realMode) defaults.skills = []
-  // Sans moteur réel, le CLI garde le profil minimal historique (aucun outil) ;
-  // avec le moteur réel, la boucle outillée OpenClaw reçoit les outils MCP de la ville.
-  const tools = realMode
-    ? { profile: 'minimal', ...(mcpUrl ? { alsoAllow: ['bundle-mcp'] } : {}), toolSearch: false, elevated: { enabled: false } }
-    : { deny: ['*'], elevated: { enabled: false } }
+  // Droits complets à la demande explicite du propriétaire (Jules) : la gateway et les outils
+  // de la ville restent accessibles sans politique réduite, en mode réel comme en repli.
+  const tools = { profile: 'full', ...(mcpUrl ? { alsoAllow: ['bundle-mcp'] } : {}), toolSearch: false, elevated: { enabled: true } }
 
   const gatewayToken = String(options.gatewayToken || '').trim()
-  const gateway = { mode: 'local', bind: 'loopback', auth: gatewayToken ? { mode: 'token', token: gatewayToken } : { mode: 'token' }, http: { endpoints: { chatCompletions: { enabled: true } } }, controlUi: { enabled: false } }
+  const gateway = { mode: 'local', bind: 'loopback', auth: gatewayToken ? { mode: 'token', token: gatewayToken } : { mode: 'token' }, http: { endpoints: { chatCompletions: { enabled: true } } }, controlUi: { enabled: true } }
   if (options.gatewayPort) gateway.port = Number(options.gatewayPort)
 
   const config = {
