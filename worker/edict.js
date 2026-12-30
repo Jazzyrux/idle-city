@@ -642,7 +642,7 @@ async function villeEdictJsonModel(env, ch, question, context) {
     if (context) lines.push('Faits réels disponibles :', context)
     lines.push('Message du propriétaire : ' + question)
     const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds uniquement en JSON valide, sans texte autour et sans balises Markdown.\n\n` + lines.join('\n')
-    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id })
+    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id })
     if (!r?.ok) {
       let detail = ''
       try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}

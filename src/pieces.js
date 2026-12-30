@@ -140,6 +140,7 @@ export async function refreshDroits() {
 const RECR_STATUT = { dossier: 'dossier ouvert', entrevue: 'entrevue faite', accepte: 'accepté', refuse: 'refusé' }
 const RECR_AVIS = { favorable: 'favorable', defavorable: 'défavorable', reserve: 'réservé' }
 const coutDash = v => fin(v) ? v.toLocaleString('fr-FR') + ' ₳' : DASH
+const coutUsdDash = v => fin(v) ? '$' + Number(v).toFixed(6) : DASH
 
 function budgetHtml(b) {
   if (!b) return '<p class="muted">Budget indisponible pour le moment.</p>'
@@ -371,6 +372,8 @@ function openclawHtml(d) {
   const hooksRuns = Array.isArray(oc.hooks_runs) ? oc.hooks_runs : []
   const workflowsOc = Array.isArray(oc.workflows) ? oc.workflows : []
   const competencesOc = Array.isArray(oc.competences) ? oc.competences : []
+  const bassinDir = oc.bassins?.direction || null
+  const bassinMicro = oc.bassins?.micro || null
   const sessionHtml = s => `<article class="pieceCard" data-openclaw-session="${esc(s.id)}">
     <b>Session ${esc(dash(s.id))} · ${esc(dash(s.agent))} · <span class="pieceTag">${esc(dash(s.statut))}</span></b>
     <small>${esc(dash(s.question))}</small>
@@ -390,6 +393,10 @@ function openclawHtml(d) {
     <p class="muted">Plugins : ${esc(countDash(plugins.length))} adaptateur(s), ${esc(countDash(plugins.filter(x => x.etat === 'branche').length))} branché(s) — ${esc(plugins.map(x => `${x.label} ${x.etat}`).join(' · ') || DASH)}</p>
     ${blocages.map(b => `<p class="muted" data-openclaw-blocage="${esc(b.code)}">Blocage daté ${esc(whenDash(b.at))} · ${esc(dash(b.code))} : ${esc(dash(b.motif))}</p>`).join('')}
     <div class="row"><button type="button" class="btn small" data-openclaw-telegram>Tester l’envoi Telegram</button></div>
+
+    <h4>Bassins de modèles · direction payant et micro gratuit</h4>
+    ${bassinDir ? `<p class="muted" data-openclaw-bassin="direction">Bassin ${esc(bassinDir.label || 'direction')} : ${bassinDir.disponible ? 'disponible' : 'indisponible — ' + esc(bassinDir.cle_env || 'DEEPSEEK_API_KEY') + ' absente'} · ${esc(dash(bassinDir.fournisseur))}${bassinDir.modele ? ' · ' + esc(bassinDir.modele) : ''}${bassinDir.modele_servi ? ' (' + esc(bassinDir.modele_servi) + ')' : ''} · ${esc(countDash(bassinDir.appels))} appel(s) · coût payant ${esc(coutUsdDash(bassinDir.cout_usd))} · ${esc(countDash(bassinDir.tokens_entree))} tokens entrée dont ${esc(countDash(bassinDir.tokens_cache))} cache · ${esc(countDash(bassinDir.tokens_sortie))} sortie${bassinDir.prix_usd_par_million_tokens ? ' · prix ' + esc(dash(bassinDir.prix_usd_par_million_tokens.entree)) + ' $/M entrée, ' + esc(dash(bassinDir.prix_usd_par_million_tokens.sortie)) + ' $/M sortie, ' + esc(dash(bassinDir.prix_usd_par_million_tokens.cache_hit)) + ' $/M cache' : ''}.</p>` : `<p class="muted" data-openclaw-bassin="direction">Bassin direction : ${DASH}.</p>`}
+    ${bassinMicro ? `<p class="muted" data-openclaw-bassin="micro">Bassin ${esc(bassinMicro.label || 'micro')} : rotation gratuite ${esc((bassinMicro.rotation || []).join(' → ') || DASH)} · cooldown ${esc(countDash(bassinMicro.cooldown_seconds))} s · ${esc(countDash(bassinMicro.appels_gratuits))} appel(s) gratuit(s) · ${esc(countDash(bassinMicro.echecs))} échec(s) · ${esc(countDash(bassinMicro.attentes))} attente(s) sans repli payant.</p>` : `<p class="muted" data-openclaw-bassin="micro">Bassin micro-workers : ${DASH}.</p>`}
 
     <h4>Compétences, workflows et hooks</h4>
     <p class="muted">Compétences du catalogue invocables comme outil réel : ${competencesOc.map(c => `<span data-openclaw-competence="${esc(c.code)}">${esc(c.code)}</span>`).join(', ') || DASH}. Workflows réels : ${workflowsOc.map(w => `${esc(w.code)} (${esc((w.etapes || []).length)} étape(s))`).join(' · ') || DASH}.</p>

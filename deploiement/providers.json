@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "source": "Idle City · gateway d'inférence · deux bassins séparés",
+  "regle": "Le classement se fait par rôle/agent (direction vs micro-worker), jamais par taille de prompt.",
+  "bassins": {
+    "direction": {
+      "label": "Direction",
+      "description": "Agents qui tournent en permanence pour diriger, planifier et orchestrer : Taizi le maire, les ministres, RH et tout rôle d'encadrement. Clé payante DeepSeek officielle unique, aucune rotation, aucun repli sur les fournisseurs gratuits.",
+      "agents": ["taizi", "zhongshu", "menxia", "shangshu", "hubu", "libu", "bingbu", "xingbu", "gongbu", "libu_hr", "main", "nova", "jarvis", "forge", "cartographe", "sentinelle", "batisseur"],
+      "roles": ["maire", "prince héritier", "ministre", "ministère", "département", "chef", "coordination", "coordinatrice", "directeur", "directrice", "responsable", "RH", "ressources humaines"],
+      "inclure_chefs": true,
+      "fournisseur": {
+        "nom": "deepseek",
+        "libelle": "DeepSeek officiel",
+        "baseUrl": "https://api.deepseek.com",
+        "model": "deepseek-flash",
+        "modele_servi": "DeepSeek-V4.1-Flash-1214",
+        "cle_env": "DEEPSEEK_API_KEY",
+        "prix_usd_par_million_tokens": { "entree": 0.15, "sortie": 0.60, "cache_hit": 0.003 },
+        "horaire": "hors heures de pointe"
+      }
+    },
+    "micro": {
+      "label": "Micro-workers",
+      "description": "Agents subalternes, sous-agents, tâches ponctuelles et robots : rotation des fournisseurs gratuits existants (sandbase → orcarouter → tokenharbor → vaaya, cooldown 60 s). Si aucun gratuit n'est disponible, la tâche attend, sans jamais consommer le payant.",
+      "kinds": ["robot", "sous-agent"],
+      "fournisseurs_gratuits": ["sandbase", "orcarouter", "tokenharbor", "vaaya"],
+      "cooldown_seconds": 60
+    }
+  }
+}

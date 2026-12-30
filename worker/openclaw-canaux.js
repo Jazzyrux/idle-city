@@ -139,13 +139,65 @@ async function villeOpenClawCanauxHorsAppEtat(db, env = {}, at = Date.now()) {
     if (!blocage) await sql(db, 'INSERT INTO ville_openclaw_blocages(code,motif,at,maj) VALUES(?,?,?,?)', 'telegram', motif, now, now).run()
     else await sql(db, "UPDATE ville_openclaw_blocages SET motif=?,maj=? WHERE code='telegram'", motif, now).run()
   } else if (blocage) await sql(db, "DELETE FROM ville_openclaw_blocages WHERE code='telegram'").run()
+  // Bassin direction payant : clé DeepSeek absente → blocage daté visible, aucun repli gratuit.
+  const dirCle = villeCanauxEnv(env, 'DEEPSEEK_API_KEY')
+  const blocDir = await villeCanauxPremier(db, "SELECT * FROM ville_openclaw_blocages WHERE code='direction'")
+  if (!dirCle) {
+    const motifDir = 'Clé payante DeepSeek absente (DEEPSEEK_API_KEY) : le bassin direction (deepseek-flash) est indisponible, aucun repli sur les fournisseurs gratuits.'
+    if (!blocDir) await sql(db, 'INSERT INTO ville_openclaw_blocages(code,motif,at,maj) VALUES(?,?,?,?)', 'direction', motifDir, now, now).run()
+    else await sql(db, "UPDATE ville_openclaw_blocages SET motif=?,maj=? WHERE code='direction'", motifDir, now).run()
+  } else if (blocDir) await sql(db, "DELETE FROM ville_openclaw_blocages WHERE code='direction'").run()
   return { api: { configuree: apiConfiguree, cles_actives: clesActives, detail: apiDetail }, webhook: { configure: hookConfigure, detail: hookDetail } }
 }
 
-async function villeOpenClawBlocagesVue(db) {
+async function villeOpenClawBlocagesVue(db, env = {}) {
   await villeCanauxEnsure(db)
+  if (typeof villeOpenClawCanauxHorsAppEtat === 'function') await villeOpenClawCanauxHorsAppEtat(db, env)
   const rows = (await sql(db, 'SELECT * FROM ville_openclaw_blocages ORDER BY at').all()).results || []
   return rows.map(r => ({ ...r, date: new Date(r.at).toISOString() }))
+}
+
+// Configuration des bassins d'inférence (même source que la passerelle : deploiement/providers.json).
+function villeInferenceBassinsConfig() {
+  try { return JSON.parse(files['/data/ville/bassins.json']) } catch { return null }
+}
+
+// Vue réelle des deux bassins : disponibilité, coût payant en $ (direction), appels gratuits (micro).
+async function villeInferenceBassinsVue(db, env = {}, at = Date.now()) {
+  const cfg = villeInferenceBassinsConfig()
+  const dirCfg = cfg?.bassins?.direction || {}
+  const microCfg = cfg?.bassins?.micro || {}
+  let rows = []
+  try { rows = (await sql(db, 'SELECT * FROM ville_inference_bassins').all()).results || [] } catch { rows = [] }
+  const parBassin = new Map(rows.map(r => [r.bassin, r]))
+  const d = parBassin.get('direction') || {}
+  const m = parBassin.get('micro') || {}
+  const cleEnv = String(dirCfg.fournisseur?.cle_env || 'DEEPSEEK_API_KEY')
+  const clePresente = Boolean(villeCanauxEnv(env, cleEnv))
+  return {
+    ok: true, at,
+    direction: {
+      code: 'direction', label: dirCfg.label || 'Direction',
+      disponible: clePresente, cle_env: cleEnv, cle_environnement: clePresente,
+      fournisseur: dirCfg.fournisseur?.nom || 'deepseek', libelle: dirCfg.fournisseur?.libelle || 'DeepSeek officiel',
+      base_url: dirCfg.fournisseur?.baseUrl || null, modele: dirCfg.fournisseur?.model || 'deepseek-flash',
+      modele_servi: dirCfg.fournisseur?.modele_servi || null,
+      prix_usd_par_million_tokens: dirCfg.fournisseur?.prix_usd_par_million_tokens || null,
+      horaire: dirCfg.fournisseur?.horaire || null,
+      roles: Array.isArray(dirCfg.roles) ? dirCfg.roles : [], agents: Array.isArray(dirCfg.agents) ? dirCfg.agents : [],
+      appels: Number(d.appels) || 0, appels_ok: Number(d.appels_ok) || 0, echecs: Number(d.echecs) || 0,
+      tokens_entree: d.tokens_entree == null ? null : Number(d.tokens_entree), tokens_sortie: d.tokens_sortie == null ? null : Number(d.tokens_sortie), tokens_cache: d.tokens_cache == null ? null : Number(d.tokens_cache),
+      cout_usd: Number(d.cout_usd) || 0, dernier_at: d.dernier_at ?? null,
+    },
+    micro: {
+      code: 'micro', label: microCfg.label || 'Micro-workers',
+      rotation: Array.isArray(microCfg.fournisseurs_gratuits) ? microCfg.fournisseurs_gratuits : [],
+      cooldown_seconds: microCfg.cooldown_seconds ?? 60,
+      kinds: Array.isArray(microCfg.kinds) ? microCfg.kinds : [],
+      appels_gratuits: Number(m.appels) || 0, appels_ok: Number(m.appels_ok) || 0, echecs: Number(m.echecs) || 0,
+      attentes: Number(m.attentes) || 0, dernier_at: m.dernier_at ?? null,
+    },
+  }
 }
 
 // Exécuteur commun API/webhook : un agent réel, sa boucle d'outils, une trace et un coût.

@@ -1,6 +1,6 @@
 # ATLAS sur un VPS Hetzner
 
-Un seul conteneur Linux x86-64 lance la ville, la base SQLite, OpenClaw, le navigateur à la demande et un modèle local. Le calcul d’inférence est sérialisé. Une forte charge augmente l’attente et peut provoquer des délais dépassés. Il n’y a ni autoscaling ni appel à une API de modèle facturée dans ce mode.
+Un seul conteneur Linux x86-64 lance la ville, la base SQLite, OpenClaw, le navigateur à la demande et un modèle local. Le calcul d’inférence est sérialisé. Une forte charge augmente l’attente et peut provoquer des délais dépassés. Il n’y a ni autoscaling ni appel payant par défaut. En production, les bassins d’inférence peuvent utiliser une rotation de fournisseurs gratuits (`IDLE_INFERENCE_PROVIDERS`) et, si `DEEPSEEK_API_KEY` est fournie, une clé payante DeepSeek réservée aux agents de direction ; voir `docs/INFERENCE-BASSINS.md`.
 
 Prévoir Docker Engine avec Compose v2. Point de départ proposé pour le modèle livré par défaut : 16 Go de RAM et 30 Go libres. Dimensionnement à vérifier sur la charge réelle.
 
@@ -20,6 +20,10 @@ ssh -N -L 3000:127.0.0.1:3000 utilisateur@adresse
 ```
 
 Ouvrir http://127.0.0.1:3000/productions ou http://127.0.0.1:3000/ pour la ville. Aucun port public de l’application à ouvrir. Le port SSH doit rester accessible.
+
+## Bassins de modèles
+
+Le gateway d’inférence sépare deux bassins configurés dans `deploiement/providers.json` : la **direction** (Taizi, ministres, RH, encadrement) sur DeepSeek officiel (`deepseek-flash`, clé unique `DEEPSEEK_API_KEY`, aucun repli gratuit) et les **micro-workers** (sous-agents, tâches ponctuelles, robots) sur la rotation gratuite `IDLE_INFERENCE_PROVIDERS` (`sandbase → orcarouter → tokenharbor → vaaya`, cooldown 60 s, attente si tout est épuisé). Sans `DEEPSEEK_API_KEY`, le bassin direction est marqué indisponible avec un blocage daté dans le panneau OpenClaw ; le micro continue de fonctionner. Le panneau affiche le coût réel par bassin (direction en `$`, micro en nombre d’appels gratuits). Détails : `docs/INFERENCE-BASSINS.md`.
 
 ## Bascule
 

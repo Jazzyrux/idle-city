@@ -146,9 +146,11 @@ test('Canaux hors app · webhook entrant (jeton au coffre, /hooks/agent et /hook
   const f = fixture()
   const vieuxToken = process.env.TELEGRAM_BOT_TOKEN
   const vieuxHook = process.env.OPENCLAW_HOOKS_TOKEN
+  const vieuxDeepseek = process.env.DEEPSEEK_API_KEY
   try {
     delete process.env.TELEGRAM_BOT_TOKEN
     delete process.env.OPENCLAW_HOOKS_TOKEN
+    delete process.env.DEEPSEEK_API_KEY
 
     // Sans jeton : webhook débranché et refus 401.
     const avant = await f.villeGet('/openclaw/canaux')
@@ -199,43 +201,58 @@ test('Canaux hors app · webhook entrant (jeton au coffre, /hooks/agent et /hook
     assert.equal(direct.status, 200)
     assert.equal((await direct.json()).ok, true)
 
-    // Blocage daté Telegram sans jeton : présent, daté, conservé entre deux lectures.
+    // Blocages datés : Telegram sans jeton et bassin direction sans DEEPSEEK_API_KEY.
     const b1 = (await f.villeGet('/openclaw/blocages')).json.blocages
-    assert.equal(b1.length, 1)
-    assert.equal(b1[0].code, 'telegram')
-    assert.ok(b1[0].at > 0)
-    assert.match(b1[0].motif, /Jeton Telegram absent/)
-    assert.match(b1[0].date, /^\d{4}-\d{2}-\d{2}T/)
+    assert.equal(b1.length, 2)
+    const tg1 = b1.find(b => b.code === 'telegram')
+    const dir1 = b1.find(b => b.code === 'direction')
+    assert.ok(tg1 && dir1)
+    assert.ok(tg1.at > 0 && dir1.at > 0)
+    assert.match(tg1.motif, /Jeton Telegram absent/)
+    assert.match(dir1.motif, /DEEPSEEK_API_KEY/)
+    assert.match(tg1.date, /^\d{4}-\d{2}-\d{2}T/)
+    assert.match(dir1.date, /^\d{4}-\d{2}-\d{2}T/)
     await new Promise(r => setTimeout(r, 15))
     const b2 = (await f.villeGet('/openclaw/blocages')).json.blocages
-    assert.equal(b2[0].at, b1[0].at, 'la date du blocage est conservée')
-    assert.ok(b2[0].maj >= b1[0].maj)
+    assert.equal(b2.find(b => b.code === 'telegram').at, tg1.at, 'la date du blocage est conservée')
+    assert.equal(b2.find(b => b.code === 'direction').at, dir1.at, 'la date du blocage direction est conservée')
+    assert.ok(b2.find(b => b.code === 'telegram').maj >= tg1.maj)
     const vue1 = (await f.villeGet('/openclaw')).json
-    assert.equal(vue1.blocages[0].code, 'telegram')
+    assert.ok(vue1.blocages.some(b => b.code === 'telegram'))
+    assert.ok(vue1.blocages.some(b => b.code === 'direction'))
     assert.equal(vue1.webhook.jeton_configure, true)
     assert.equal(vue1.api.configuree, false)
 
-    // Avec un vrai jeton dans l'environnement, le blocage daté disparaît.
+    // Avec un vrai jeton Telegram, seul le blocage Telegram disparaît.
     const envTg = { ...f.env, TELEGRAM_BOT_TOKEN: '123456:JETON-REEL' }
     const b3 = (await f.fetchPath('/api/ville/openclaw/blocages', { targetEnv: envTg })).status
     assert.equal(b3, 200)
     const vueTg = await f.fetchPath('/api/ville/openclaw', { targetEnv: envTg })
     const jsTg = await vueTg.json()
-    assert.equal(jsTg.blocages.length, 0)
+    assert.equal(jsTg.blocages.length, 1)
+    assert.equal(jsTg.blocages[0].code, 'direction')
     assert.equal(jsTg.canaux.find(c => c.code === 'telegram' && c.code).code, 'telegram')
+    // Avec le jeton Telegram et la clé DeepSeek, plus aucun blocage daté.
+    const envTous = { ...envTg, DEEPSEEK_API_KEY: 'sk-test' }
+    const jsTous = await (await f.fetchPath('/api/ville/openclaw', { targetEnv: envTous })).json()
+    assert.equal(jsTous.blocages.length, 0)
   } finally {
     if (vieuxToken == null) delete process.env.TELEGRAM_BOT_TOKEN
     else process.env.TELEGRAM_BOT_TOKEN = vieuxToken
     if (vieuxHook == null) delete process.env.OPENCLAW_HOOKS_TOKEN
     else process.env.OPENCLAW_HOOKS_TOKEN = vieuxHook
+    if (vieuxDeepseek == null) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = vieuxDeepseek
   }
 })
 
 test('Canaux hors app · l’écran montre l’API, le webhook, la clé au coffre et le blocage Telegram daté', async () => {
   const f = fixture()
   const vieuxToken = process.env.TELEGRAM_BOT_TOKEN
+  const vieuxDeepseek = process.env.DEEPSEEK_API_KEY
   try {
     delete process.env.TELEGRAM_BOT_TOKEN
+    delete process.env.DEEPSEEK_API_KEY
     await f.villePost('/openclaw/api/cles', { label: 'Écran' })
     await f.villePost('/openclaw/webhook/token', {})
     const droits = (await f.villeGet('/droits')).json
@@ -246,6 +263,9 @@ test('Canaux hors app · l’écran montre l’API, le webhook, la clé au coffr
     assert.match(html, /data-openclaw-api-key="1"/)
     assert.match(html, /data-openclaw-blocage="telegram"/)
     assert.match(html, /Blocage daté .*telegram.*Jeton Telegram absent/)
+    assert.match(html, /data-openclaw-blocage="direction"/)
+    assert.match(html, /data-openclaw-bassin="direction"/)
+    assert.match(html, /data-openclaw-bassin="micro"/)
     const canalApi = droits.openclaw.canaux.find(c => c.code === 'api-openai')
     assert.equal(canalApi.etat, 'branche')
     assert.equal(droits.openclaw.api.configuree, true)
@@ -256,5 +276,7 @@ test('Canaux hors app · l’écran montre l’API, le webhook, la clé au coffr
   } finally {
     if (vieuxToken == null) delete process.env.TELEGRAM_BOT_TOKEN
     else process.env.TELEGRAM_BOT_TOKEN = vieuxToken
+    if (vieuxDeepseek == null) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = vieuxDeepseek
   }
 })

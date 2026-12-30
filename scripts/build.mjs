@@ -3,6 +3,8 @@ import {writeEdictMigration} from './edict-sql.mjs';
 writeEdictMigration();
 const read=p=>readFileSync(p,'utf8')
 const files={'/':read('index.html'),'/manifest.json':read('public/manifest.json')}
+// Configuration des bassins d'inférence (direction payant / micro gratuit) : une seule source.
+try{files['/data/ville/bassins.json']=read('deploiement/providers.json')}catch{}
 for(const dir of ['src','public/data']) for(const f of readdirSync(dir,{recursive:true})) if(/\.(js|css|json)$/.test(f)&&!/^openclaw\.(js|css)$/.test(f)&&!(dir==='public/data'&&f==='italy-zones.json'))files['/'+dir.replace('public/','')+'/'+f]=read(dir+'/'+f)
 // Les rôles du pack Edict rejoignent l'organisation servie, depuis leur seul fichier public/data/ville/edict.json.
 {

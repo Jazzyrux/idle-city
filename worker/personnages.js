@@ -346,7 +346,7 @@ async function villeModel(env, ch, history, question, context) {
     lines.push('Message du propriétaire : ' + question)
     const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds en français, brièvement, en texte simple, sans JSON et sans balises Markdown, sans inventer de chiffre. Tiens compte de l'historique et cite les résultats réels des outils fournis.\n\n` + lines.join('\n')
     let r
-    try { r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id }) }
+    try { r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id }) }
     catch (error) { throw Object.assign(Error('Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160)), { status: 503 }) }
     if (!r?.ok) {
       let detail = ''

@@ -576,8 +576,9 @@ async function villeOpenClawVue(db, env = null) {
   const compactions = (await sql(db, 'SELECT * FROM ville_openclaw_compactions ORDER BY id DESC LIMIT 8').all()).results || []
   const routinesVue = typeof villeOpenClawRoutinesVue === 'function' ? await villeOpenClawRoutinesVue(db, { runs: 12 }).catch(() => ({ routines: [], runs: [] })) : { routines: [], runs: [] }
   const apiVue = typeof villeOpenClawApiClesVue === 'function' ? await villeOpenClawApiClesVue(db).catch(() => null) : null
-  const blocages = typeof villeOpenClawBlocagesVue === 'function' ? await villeOpenClawBlocagesVue(db).catch(() => []) : []
+  const blocages = typeof villeOpenClawBlocagesVue === 'function' ? await villeOpenClawBlocagesVue(db, env).catch(() => []) : []
   const hooksVue = typeof villeOpenClawHooksVue === 'function' ? await villeOpenClawHooksVue(db).catch(() => ({ hooks: [], runs: [] })) : { hooks: [], runs: [] }
+  const bassinsVue = typeof villeInferenceBassinsVue === 'function' ? await villeInferenceBassinsVue(db, env).catch(() => null) : null
   const workflows = typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef() : []
   const competencesCat = typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue() : []
   const webhookRow = canaux.canaux.find(c => c.code === 'webhook') || null
@@ -610,7 +611,7 @@ async function villeOpenClawVue(db, env = null) {
     sessions, etapes: etapesRows.slice(0, 20).map(e => ({ ...e, ok: Number(e.ok) === 1 })), file, memoire, presence: presenceVue.presence, pilotage, compactions,
     routines: routinesVue.routines, routines_runs: routinesVue.runs,
     hooks: hooksVue.hooks, hooks_runs: hooksVue.runs, workflows, competences: competencesCat,
-    api: apiVue, blocages, webhook: webhookRow ? { jeton_configure: webhookRow.etat === 'branche', detail: webhookRow.detail || null, dernier_at: webhookRow.dernier_at ?? null, dernier_agent: webhookRow.dernier_agent || null, endpoints: ['/hooks/agent', '/hooks/wake'] } : null,
+    api: apiVue, blocages, bassins: bassinsVue, webhook: webhookRow ? { jeton_configure: webhookRow.etat === 'branche', detail: webhookRow.detail || null, dernier_at: webhookRow.dernier_at ?? null, dernier_agent: webhookRow.dernier_agent || null, endpoints: ['/hooks/agent', '/hooks/wake'] } : null,
   }
 }
 
@@ -896,7 +897,8 @@ async function villeOpenClawGet(db, pathname, env = null) {
   if (pathname === '/openclaw/compactions') return { ok: true, compactions: (await sql(db, 'SELECT * FROM ville_openclaw_compactions ORDER BY id DESC LIMIT 50').all()).results }
   if (pathname === '/openclaw/routines') return await villeOpenClawRoutinesVue(db)
   if (pathname === '/openclaw/api/cles') return await villeOpenClawApiClesVue(db)
-  if (pathname === '/openclaw/blocages') return { ok: true, blocages: await villeOpenClawBlocagesVue(db) }
+  if (pathname === '/openclaw/blocages') return { ok: true, blocages: await villeOpenClawBlocagesVue(db, env) }
+  if (pathname === '/openclaw/bassins') return await villeInferenceBassinsVue(db, env)
   if (pathname === '/openclaw/hooks') return await villeOpenClawHooksVue(db)
   if (pathname === '/openclaw/workflows') return { ok: true, workflows: typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef() : [], competences: typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue() : [] }
   if (pathname === '/openclaw/pilotage') return { ok: true, pilotage: (await sql(db, 'SELECT * FROM ville_openclaw_pilotage ORDER BY cle').all()).results }
@@ -954,6 +956,6 @@ if (typeof globalThis !== 'undefined') {
     villeOpenClawWebhookJetonCreer, villeOpenClawWebhookVerifier, villeOpenClawCanauxHorsAppEtat,
     villeOpenClawBlocagesVue, villeOpenAiRoute, villeOpenAiExecuter,
     villeOpenClawHooksVue, villeOpenClawHookCreer, villeOpenClawHookStatut, villeOpenClawHooksExecuter,
-    villeOcWorkflowsDef, villeOcCompetencesCatalogue,
+    villeOcWorkflowsDef, villeOcCompetencesCatalogue, villeInferenceBassinsVue, villeInferenceBassinsConfig,
   }
 }

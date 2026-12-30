@@ -5,6 +5,7 @@ COPY scripts/build.mjs scripts/edict-sql.mjs scripts/
 COPY public public
 COPY src src
 COPY worker worker
+COPY deploiement deploiement
 COPY drizzle drizzle
 COPY sextant sextant
 RUN node scripts/build.mjs
@@ -22,6 +23,7 @@ COPY --from=build --chown=node:node /app/public/data/italy-zones.json public/dat
 COPY services services
 COPY data data
 COPY docs docs
+COPY deploiement deploiement
 COPY scripts/vps.mjs scripts/desk.mjs scripts/gateway.mjs scripts/inference.mjs scripts/idle-inference.mjs scripts/db.mjs scripts/openclaw-profile.mjs scripts/cycle-loop.mjs scripts/
 USER node
 RUN node --check scripts/vps.mjs && node -e "import('./dist/server/index.js').then(m=>{if(!m.default.fetch)process.exit(1)})" && node -e "require('playwright-core');import('node-llama-cpp').then(m=>m.getLlama({gpu:false,build:'never'}))"

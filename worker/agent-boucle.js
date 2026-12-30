@@ -321,7 +321,8 @@ async function villeOcModele(env, ch, messages, { session, tools = null, engine 
   const st = engine && typeof engine === 'object' ? engine : {}
   if (!Number.isFinite(st.essais)) st.essais = 0
   if (!Array.isArray(st.retries)) st.retries = []
-  const options = { session }
+  // L'identité de l'agent est transmise à la passerelle : elle seule classe le bassin (direction/micro).
+  const options = { session, agent: ch.id }
   if (tools && tools.length) { options.tools = tools; options.tool_choice = 'auto' }
   const delai = Math.max(0, Math.min(5000, Number(env?.VILLE_OC_RETRY_MS ?? 150)))
   const appeler = async opts => {

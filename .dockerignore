@@ -9,6 +9,8 @@
 !data/**
 !docs/
 !docs/**
+!deploiement/
+!deploiement/**
 !scripts/
 !scripts/*.mjs
 !src/
