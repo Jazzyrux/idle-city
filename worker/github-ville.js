@@ -101,6 +101,38 @@ async function villeGitLireCle(db, env = {}) {
   return { ok: false, source: null, error: 'Aucune clé de déploiement SSH trouvée : enregistrez-la au coffre (GitHub · clé de déploiement) ou définissez IDLE_GIT_SSH_KEY (chemin ou contenu).' }
 }
 
+async function villeGitOutilVersion(nom, env = {}) {
+  const cp = villeGitBuiltin('node:child_process')
+  if (!cp) return { dispo: false, version: null, erreur: `${nom} absent du runtime (child_process indisponible).` }
+  const e = { ...(globalThis.process?.env || {}), ...(env || {}) }
+  const bin = nom === 'git' ? (e.IDLE_GIT_BIN || 'git') : (e.IDLE_SSH_BIN || 'ssh')
+  const args = nom === 'git' ? ['--version'] : ['-V']
+  const PATH = e.PATH !== undefined ? String(e.PATH) : '/usr/local/bin:/usr/bin:/bin'
+  return await new Promise(resolve => {
+    try {
+      cp.execFile(bin, args, { timeout: 5000, maxBuffer: 64 * 1024, env: { PATH, HOME: e.HOME || '/tmp', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } }, (error, stdout, stderr) => {
+        const sortie = String(stdout || stderr || '').trim().split('\n')[0].trim()
+        if (!error) resolve({ dispo: true, version: sortie.slice(0, 100), erreur: null })
+        else if (error.code === 'ENOENT') resolve({ dispo: false, version: null, erreur: `${nom} absent du runtime (binaire introuvable dans PATH).` })
+        else resolve({ dispo: false, version: null, erreur: `${nom} inutilisable : ${String(sortie || error.message || error).slice(0, 160)}` })
+      })
+    } catch (err) {
+      resolve({ dispo: false, version: null, erreur: `${nom} absent du runtime : ${String(err?.message || err).slice(0, 120)}` })
+    }
+  })
+}
+
+async function villeGitOutilsRuntime(env = {}) {
+  const [git, ssh] = await Promise.all([villeGitOutilVersion('git', env), villeGitOutilVersion('ssh', env)])
+  const manquants = [git.dispo ? null : 'git', ssh.dispo ? null : 'ssh'].filter(Boolean)
+  const details = [git, ssh].filter(x => !x.dispo).map(x => x.erreur).filter(Boolean)
+  return {
+    ok: manquants.length === 0, git: git.dispo, ssh: ssh.dispo,
+    versions: { git: git.version, ssh: ssh.version }, manquants, erreurs: details,
+    erreur: manquants.length ? `Accès git impossible : ${manquants.join(' et ')} absent(s) ou inutilisable(s) au runtime${details.length ? ' (' + details.join(' ; ') + ')' : ''}.` : null,
+  }
+}
+
 async function villeGitExec(args, { cwd, env = {}, timeout = 30000, maxBuffer = 2 * 1024 * 1024 } = {}) {
   const cp = villeGitBuiltin('node:child_process')
   if (!cp) return { ok: false, code: 1, stdout: '', stderr: '', error: 'git indisponible dans ce runtime.' }
@@ -204,13 +236,19 @@ async function villeGitMissionPublier(db, env, chOrId, args = {}, ctx = {}) {
   const messageSujet = `Mission ${agent} : ${titre}`.slice(0, 110)
   const messageCorps = `Livraison réelle de la mission Idle City.\n\nAgent : ${ch.name || agent} (${agent})\nMission : ${mission}\nFichier : ${fichier}\nBranche : ${branche}`.slice(0, 3000)
   const commitUrlBase = `https://github.com/${cfg.repo}`
+  const outils = await villeGitOutilsRuntime(env)
   const ins = await sql(db, `INSERT INTO ville_git_missions(at,maj,agent,agent_nom,mission,titre,repo,remote,branche,fichier,forge,etat,preuve)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, at, at, agent, ch.name || agent, mission, titre, cfg.repo, cfg.remote, branche, fichier, cfg.prMode === 'api' ? 'api' : 'github-actions', 'en_cours', JSON.stringify({ cle_source: null })).run()
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, at, at, agent, ch.name || agent, mission, titre, cfg.repo, cfg.remote, branche, fichier, cfg.prMode === 'api' ? 'api' : 'github-actions', 'en_cours', JSON.stringify({ cle_source: null, outils: { git: outils.git, ssh: outils.ssh } })).run()
   const id = ins.meta.last_row_id
   const maj = async (champs, params) => { try { await sql(db, `UPDATE ville_git_missions SET ${champs}, maj=? WHERE id=?`, ...params, Date.now(), id).run() } catch {} }
   let tmp = null, keyTmp = null
   let commit = null
   try {
+    if (!outils.ok) {
+      const err = Error(outils.erreur || 'Outils git/ssh absents du runtime.')
+      err.status = 503
+      throw err
+    }
     let cle = { ok: true, cle: null, source: 'remote-local' }
     if (!cfg.local) {
       cle = await villeGitLireCle(db, env)
@@ -264,7 +302,7 @@ async function villeGitMissionPublier(db, env, chOrId, args = {}, ctx = {}) {
     if (!verif.ok || refDistante !== commit) throw Error('La branche poussée n’est pas confirmée par origin (hash distant ' + (refDistante || '—') + ').')
     await maj('push_ok=1,etat=?,preuve=?', ['branche_poussee', JSON.stringify({ cle_source: cle.source, push: push.stdout.trim().slice(0, 400), ref_distante: refDistante, commit_url: commitUrl, branche_url: brancheUrl })])
     const pr = await villeGitPR(db, env, cfg, { branche, titre: messageSujet, corps: messageCorps, commit })
-    const preuve = { cle_source: cle.source, branche, commit_hash: commit, commit_url: commitUrl, branche_url: brancheUrl, push_ok: true, ref_distante: refDistante, api_pr: pr.reponse, forge: pr.source, fichier }
+    const preuve = { cle_source: cle.source, outils: { git: outils.versions.git, ssh: outils.versions.ssh }, branche, commit_hash: commit, commit_url: commitUrl, branche_url: brancheUrl, push_ok: true, ref_distante: refDistante, api_pr: pr.reponse, forge: pr.source, fichier }
     await maj('pr_numero=?,pr_url=?,pr_etat=?,pr_titre=?,pr_source=?,forge=?,etat=?,erreur=NULL,preuve=?', [pr.numero, pr.url, pr.etat, pr.titre, pr.source, pr.source, 'reussie', JSON.stringify(preuve)])
     const row = await sql(db, 'SELECT * FROM ville_git_missions WHERE id=?', id).first()
     return { ok: true, mission: villeGitMissionView(row), resume: `branche ${branche} poussée · commit ${commit.slice(0, 10)} · PR n°${pr.numero} (${pr.etat}) ${pr.url}`, sortie: `Mission publiée sur ${cfg.repo}.\nBranche : ${branche}\nCommit : ${commit}\nPR n°${pr.numero} · état GitHub : ${pr.etat}\nURL : ${pr.url}` }
@@ -272,7 +310,7 @@ async function villeGitMissionPublier(db, env, chOrId, args = {}, ctx = {}) {
     const erreur = String(e?.message || e).slice(0, 500)
     await maj('etat=?,erreur=?', [commit ? 'branche_poussee' : 'echec', erreur])
     const row = await sql(db, 'SELECT * FROM ville_git_missions WHERE id=?', id).first()
-    return { ok: false, status: 502, error: erreur, message: erreur, mission: villeGitMissionView(row), resume: `échec mission GitHub n°${id} : ${erreur}`, sortie: `Échec de la mission GitHub n°${id} : ${erreur}` }
+    return { ok: false, status: Number(e?.status) || 502, error: erreur, message: erreur, mission: villeGitMissionView(row), resume: `échec mission GitHub n°${id} : ${erreur}`, sortie: `Échec de la mission GitHub n°${id} : ${erreur}` }
   } finally {
     try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
     try { if (keyTmp) fs.rmSync(keyTmp, { recursive: true, force: true }) } catch {}
@@ -298,14 +336,28 @@ async function villeGitVue(db, env = {}) {
   const cfg = villeGitConfig(env)
   let rows = []
   try { rows = (await sql(db, 'SELECT * FROM ville_git_missions ORDER BY id DESC LIMIT 30').all()).results || [] } catch {}
-  const cle = await villeGitLireCle(db, env).catch(() => ({ ok: false, error: null }))
+  const [cle, outils] = await Promise.all([
+    villeGitLireCle(db, env).catch(() => ({ ok: false, error: 'Lecture de la clé impossible.' })),
+    villeGitOutilsRuntime(env).catch(e => ({ ok: false, git: false, ssh: false, versions: { git: null, ssh: null }, manquants: ['git', 'ssh'], erreurs: [String(e?.message || e)], erreur: 'Sonde des outils git/ssh impossible : ' + String(e?.message || e) })),
+  ])
+  const cleOk = Boolean(cle.ok)
+  const outilsOk = Boolean(outils.ok)
+  const pret = cleOk && outilsOk
+  const erreur = !outilsOk ? (outils.erreur || 'Outils git/ssh absents du runtime.') : (cleOk ? null : (cle.error || 'Aucune clé de déploiement SSH trouvée.'))
   return {
     ok: true, at: Date.now(), total: rows.length,
-    depot: { repo: cfg.repo, remote: cfg.remote, branche_protegee: 'main', forge: cfg.prMode === 'api' ? 'api' : 'github-actions', cle_presente: Boolean(cle.ok), cle_source: cle.ok ? cle.source : null, cle_erreur: cle.ok ? null : cle.error },
+    depot: {
+      repo: cfg.repo, remote: cfg.remote, branche_protegee: 'main', forge: cfg.prMode === 'api' ? 'api' : 'github-actions',
+      outils: { git: Boolean(outils.git), ssh: Boolean(outils.ssh) },
+      outils_versions: outils.versions || { git: null, ssh: null },
+      outils_ok: outilsOk, outils_manquants: outils.manquants || [], outils_erreur: outils.erreur || null,
+      cle_stockee: cleOk, cle_source: cleOk ? cle.source : null,
+      cle_presente: pret, cle_erreur: erreur, pret, erreur,
+    },
     missions: rows.map(villeGitMissionView),
   }
 }
 
 if (typeof globalThis !== 'undefined') {
-  globalThis.__villeGitTestHooks = { villeGitEnsure, villeGitConfig, villeGitLireCle, villeGitMissionPublier, villeGitVue, villeGitChiffrer, villeGitDechiffrer, villeGitBranche }
+  globalThis.__villeGitTestHooks = { villeGitEnsure, villeGitConfig, villeGitLireCle, villeGitOutilsRuntime, villeGitMissionPublier, villeGitVue, villeGitChiffrer, villeGitDechiffrer, villeGitBranche }
 }

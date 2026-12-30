@@ -531,10 +531,14 @@ function githubHtml(d) {
   const depot = g.depot || {}
   const missions = Array.isArray(g.missions) ? g.missions : []
   const reussies = missions.filter(x => x.etat === 'reussie' && x.pr_url).length
-  return `<section class="pieceSection" id="ecranGithub">
+  const outilsOk = depot.outils_ok !== false && depot.outils?.git !== false && depot.outils?.ssh !== false
+  const pret = depot.pret === true || (depot.cle_presente === true && outilsOk)
+  const etatCle = pret ? 'prête (' + esc(dash(depot.cle_source)) + ')' : (!outilsOk ? 'bloquée : ' + esc((depot.outils_manquants || []).join(', ') || 'outils git/ssh') + ' manquant(s)' : 'absente')
+  const blocage = depot.erreur || depot.outils_erreur || (depot.cle_presente ? null : depot.cle_erreur)
+  return `<section class="pieceSection" id="ecranGithub" data-git-outils="${outilsOk ? 'ok' : 'bloque'}">
     <h3>GitHub · missions réelles des agents</h3>
-    <p class="muted">Dépôt ${esc(dash(depot.repo))} · branche protégée ${esc(dash(depot.branche_protegee))} (jamais de push direct) · clé ${depot.cle_presente ? 'présente (' + esc(dash(depot.cle_source)) + ')' : 'absente'} · missions vérifiées par l’API ${esc(countDash(reussies))} / ${esc(countDash(g.total))}.</p>
-    ${depot.cle_presente ? '' : `<p class="muted">${esc(dash(depot.cle_erreur))}</p>`}
+    <p class="muted">Dépôt ${esc(dash(depot.repo))} · branche protégée ${esc(dash(depot.branche_protegee))} (jamais de push direct) · outils git ${depot.outils?.git === false ? 'absent' : 'ok'} · ssh ${depot.outils?.ssh === false ? 'absent' : 'ok'} · clé ${etatCle} · missions vérifiées par l’API ${esc(countDash(reussies))} / ${esc(countDash(g.total))}.</p>
+    ${blocage ? `<p class="muted" data-git-blocage>${esc(dash(blocage))}</p>` : ''}
     <div class="pieceList">${missions.map(m => {
       const etat = String(m.etat || '—')
       const lienCommit = m.commit_url && m.commit_hash ? `<a href="${esc(m.commit_url)}" target="_blank" rel="noopener noreferrer">Voir le commit</a>` : ''

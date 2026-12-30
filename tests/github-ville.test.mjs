@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDB } from '../scripts/db.mjs'
@@ -73,6 +73,114 @@ async function serveurForge({ panne = false } = {}) {
 const appelWorker = (DB, env, path, { method = 'GET', body, headers = {} } = {}) => worker.fetch(new Request('https://local' + path, {
   method, headers: { 'x-city': '1', 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
 }), { DB, ...env })
+
+test('GitHub réel · runtime attendu : git et ssh présents et installés par le Dockerfile de prod', async () => {
+  const dockerfile = readFileSync('Dockerfile', 'utf8')
+  const etapes = dockerfile.split(/^FROM /m).map(x => x.trim()).filter(Boolean)
+  const prod = etapes.at(-1)
+  assert.match(prod, /^node:24-bookworm-slim/m, 'la prod garde la même base node:24-bookworm-slim')
+  const installs = prod.split('\n').filter(l => /apt-get install\b/.test(l))
+  assert.equal(installs.length, 1, 'une seule commande apt-get install en prod')
+  assert.match(installs[0], /--no-install-recommends/)
+  assert.ok(/\sgit(\s|$|&&)/.test(installs[0]), 'git installé dans l’image de prod')
+  assert.ok(/\sopenssh-client(\s|$|&&)/.test(installs[0]), 'openssh-client installé dans l’image de prod')
+  assert.ok(/\schromium(\s|$|&&)/.test(installs[0]), 'chromium reste installé')
+  assert.match(prod, /HEALTHCHECK --start-period=5m --interval=60s --timeout=20s --retries=3 CMD curl -fsS http:\/\/127\.0\.0\.1:3000\/healthz/, 'healthcheck inchangé')
+
+  const racine = mkdtempSync(join(tmpdir(), 'idle-github-outils-'))
+  const clePath = join(racine, 'git_deploy')
+  writeFileSync(clePath, '-----BEGIN OPENSSH PRIVATE KEY-----\n' + 'A'.repeat(160) + '\n-----END OPENSSH PRIVATE KEY-----\n')
+  const DB = openDB(':memory:')
+  try {
+    const env = { ATLAS_DATA_ROOT: racine, IDLE_GIT_SSH_KEY: clePath }
+    const vue = await (await appelWorker(DB, env, '/api/ville/github')).json()
+    assert.equal(vue.ok, true)
+    assert.equal(vue.depot.outils.git, true, 'git est présent dans le runtime')
+    assert.equal(vue.depot.outils.ssh, true, 'ssh est présent dans le runtime')
+    assert.equal(vue.depot.outils_ok, true)
+    assert.match(String(vue.depot.outils_versions.git), /git version/)
+    assert.match(String(vue.depot.outils_versions.ssh), /OpenSSH/i)
+    assert.equal(vue.depot.pret, true)
+    assert.equal(vue.depot.cle_presente, true)
+    assert.equal(vue.depot.cle_source, 'environnement')
+    assert.equal(vue.depot.cle_erreur, null)
+  } finally {
+    rmSync(racine, { recursive: true, force: true })
+  }
+})
+
+test('GitHub réel · git ou ssh absent du runtime : la sonde le dit et la livraison refuse proprement', async () => {
+  const { racine, origin, main } = preparerDepot()
+  const DB = openDB(':memory:')
+  const clePath = join(racine, 'git_deploy')
+  writeFileSync(clePath, '-----BEGIN OPENSSH PRIVATE KEY-----\n' + 'A'.repeat(160) + '\n-----END OPENSSH PRIVATE KEY-----\n')
+  const binVide = join(racine, 'bin-vide')
+  const binSansSsh = join(racine, 'bin-sans-ssh')
+  mkdirSync(binVide, { recursive: true })
+  mkdirSync(binSansSsh, { recursive: true })
+  const vraiGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  symlinkSync(vraiGit, join(binSansSsh, 'git'))
+  const base = {
+    ATLAS_DATA_ROOT: racine, IDLE_GIT_REMOTE: origin, IDLE_GIT_REPO: 'Jazzyrux/idle-city', IDLE_GIT_PR_MODE: 'api',
+    IDLE_GITHUB_API_URL: 'http://127.0.0.1:9', IDLE_GIT_SSH_KEY: clePath, IDLE_GIT_PR_TIMEOUT_MS: '2000',
+  }
+  try {
+    const envVide = { ...base, PATH: binVide }
+    const vue = await (await appelWorker(DB, envVide, '/api/ville/github')).json()
+    assert.equal(vue.ok, true)
+    assert.equal(vue.depot.outils_ok, false)
+    assert.equal(vue.depot.outils.git, false)
+    assert.equal(vue.depot.outils.ssh, false)
+    assert.deepEqual([...vue.depot.outils_manquants].sort(), ['git', 'ssh'])
+    assert.equal(vue.depot.pret, false)
+    assert.equal(vue.depot.cle_presente, false, 'jamais cle_presente true quand git/ssh manquent')
+    assert.equal(vue.depot.cle_stockee, true)
+    assert.equal(vue.depot.cle_source, 'environnement')
+    assert.match(vue.depot.cle_erreur, /git/)
+    assert.match(vue.depot.cle_erreur, /ssh/)
+    assert.match(vue.depot.outils_erreur, /absent/)
+
+    const r = await appelWorker(DB, envVide, '/api/ville/github/mission', {
+      method: 'POST', body: { agent: 'taizi', mission: 'Test outils absents', titre: 'Outils absents', fichier: 'livraisons/absents.md' },
+    })
+    const json = await r.json()
+    assert.equal(r.status, 503, JSON.stringify(json).slice(0, 400))
+    assert.equal(json.ok, false)
+    assert.match(json.error, /git/)
+    assert.match(json.error, /ssh/)
+    assert.equal(json.mission.etat, 'echec')
+    assert.match(json.mission.erreur, /absent|inutilisable/)
+    assert.equal(json.mission.commit_hash, null)
+    assert.equal(json.mission.push_ok, false)
+    assert.equal(git(['--git-dir', origin, 'rev-parse', 'refs/heads/main']), main)
+    const branches = git(['--git-dir', origin, 'for-each-ref', '--format=%(refname)', 'refs/heads']).split('\n')
+    assert.equal(branches.filter(b => b.startsWith('refs/heads/idle-mission/')).length, 0)
+    const html = piecesOverviewHtml({ github: vue }, { items: [] })
+    assert.ok(html.includes('data-git-blocage'))
+    assert.ok(html.includes('git absent'))
+    assert.ok(!/clé présente/.test(html))
+
+    const envSansSsh = { ...base, PATH: binSansSsh }
+    const vueSsh = await (await appelWorker(DB, envSansSsh, '/api/ville/github')).json()
+    assert.equal(vueSsh.depot.outils.git, true)
+    assert.equal(vueSsh.depot.outils.ssh, false)
+    assert.deepEqual(vueSsh.depot.outils_manquants, ['ssh'])
+    assert.equal(vueSsh.depot.pret, false)
+    assert.equal(vueSsh.depot.cle_presente, false)
+    assert.match(vueSsh.depot.cle_erreur, /ssh/)
+    const r2 = await appelWorker(DB, envSansSsh, '/api/ville/github/mission', {
+      method: 'POST', body: { agent: 'taizi', mission: 'Test ssh absent', titre: 'Ssh absent', fichier: 'livraisons/sans-ssh.md' },
+    })
+    const json2 = await r2.json()
+    assert.equal(r2.status, 503)
+    assert.equal(json2.ok, false)
+    assert.match(json2.error, /ssh/)
+    assert.equal(json2.mission.etat, 'echec')
+    assert.equal(git(['--git-dir', origin, 'rev-parse', 'refs/heads/main']), main)
+  } finally {
+    rmSync(racine, { recursive: true, force: true })
+  }
+})
 
 test('GitHub réel simulé · un agent décide git_livrer : branche, fichier, commit, push et PR confirmée par l’API', async () => {
   const { racine, origin, main } = preparerDepot()
