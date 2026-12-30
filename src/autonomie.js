@@ -51,8 +51,11 @@ const PROOF_LABELS = {
   nuit: 'Nuit', tache_agent: 'Tâche agent', source: 'Source', projet: 'Projet', mission: 'Mission',
   statut: 'Statut', avant: 'Avant', apres: 'Après', par: 'Par',
   serieSansEffet: 'Série sans effet', passesSansEffet: 'Passes sans effet', passesUtiles: 'Passes utiles', seuil: 'Seuil',
+  zoneLabel: 'Zone', nombreMesuresManquantes: 'Mesures manquantes', fileEnAttente: 'File en attente',
+  scoreBureau: 'Score du bureau', besoins: 'Besoins', unites: 'Unités', roleMesure: 'Rôle de mesure',
+  tache_agent_erreur: 'Erreur de commande', grade: 'Grade', agentsActifs: 'Agents actifs',
 }
-const PROOF_INTERDITS = new Set(['ids'])
+const PROOF_INTERDITS = new Set(['ids', 'besoins', 'unites'])
 const PROOF_VALUES = {
   rejetee: 'rejetée', annulee: 'annulée', bloquee: 'bloquée', terminee: 'terminée', recue: 'reçue',
   en_cours: 'en cours', planifiee: 'planifiée', distribuee: 'distribuée', attribuee: 'attribuée',
@@ -68,10 +71,11 @@ function proofValue(v) {
   return PROOF_VALUES[s] || s
 }
 function proofHtml(obj) {
-  if (!obj || typeof obj !== 'object') return `<span class="muted">Donnée déclencheuse : ${DASH}</span>`
+  const label = `<span class="autoLabel">Mesure déclencheuse</span>`
+  if (!obj || typeof obj !== 'object') return `${label}<span class="muted">${DASH}</span>`
   const entries = Object.entries(obj).filter(([k, v]) => !PROOF_INTERDITS.has(k) && v != null && v !== '' && !(Array.isArray(v) && !v.length))
-  if (!entries.length) return `<span class="muted">Donnée déclencheuse : ${DASH}</span>`
-  return entries.slice(0, 12).map(([k, v]) => `<span class="autoProofItem"><b>${esc(PROOF_LABELS[k] || k)}</b> ${esc(proofValue(v))}</span>`).join('')
+  if (!entries.length) return `${label}<span class="muted">${DASH}</span>`
+  return label + entries.slice(0, 12).map(([k, v]) => `<span class="autoProofItem"><b>${esc(PROOF_LABELS[k] || k)}</b> ${esc(proofValue(v))}</span>`).join('')
 }
 
 export async function refreshAutonomie() {
@@ -106,16 +110,16 @@ function targetHtml(d) {
 }
 function effetHtml(d) {
   const e = d.effet
-  if (!e || typeof e !== 'object' || !Object.keys(e).length) return `<div class="autoEffect"><b>Ce que ça a changé</b> ${esc(DASH)}</div>`
-  return `<div class="autoEffect"><b>Ce que ça a changé</b> ${esc(proofValue(e))}</div>`
+  if (!e || typeof e !== 'object' || !Object.keys(e).length) return `<div class="autoEffect"><b>Effet · Ce que ça a changé</b> ${esc(DASH)}</div>`
+  return `<div class="autoEffect"><b>Effet · Ce que ça a changé</b> ${esc(proofValue(e))}</div>`
 }
 function decisionRow(d, data) {
   const statut = d.statut && d.statut !== 'appliquee' ? `<span class="autoStatut ${esc(d.statut)}">${esc(d.statut === 'refusee' ? 'refusée' : d.statut === 'escaladee' ? 'escaladée' : d.statut)}</span>` : ''
   return `<article class="autoRow">
-    <div class="autoTop"><span class="autoAction cat-${esc(d.categorie || 'autre')}">${esc(actionLabel(d, data))}</span>${statut}${timeTag(d.at, d.at_iso)}</div>
-    <div class="autoWho">${actorHtml(d)}</div>
-    <div class="autoTarget">Cible : ${targetHtml(d)}</div>
-    <p class="autoMotif">${esc(dash(d.motif))}</p>
+    <div class="autoTop"><span class="autoAction cat-${esc(d.categorie || 'autre')}">${esc(actionLabel(d, data))}</span>${statut}<span class="autoWhen"><span class="autoLabel">Horodatage</span> ${timeTag(d.at, d.at_iso)}</span></div>
+    <div class="autoWho"><span class="autoLabel">Agent</span> ${actorHtml(d)}</div>
+    <div class="autoTarget"><span class="autoLabel">Cible</span> ${targetHtml(d)}</div>
+    <p class="autoMotif"><span class="autoLabel">Décision</span> ${esc(dash(d.motif))}</p>
     <div class="autoProof">${proofHtml(d.declencheur)}</div>
     ${effetHtml(d)}
     <div class="ecranTags"><button type="button" class="ecranChip" data-open-autonomie="${esc(d.categorie || 'toutes')}">Filtrer : ${esc(dash(d.categorie_label || d.categorie || 'toutes'))}</button>${d.ref_mission ? `<button type="button" class="ecranChip" data-fiche="mission:${esc(d.ref_mission)}">Mission</button>` : ''}${d.ref_projet ? `<button type="button" class="ecranChip" data-fiche="project:${esc(d.ref_projet)}">Projet</button>` : ''}${d.ref_tache != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(d.ref_tache)}">Tâche n°${esc(d.ref_tache)}</button>` : ''}${d.ref_livraison ? `<button type="button" class="ecranChip" data-fiche="delivery:${esc(d.ref_livraison)}">Livraison</button>` : ''}${d.ref_zone ? `<button type="button" class="ecranChip" data-fiche="zone:${esc(d.ref_zone)}">Zone</button>` : ''}</div>
@@ -153,6 +157,7 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
     <div class="card"><small>Affectations actives</small><b>${esc(countDash(c.affectationsActives))}</b></div>
     <div class="card"><small>Blocages clos sans attente</small><b>${esc(countDash(c.clotures))}</b></div>
     <div class="card"><small>Escalades à Jules</small><b>${esc(countDash(c.escalades))}</b></div>
+    <div class="card"><small>Attentes humaines</small><b>${esc(countDash(c.attentesHumaines ?? data.attentes?.humaine))}</b></div>
     <div class="card"><small>Dernière boucle</small><b>${esc(boucle?.at ? whenDash(boucle.at) : DASH)}</b></div>
   </section>`
   const hg = hierarchie?.goal
@@ -191,6 +196,11 @@ export function autonomieViewHtml(data, { filtre = 'toutes', error = '', loading
         </div>
       </li>`
     }).join('')}</ol></section>`
+  if (data.attentes) {
+    const at = data.attentes
+    const items = Array.isArray(at.items) ? at.items : []
+    html += `<section class="autoSection"><h3>Attentes réelles</h3><p class="muted">Tâches en attente d'action humaine : ${esc(countDash(at.humaine))} · reprise ou clôture automatique : ${esc(countDash(at.automatique))} · total : ${esc(countDash(at.total))}</p><div class="autoList">${items.slice(0, 8).map(it => `<div class="autoBureauRow"><b>${esc(it.humaine ? 'Attente humaine' : 'Automatique')} · ${esc(dash(it.categorie))}</b><small>${esc(dash(it.raison))}</small></div>`).join('') || `<p class="muted">Aucune tâche en attente : ${DASH}</p>`}</div></section>`
+  }
   if (b.error) html += `<p class="errline">Besoins réels illisibles : ${esc(b.error)}</p>`
   else {
     html += `<section class="autoSection"><h3>Besoins réels constatés</h3><div class="autoNeedGrid">

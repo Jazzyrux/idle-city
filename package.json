@@ -13,6 +13,7 @@
     "build": "node scripts/build.mjs",
     "releve": "node scripts/build-releve.mjs",
     "preuve:github": "node scripts/preuve-github.mjs",
+    "preuve:autonomie": "node scripts/preuve-autonomie.mjs",
     "connectors:snapshot": "node scripts/build-connectors-snapshot.mjs",
     "connectors:test": "node --test connectors/services/starnet/agents/*.test.mjs connectors/services/starnet/agents/adapters/*.test.mjs",
     "test": "node --test connectors/services/starnet/agents/*.test.mjs connectors/services/starnet/agents/adapters/*.test.mjs tests/*.test.mjs",

@@ -275,7 +275,14 @@ dialog#autonomie::backdrop{background:#04121acc}
 #autonomieBody .autoList{display:grid;gap:5px}
 #autonomieBody .autoRow{display:grid;gap:4px;background:#102a38;border:1px solid #274653;border-radius:12px;padding:9px 10px;min-width:0}
 #autonomieBody .autoTop{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-#autonomieBody .autoTop time{margin-left:auto;color:#8fc4bd;font-size:11px}
+#autonomieBody .autoTop time{color:#8fc4bd;font-size:11px}
+#autonomieBody .autoWhen{display:inline-flex;align-items:center;gap:4px;margin-left:auto;min-width:0;flex-wrap:wrap;justify-content:flex-end}
+#autonomieBody .autoLabel{font-size:10px;color:#8fc4bd;letter-spacing:.04em;text-transform:uppercase;font-weight:700;margin-right:3px}
+#autonomieBody .autoTop .autoAction{margin-right:0}
+#autonomieBody .autoProof .autoLabel{flex:0 0 auto;align-self:center}
+#autonomieBody .autoMotif .autoLabel{display:inline;margin-right:4px}
+#autonomieBody .autoWho .autoLabel,#autonomieBody .autoTarget .autoLabel{display:inline;margin-right:4px}
+#autonomieBody .autoWho b{color:#e6f3f0}
 #autonomieBody .autoAction{display:inline-block;padding:2px 8px;border-radius:999px;background:#173d4a;color:#a6efd8;font-size:11px;font-weight:700;letter-spacing:.03em}
 #autonomieBody .autoAction.cat-rh{background:#1d4a3d;color:#b6f8e2}
 #autonomieBody .autoAction.cat-escalade{background:#5a2b1d;color:#ffd1b0}

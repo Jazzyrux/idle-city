@@ -189,7 +189,13 @@ test('Journal · les décisions autonomes couvrent tous les rôles et bureaux av
   try {
     const org = await f.getJson('/organisation')
     let c = null
-    for (let i = 0; i < 4; i++) c = await f.cycle()
+    const travauxCycles = []
+    const tachesCycles = new Set()
+    for (let i = 0; i < 4; i++) {
+      c = await f.cycle()
+      if (c?.tache != null) tachesCycles.add(c.tache)
+      if (Array.isArray(c.travaux)) travauxCycles.push(...c.travaux)
+    }
     const vue = await f.getJson('/edict/autonomie')
     const actions = new Set(vue.decisions.map(d => d.action))
     for (const a of ['choisir_zone', 'deleguer', 'mesurer', 'noter', 'auditer']) {
@@ -198,12 +204,16 @@ test('Journal · les décisions autonomes couvrent tous les rôles et bureaux av
     for (const expected of ['recruter', 'commander_robot', 'creer_sous_agent', 'affecter', 'muter', 'escalader_jules']) {
       assert.ok(vue.actions[expected], 'action RH autonome restaurée et exposée : ' + expected)
     }
-    // Sans besoin réel (aucune tâche bloquée, aucune mission sans agent), aucune création ni affectation.
-    assert.equal(vue.counts.recrutements, 0)
-    assert.equal(vue.counts.affectationsActives, 0)
+    // Le besoin mesuré (mesures ATLAS manquantes) déclenche de vrais recrutements, sans attente humaine.
+    assert.ok(vue.counts.recrutements >= 1, 'recrutement autonome sur besoin mesuré')
     assert.equal(vue.counts.escalades, 0)
+    const recrutementsMesures = vue.decisions.filter(d => ['recruter', 'creer_sous_agent'].includes(d.action) && d.statut === 'appliquee')
+    assert.ok(recrutementsMesures.length >= 1)
+    for (const r of recrutementsMesures) {
+      assert.ok(r.declencheur.zone && r.declencheur.role && r.declencheur.nombreMesuresManquantes > 0, 'recrutement motivé par une zone, un rôle et des mesures manquantes réelles')
+    }
     const measure = vue.decisions.filter(d => d.action === 'mesurer' && d.ref_livraison)
-    const travauxCible = c.travaux || []
+    const travauxCible = travauxCycles
     for (const b of ['analyses', 'bases', 'source']) {
       const d = measure.find(x => x.bureau === b && travauxCible.some(t => t.id === x.ref_livraison))
       assert.ok(d, 'le journal montre le travail réel du bureau ' + b)
@@ -217,13 +227,13 @@ test('Journal · les décisions autonomes couvrent tous les rôles et bureaux av
     assert.ok(acteurs.size >= org.bureaux.length, 'plusieurs acteurs réels dans le journal : ' + acteurs.size)
     const bureauxJournal = new Set(vue.decisions.map(d => d.bureau).filter(Boolean))
     for (const b of org.bureaux) assert.ok(bureauxJournal.has(b.id), 'bureau engagé dans le journal : ' + b.id)
-    const del = vue.decisions.find(d => d.action === 'deleguer' && d.ref_tache === c.tache)
-    assert.ok(del && del.acteur === 'taizi', 'délégation Taizi tracée pour la tâche du cycle')
+    const del = vue.decisions.find(d => d.action === 'deleguer' && tachesCycles.has(d.ref_tache))
+    assert.ok(del && del.acteur === 'taizi', 'délégation Taizi tracée pour une tâche réelle des cycles')
     assert.ok(del.cible && Array.isArray(del.declencheur.bureaux) && del.declencheur.bureaux.length > 0, 'délégation avec cible et bureaux réels')
     const z = vue.decisions.find(d => d.action === 'choisir_zone' && d.declencheur.zone)
     assert.ok(z && z.acteur === 'zhongshu' && Number.isFinite(z.declencheur.mesuresManquantes), 'choix de zone par zhongshu motivé par la donnée réelle')
-    const audit = vue.decisions.find(d => d.action === 'auditer' && d.acteur === 'xingbu' && d.bureau === 'nuit')
-    assert.ok(audit && audit.ref_tache === c.tache && audit.declencheur.provenance === true, 'journal de nuit tenu par xingbu')
+    const audit = vue.decisions.find(d => d.action === 'auditer' && d.acteur === 'xingbu' && d.bureau === 'nuit' && tachesCycles.has(d.ref_tache))
+    assert.ok(audit && audit.declencheur.provenance === true, 'journal de nuit tenu par xingbu')
     for (const d of vue.decisions) {
       assert.ok(Number.isFinite(d.at) && d.acteur && d.acteur_nom, 'décision datée et attribuée : ' + d.action)
       assert.ok(d.cible != null && d.motif && d.declencheur && typeof d.declencheur === 'object', 'cible, motif et déclencheur présents : ' + d.action)

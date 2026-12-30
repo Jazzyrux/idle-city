@@ -74,7 +74,7 @@ function villeEdictCycleEstMission(row) {
 }
 
 // Exécute une tâche d'agent ouverte (reprise par le cycle) et rend ses résultats réels.
-async function villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, now) {
+async function villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, now, planPending = []) {
   const rows = (await sql(db, "SELECT * FROM ville_taches_agents WHERE etat IN ('planifiee','distribuee','en_cours') ORDER BY id").all()).results
     .filter(row => !villeEdictCycleEstMission(row))
   const resultats = [], livraisons = []
@@ -92,12 +92,13 @@ async function villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, now) {
       for (const d of res.livraisons || []) {
         const l = villeEdictCycleLivraison(d, row.bureau)
         livraisons.push(l)
+        const missingZone = Array.isArray(planPending) ? planPending.find(e => e.key === (l.zone?.key || null))?.missing?.length : undefined
         await villeEdictTrace(db, row.ordre ?? ordreId, row.agent, 'livraison', `${l.id} · ${l.value} ${l.unit} · ${l.zone?.label || l.zone?.key} → ${l.fichier}`, 1).catch(() => {})
         await villeAutonomieLog(db, {
           cycle: autoCycleId, at: Date.now(), acteur: row.agent, categorie: 'mesure', bureau: row.bureau, action: 'mesurer',
           cible: l.zone?.key || null, cible_label: l.zone?.label || row.titre, ref_tache: row.ordre ?? null, ref_zone: l.zone?.key || null, ref_livraison: l.id,
           motif: `${row.titre} : ${l.value} ${l.unit} pour ${l.zone?.label || l.zone?.key} · source ${l.source?.name || l.source?.file || '—'}.`,
-          declencheur: { tache: row.ordre ?? null, tache_agent: row.id, role: row.agent, zone: l.zone?.key || null, unite: l.unit, valeur: l.value, source: l.source?.file || l.source?.name || null, ids: [l.id], reprise: true },
+          declencheur: { tache: row.ordre ?? null, tache_agent: row.id, role: row.agent, zone: l.zone?.key || null, unite: l.unit, valeur: l.value, source: l.source?.file || l.source?.name || null, mesuresManquantes: Number.isFinite(missingZone) ? missingZone : null, ids: [l.id], reprise: true },
           avant: { livraisons: 0 }, apres: { livraison: l.id, valeur: l.value ?? null, unite: l.unit || null },
           effet: { livraison: l.id, valeur: l.value ?? null, unite: l.unit || null, zone: l.zone?.key || null, tache_agent: row.id, reprise: true },
         }).catch(() => {})
@@ -271,16 +272,17 @@ async function villeEdictAutonomousCycle(db, env = {}) {
       const ordreId = tachesOuvertesCycle[0].ordre ?? null
       const zoneT = villeOrchZoneDeTache(tachesOuvertesCycle[0])
       const entry = zoneT.key ? (plan.catalog.find(e => e.key === zoneT.key) || null) : null
+      const mesuresManquantesReprise = (plan.pending.find(e => e.key === zoneT.key)?.missing || []).length
       await villeAutonomieLog(db, {
         cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'choisir_zone',
         cible: zoneT.key, cible_label: entry ? villeAtlasZoneTitle(entry) : (zoneT.key || 'tâche ouverte'),
         ref_zone: zoneT.key, ref_tache: ordreId,
         motif: `Reprise prioritaire : ${tachesOuvertesCycle.length} tâche(s) d'agent ouverte(s) sur ${zoneT.key || 'zone en cours'} · ${tachesOuvertesCycle.map(t => `n°${t.id} ${t.agent}`).join(', ')}.`,
-        declencheur: { zone: zoneT.key, tachesOuvertes: tachesOuvertesCycle.length, taches: tachesOuvertesCycle.map(t => ({ id: t.id, agent: t.agent, etat: t.etat })), source: plan.source?.file || null, releve: plan.source?.releve || null, tache: ordreId },
+        declencheur: { zone: zoneT.key, mesuresManquantes: mesuresManquantesReprise, tachesOuvertes: tachesOuvertesCycle.length, taches: tachesOuvertesCycle.map(t => ({ id: t.id, agent: t.agent, etat: t.etat })), source: plan.source?.file || null, releve: plan.source?.releve || null, tache: ordreId },
         avant: { tachesOuvertes: tachesOuvertesCycle.length }, apres: { zoneReprise: zoneT.key || null },
         effet: { zone: zoneT.key || null, tachesOuvertes: tachesOuvertesCycle.length, reprise: true },
       }).catch(() => {})
-      const rep = await villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, Date.now())
+      const rep = await villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, Date.now(), plan.pending)
       const livraisons = rep.livraisons
       const resultats = rep.resultats
       let resultatsBilan = resultats

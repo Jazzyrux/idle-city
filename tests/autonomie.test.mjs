@@ -84,31 +84,35 @@ test('Autonomie · la vue expose des besoins réels déduits des données, sans 
   } finally { f.cleanup() }
 })
 
-test('Autonomie · la boucle réelle enchaîne les zones par la hiérarchie, sans recrutement ni affectation automatique', async () => {
+test('Autonomie · la boucle réelle recrute sur besoin mesuré, exécute, livre, note et promeut', async () => {
   const f = fixture()
   try {
     const c1 = await f.cycle()
     assert.equal(c1.nothing, false)
-    assert.equal(c1.creations.length, 0, 'aucun robot ni agent créé automatiquement')
+    assert.ok(c1.creations.length >= 1, 'un agent neuf est créé parce qu’un besoin mesuré le justifie')
+    const recrue = c1.creations.find(x => x.type !== 'robot') || c1.creations[0]
+    assert.ok(recrue.cible && recrue.zone && recrue.roleMesure, 'recrutement rattaché à une zone et un rôle de mesure réels')
+    assert.ok(recrue.tache_agent != null, 'commande réelle créée pour l’agent recruté')
     const c2 = await f.cycle()
     assert.equal(c2.nothing, false)
-    assert.equal(c2.creations.length, 0)
-    assert.notEqual(c2.region.code, c1.region.code, 'zone suivante réellement différente')
-    await f.cycle()
-    await f.cycle()
+    assert.ok(c2.livraisons.length > 0, 'le cycle suivant exécute et livre')
     const vue = await f.getJson('/edict/autonomie')
     const actions = new Set(vue.decisions.map(d => d.action))
-    for (const a of ['choisir_zone', 'deleguer', 'mesurer', 'noter', 'creer_mission', 'ouvrir_projet', 'auditer']) {
+    for (const a of ['choisir_zone', 'deleguer', 'mesurer', 'noter', 'creer_mission', 'ouvrir_projet', 'auditer', 'recruter', 'promouvoir']) {
       assert.ok(actions.has(a), 'décision autonome réelle attendue : ' + a)
     }
-    for (const old of ['recruter', 'commander_robot', 'creer_sous_agent', 'affecter', 'muter', 'escalader_jules']) {
-      assert.ok(!actions.has(old), 'décision de coquille vide supprimée : ' + old)
-    }
-    assert.equal(vue.counts.recrutements, 0)
-    assert.equal(vue.counts.cycles, 4)
-    assert.equal(vue.equipe.actifs.length, 10, 'équipe active inchangée')
-    assert.equal(vue.equipe.retires.length, 24)
-    assert.ok(vue.decisions.some(d => d.action === 'noter'), 'notation réelle des agents actifs évalués')
+    assert.ok(!actions.has('escalader_jules'), 'aucune escalade humaine dans la boucle')
+    assert.ok(vue.counts.recrutements >= 1)
+    assert.ok(vue.counts.escalades === 0)
+    assert.ok(vue.equipe.actifs.length > 10, 'équipe active agrandie par le recrutement réel')
+    assert.ok(vue.decisions.some(d => d.action === 'noter' && d.cible === recrue.cible), 'notation de l’agent recruté')
+    const tacheRecrue = f.DB.prepare('SELECT * FROM ville_taches_agents WHERE agent=? ORDER BY id DESC LIMIT 1').bind(recrue.cible).first()
+    assert.ok(tacheRecrue && tacheRecrue.etat === 'terminee', 'tâche de l’agent recruté exécutée et terminée')
+    assert.ok(JSON.parse(tacheRecrue.livraison || '[]').length >= 1, 'livraison neuve rattachée à l’agent recruté')
+    const noteRecrue = vue.decisions.find(d => d.action === 'noter' && d.cible === recrue.cible)
+    assert.ok(noteRecrue && noteRecrue.declencheur.succes >= 1 && noteRecrue.effet.xp > 0, 'XP et note mesurés pour l’agent recruté')
+    const promotion = vue.decisions.find(d => d.action === 'promouvoir' && d.statut === 'appliquee')
+    assert.ok(promotion && promotion.declencheur.xp > 0 && promotion.effet.grade > promotion.effet.gradeAvant, 'progression réelle avec mesure de départ')
     // Chaque décision est datée, motivée, attribuée à un agent et porte la donnée déclencheuse.
     for (const d of vue.decisions) {
       assert.ok(Number.isFinite(d.at), 'décision datée')
@@ -122,21 +126,19 @@ test('Autonomie · la boucle réelle enchaîne les zones par la hiérarchie, san
     assert.ok(Array.isArray(del.declencheur.bureaux) && del.declencheur.bureaux.length)
     const mission = vue.decisions.find(d => d.action === 'creer_mission')
     assert.ok(mission.declencheur.tache && mission.declencheur.livraisons > 0, 'mission réelle issue des livraisons')
-    const edict = await f.getJson('/edict')
-    assert.ok(!edict.agents.some(a => a.nom === 'Veilleur ATLAS'))
-    assert.ok(!edict.robots.some(r => r.nom === 'Atlas'))
     const creations = f.DB.prepare('SELECT COUNT(*) n FROM ville_edict_creations').first().n
-    assert.equal(creations, 0, 'aucune création persistée')
-    assert.ok(vue.besoins.bureaux.every(b => b.budgetRestant === 300), 'budgets intacts : aucune dépense automatique')
+    assert.ok(creations >= 1, 'créations persistées')
+    assert.ok(vue.besoins.bureaux.some(b => b.budgetRestant < 300), 'dépense réelle engagée pour le recrutement')
     const hubu = vue.hr.find(x => x.id === 'hubu')
     assert.ok(hubu && hubu.xp > 0 && hubu.evaluations > 0 && hubu.derMouvement, 'notation et dernier mouvement persistants')
+    assert.equal(vue.attentes.humaine, 0, 'aucune tâche en attente d’un humain')
     // Aucun agent retiré n'est noté ni n'exécute de tâche.
     const retires = new Set(vue.equipe.retires.map(r => r.agent))
     assert.ok(vue.decisions.filter(d => d.action === 'noter').every(d => !retires.has(d.cible)), 'seuls les actifs sont notés')
   } finally { f.cleanup() }
 })
 
-test('Autonomie · notation, sanction, renfort réel et escalade à Jules d’un blocage persistant', async () => {
+test('Autonomie · notation, sanction, renfort réel et clôture sans humain d’un blocage persistant', async () => {
   const f = fixture()
   try {
     const now = Date.now()
@@ -155,15 +157,17 @@ test('Autonomie · notation, sanction, renfort réel et escalade à Jules d’un
       .bind('xingbu', 'outil', 'audit-test', '{}', 'Échec réel de contrôle', 0, now, 5).run()
     const res = await f.cycle()
     const vue = await f.getJson('/edict/autonomie')
-    const escalade = vue.decisions.find(d => d.action === 'escalader_jules' && d.ref_tache === taskId)
-    assert.ok(escalade, 'blocage réel escaladé à Jules par une décision datée')
-    assert.equal(escalade.statut, 'escaladee')
-    assert.equal(escalade.acteur, 'taizi')
-    assert.match(escalade.motif, /Blocage réel : tâche n°/)
-    assert.ok(escalade.declencheur.tentatives >= 2 && escalade.declencheur.maxTentatives === 2)
-    assert.equal(vue.counts.escalades, 1, 'escalade humaine comptée')
-    assert.equal(vue.escalades.length, 1)
-    assert.equal(res.autonome.escalatees, 1)
+    const clore = vue.decisions.find(d => d.action === 'clore_bloquee' && d.ref_tache === taskId)
+    assert.ok(clore, 'blocage réel clos par une décision datée, sans attente humaine')
+    assert.equal(clore.statut, 'appliquee')
+    assert.equal(clore.acteur, 'taizi')
+    assert.match(clore.motif, /Blocage clos sans attente/)
+    assert.ok(clore.declencheur.tentatives >= 2 && clore.declencheur.maxTentatives === 2)
+    assert.ok(!vue.decisions.some(d => d.action === 'escalader_jules'), 'aucune escalade humaine')
+    assert.equal(vue.counts.escalades, 0, 'aucune escalade humaine comptée')
+    assert.equal(res.autonome.escalatees, 0)
+    assert.equal(vue.attentes.humaine, 0, 'aucune attente humaine dans l’audit réel')
+    assert.equal(f.DB.prepare('SELECT etat FROM ville_edict_taches WHERE id=?').bind(taskId).first().etat, 'rejetee', 'tâche bloquée close sans humain')
     // RH autonome remise : un renfort réel est créé pour la tâche bloquée (sous-agent ici).
     const renfort = vue.decisions.find(d => d.ref_tache === taskId && ['creer_sous_agent', 'recruter', 'commander_robot'].includes(d.action) && d.statut === 'appliquee')
     assert.ok(renfort, 'renfort RH réel créé pour la tâche bloquée')
@@ -187,9 +191,7 @@ test('Autonomie · notation, sanction, renfort réel et escalade à Jules d’un
     assert.equal(xing.note, 0)
     assert.ok(xing.sanctions >= 1)
     const feed = await f.getJson('/messages?channel=place:conseil')
-    assert.ok(feed.messages.some(m => m.kind === 'escalade' && m.meta?.tache === taskId), 'message d’escalade réelle à Jules dans le conseil')
-    const etatEsc = vue.etat?.escalade
-    assert.ok(etatEsc && etatEsc.tache === taskId && etatEsc.statut === 'ouverte', 'état d’escalade persisté')
+    assert.ok(!feed.messages.some(m => m.kind === 'escalade' && m.meta?.tache === taskId), 'aucun message d’escalade humaine')
   } finally { f.cleanup() }
 })
 
@@ -255,7 +257,7 @@ test('Autonomie · reprise après redémarrage : tâche sans suite relancée seu
   } finally { f.cleanup() }
 })
 
-test('Autonomie · un blocage est escaladé à Jules et le renfort est refusé au plafond (budget compteur)', async () => {
+test('Autonomie · un blocage est clos sans humain et le renfort est refusé au plafond (budget compteur)', async () => {
   const f = fixture()
   try {
     f.DB.prepare("UPDATE ville_edict_regles SET valeur='0' WHERE cle='budgetParBureau'").run()
@@ -274,11 +276,13 @@ test('Autonomie · un blocage est escaladé à Jules et le renfort est refusé a
     }
         const res = await f.cycle()
     const vue = await f.getJson('/edict/autonomie')
-    const escalade = vue.decisions.find(d => d.ref_tache === taskId && d.action === 'escalader_jules')
-    assert.ok(escalade, 'blocage escaladé à Jules')
-    assert.match(escalade.motif, /Blocage réel : tâche n°/)
-    assert.match(escalade.motif, /Source indisponible/)
-    assert.equal(escalade.declencheur.bureau, 'analyses')
+    const clore = vue.decisions.find(d => d.ref_tache === taskId && d.action === 'clore_bloquee')
+    assert.ok(clore, 'blocage clos sans humain')
+    assert.match(clore.motif, /Blocage clos sans attente/)
+    assert.match(clore.motif, /Source indisponible/)
+    assert.equal(clore.declencheur.bureau, 'analyses')
+    assert.ok(!vue.decisions.some(d => d.action === 'escalader_jules'), 'aucune escalade humaine')
+    assert.equal(f.DB.prepare('SELECT etat FROM ville_edict_taches WHERE id=?').bind(taskId).first().etat, 'rejetee', 'tâche bloquée close sans humain')
     const refus = vue.decisions.find(d => d.ref_tache === taskId && d.statut === 'refusee' && ['creer_sous_agent', 'recruter', 'commander_robot'].includes(d.action))
     assert.ok(refus, 'renfort refusé journalisé avec son motif')
     assert.match(refus.motif, /Renfort refusé/)
@@ -288,8 +292,9 @@ test('Autonomie · un blocage est escaladé à Jules et le renfort est refusé a
     assert.match(refus.motif, /budget compteur/)
     assert.equal(f.DB.prepare('SELECT COUNT(*) n FROM ville_edict_creations WHERE tache=?').bind(taskId).first().n, 0)
     assert.ok(vue.besoins.bureaux.every(b => b.budgetRestant === 0), 'budgets réels intacts')
-    assert.equal(vue.counts.escalades, 1)
-    assert.equal(res.autonome.escalatees, 1)
+    assert.equal(vue.counts.escalades, 0)
+    assert.equal(res.autonome.escalatees, 0)
+    assert.equal(vue.attentes.humaine, 0, 'aucune attente humaine dans l’audit réel')
   } finally { f.cleanup() }
 })
 

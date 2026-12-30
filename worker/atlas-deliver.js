@@ -1,9 +1,21 @@
 // Idle City · livraisons ATLAS — un seul format, dans data/atlas/idle-it (volume : /data/atlas/idle-it).
 // Seuls des chiffres réellement mesurés par les bureaux partent ; aucun repli inventé.
 const ATLAS_DELIVERY_SCHEMA = 'atlas-delivery/1'
-// Seuls les ministères qui mesurent une source réelle livrent : le personnel et les outils
-// ne posent plus de compteurs d'agents ou de robots sur une zone.
-const ATLAS_DELIVERY_ROLES = ['hubu', 'bingbu', 'libu']
+// Les rôles qui mesurent une source réelle sont déduits du catalogue des mesures :
+// aucune liste de rôles n'est écrite en dur. Un agent créé par le RH avec un rôle de
+// mesure réel (roleMesure) peut donc livrer comme les agents historiques.
+function villeAtlasDeliveryRoles() {
+  const roles = []
+  try {
+    for (const entry of villeAtlasZoneCatalog()) {
+      for (const m of entry.measures || []) {
+        const role = String(m.role || '').trim()
+        if (role && !roles.includes(role)) roles.push(role)
+      }
+    }
+  } catch {}
+  return roles
+}
 
 // Un compteur interne n'est pas une mesure : exécutions, effectifs, robots, tâches,
 // zones au catalogue, décisions autonomes. Aucune livraison de ce type n'est acceptée.
@@ -180,7 +192,7 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
     if (doublon.tache != null || doublon.tache_agent != null) {
       let dTitre = ''
       if (doublon.tache != null) { try { dTitre = (await sql(db, 'SELECT titre FROM ville_edict_taches WHERE id=?', doublon.tache).first())?.titre || '' } catch {} }
-      dTask = { ...(doublon.tache != null ? { id: doublon.tache, titre: dTitre } : {}), ...(doublon.tache_agent != null ? { agentTask: Number(doublon.tache_agent) } : {}) }
+      dTask = { ...(doublon.tache != null ? { id: Number(doublon.tache), titre: dTitre } : doublon.tache_agent != null ? { id: Number(doublon.tache_agent) } : {}), ...(doublon.tache_agent != null ? { agentTask: Number(doublon.tache_agent) } : {}) }
     }
     const existingRecord = {
       schema: ATLAS_DELIVERY_SCHEMA, id: doublon.id, theme: doublon.theme, zone: dz, value: doublon.valeur, unit: doublon.unite,
@@ -192,12 +204,13 @@ async function villeAtlasWriteDelivery(db, { theme, zone, value, unit, measuredA
     }
     return { id: doublon.id, file: doublon.fichier, record: existingRecord, outbox: null, neuve: false, doublon: true }
   }
+  const taskRefId = tache != null ? Number(tache) : (tacheAgent != null ? Number(tacheAgent) : null)
   const record = {
     schema: ATLAS_DELIVERY_SCHEMA, id, theme, zone: recordZone, value, unit, measuredAt, writtenAt: now,
     source: { name: source.name, ...(source.dataset ? { dataset: source.dataset } : {}), ...(villeAtlasSourceUrl(source) ? { url: villeAtlasSourceUrl(source) } : {}), ...(source.file ? { file: source.file } : {}), ...(source.licence ? { licence: source.licence } : {}), ...(source.releve ? { releve: source.releve } : {}), ...(source.cycle ? { cycle: true } : {}) },
     bureau: { id: b?.id || agent.office, label: b?.label || agent.office },
     agent: { id: agent.id, name: agent.name, role: agent.role },
-    task: tache || tacheAgent != null ? { ...(tache ? { id: tache, titre: tacheTitre } : {}), ...(tacheAgent != null ? { agentTask: tacheAgent } : {}) } : null,
+    task: taskRefId != null ? { id: taskRefId, ...(tache != null ? { titre: tacheTitre } : {}), ...(tacheAgent != null ? { agentTask: tacheAgent } : {}) } : null,
     ...(tacheAgent != null ? { tacheAgent } : {}),
     ...(contenu != null ? { contenu } : {}),
     ...extra,
@@ -929,18 +942,18 @@ function villeAtlasRoleHasMeasures(zoneKey, role) {
   return Boolean(entry && entry.measures.some(m => m.role === role))
 }
 
-async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', role, texte = '', region = null, zoneKey = null, onlyMissing = false, strictZone = false, units = null, tacheAgent = null }) {
+async function villeAtlasRoleDeliveries(db, env, { tacheId, tacheTitre = '', role, agentId = null, texte = '', region = null, zoneKey = null, onlyMissing = false, strictZone = false, units = null, tacheAgent = null }) {
   const out = []
   const delivered = new Set((await sql(db, 'SELECT id FROM ville_livraisons').all()).results.map(r => r.id))
   const write = async (opts, office) => {
     const id = villeAtlasDeliveryId(office, opts.unit, opts.zone, opts.measuredAt)
     if (onlyMissing && delivered.has(id)) return null
-    const r = await villeAtlasWriteDelivery(db, { ...opts, agentId: role, tache: tacheId, tacheTitre, tacheAgent })
+    const r = await villeAtlasWriteDelivery(db, { ...opts, agentId: agentId || role, tache: tacheId, tacheTitre, tacheAgent })
     delivered.add(r.id)
     out.push(r)
     return r
   }
-  if (!ATLAS_DELIVERY_ROLES.includes(role)) return out
+  if (!villeAtlasDeliveryRoles().includes(role)) return out
   const catalog = villeAtlasZoneCatalog()
   let entry = zoneKey ? catalog.find(z => z.key === zoneKey) : null
   if (!entry && region) entry = catalog.find(z => z.zone.region === region)
@@ -986,10 +999,16 @@ function villeEdictDeliveryItems(texte, entry = null) {
     bingbu: { titre: 'Contrôle indépendant pour ATLAS', consigne: 'Recalculer indépendamment les données ISTAT et livrer le contrôle à ATLAS dans data/atlas/idle-it.' },
     libu: { titre: 'Relevé des zones et thèmes pour ATLAS', consigne: 'Lire les couches et catalogues réels des zones découvertes dans les sources datées et livrer les mesures à ATLAS dans data/atlas/idle-it.' },
   }
+  const allRoles = villeAtlasDeliveryRoles()
   const roles = entry
-    ? ATLAS_DELIVERY_ROLES.filter(role => entry.measures.some(m => m.role === role))
-    : ATLAS_DELIVERY_ROLES.slice()
-  return roles.map(role => ({ role, action: 'lecture', titre: preset[role].titre, consigne: preset[role].consigne, nom: '', directive: '', bureau: '', parent: '', fonction: '' }))
+    ? allRoles.filter(role => entry.measures.some(m => m.role === role))
+    : allRoles
+  return roles.map(role => ({
+    role, action: 'lecture',
+    titre: preset[role]?.titre || `Mesure ${role} pour ATLAS`,
+    consigne: preset[role]?.consigne || `Lire les mesures ${role} de la zone et livrer le fichier ATLAS daté.`,
+    nom: '', directive: '', bureau: '', parent: '', fonction: '',
+  }))
 }
 
 // ── Liens réels : livraison ↔ agent ↔ bureau ↔ tâche ↔ zone ↔ source ↔ carte ATLAS ──
@@ -1101,7 +1120,7 @@ function villeAtlasLinkedDelivery(row, ctx) {
       : { id: row.agent, name: row.agent, role: '', bureau: officeId, actif: false, mission: null },
     bureau: bureau ? { id: bureau.id, label: bureau.label } : { id: officeId, label: officeId },
     task: (row.tache != null || row.tache_agent != null)
-      ? { ...(row.tache != null ? { id: Number(row.tache), titre: task?.titre || '', etat: task?.etat || '', exists: Boolean(task) } : {}), ...(row.tache_agent != null ? { agentTask: Number(row.tache_agent) } : {}) }
+      ? { id: Number(row.tache != null ? row.tache : row.tache_agent), ...(row.tache != null ? { titre: task?.titre || '', etat: task?.etat || '', exists: Boolean(task) } : {}), ...(row.tache_agent != null ? { agentTask: Number(row.tache_agent) } : {}) }
       : null,
     tacheAgent: row.tache_agent != null ? Number(row.tache_agent) : null,
     compteurInterne: villeAtlasEstCompteurInterne({ id: row.id, unite: row.unite }).compteur,

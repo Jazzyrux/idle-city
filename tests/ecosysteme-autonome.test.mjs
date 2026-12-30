@@ -168,6 +168,45 @@ test('Écosystème autonome · Libu HR crée un agent autonome sans rôle identi
   } finally { f.cleanup() }
 })
 
+test('Écosystème autonome · l’audit réel compte les attentes humaines et le cycle les résout sans humain', async () => {
+  const f = fixture()
+  try {
+    const now = Date.now()
+    const insTask = f.DB.prepare("INSERT INTO ville_taches(personnage,title,every_minutes,status,due,created) VALUES(?,?,?,?,?,?)")
+      .bind('jarvis', 'Tâche planifiée réelle', 60, 'pending', now + 60000, now).run()
+    const taskId = Number(insTask.meta?.last_row_id ?? 0) || f.DB.prepare('SELECT id FROM ville_taches ORDER BY id DESC LIMIT 1').first().id
+    f.DB.prepare('INSERT INTO ville_approbations(personnage,action,payload,status,at) VALUES(?,?,?,?,?)')
+      .bind('jarvis', 'planifier', JSON.stringify({ taskId, title: 'Tâche planifiée réelle' }), 'pending', now).run()
+    f.DB.prepare('INSERT INTO ville_approbations(personnage,action,payload,status,at) VALUES(?,?,?,?,?)')
+      .bind('jarvis', 'action_orpheline', JSON.stringify({ taskId: 999999, title: 'Approbation sans tâche' }), 'pending', now).run()
+    f.DB.prepare('INSERT INTO ville_approbations_sensibles(at,agent,bureau,action,cible,motif,danger,montant,statut,maj) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .bind(now, 'jarvis', 'mairie', 'depense', 'budget:mairie', 'Achat réel à valider', 'moyen', 120, 'en_attente', now).run()
+    const avant = await f.getJson('/edict/autonomie')
+    assert.equal(avant.attentes.total, 4, 'audit réel : 4 attentes comptées')
+    assert.equal(avant.attentes.humaine, 4, 'toutes déclarent l’humain comme dépendance')
+    assert.ok(avant.attentes.categories.approbations_taches_en_attente.n === 2)
+    assert.equal(avant.attentes.categories.approbations_sensibles_en_attente.n, 1)
+    assert.equal(avant.attentes.categories.taches_planifiees_en_attente.n, 1)
+    for (const it of avant.attentes.items) assert.ok(it.raison && it.raison.length > 10, 'chaque attente dit pourquoi : ' + it.categorie)
+    await f.cycle()
+    const apres = await f.getJson('/edict/autonomie')
+    assert.equal(apres.attentes.humaine, 0, 'aucune attente humaine après le cycle')
+    assert.equal(apres.attentes.total, 0)
+    assert.equal(f.DB.prepare('SELECT status FROM ville_taches WHERE id=?').bind(taskId).first().status, 'active', 'tâche pending activée')
+    assert.equal(f.DB.prepare("SELECT COUNT(*) n FROM ville_approbations WHERE status='pending'").first().n, 0, 'aucune approbation pendante')
+    const sens = f.DB.prepare('SELECT statut,decide_par,resultat FROM ville_approbations_sensibles ORDER BY id DESC LIMIT 1').first()
+    assert.equal(sens.statut, 'refusee', 'action sensible refusée sans humain')
+    assert.equal(sens.decide_par, 'taizi')
+    assert.match(sens.resultat, /Refusée sans attente humaine/)
+    const actions = apres.decisions.map(d => d.action)
+    assert.ok(actions.includes('approuver_tache'), 'décision approuver_tache journalisée')
+    assert.ok(apres.decisions.filter(d => d.action === 'refuser_approbation').length >= 2, 'refus journalisés avec leur cause')
+    const ap = apres.decisions.find(d => d.action === 'approuver_tache')
+    assert.equal(ap.declencheur.tache, taskId)
+    assert.equal(ap.effet.statutTache, 'active')
+  } finally { f.cleanup() }
+})
+
 test('Écosystème autonome · l’écran montre l’effet et les 8 étapes sans chiffre inventé, et la boucle reste pilotée par EDICT_CYCLE_ON', async () => {
   const at = Date.UTC(2026, 11, 28, 10, 30, 0)
   const data = {
@@ -185,6 +224,7 @@ test('Écosystème autonome · l’écran montre l’effet et les 8 étapes sans
   }
   const html = autonomieViewHtml(data, { filtre: 'toutes' })
   assert.match(html, /Ce que ça a changé/)
+  for (const label of ['Agent', 'Mesure déclencheuse', 'Décision', 'Effet', 'Horodatage']) assert.match(html, new RegExp(label), 'champ lisible du journal : ' + label)
   assert.match(html, /Boucle d’évolution réelle/)
   assert.match(html, /Mesure → besoin → décision → recrutement ou commande → exécution → livraison → notation → progression/)
   assert.match(html, /Grade : 2/, 'effet lisible sans JSON brut')

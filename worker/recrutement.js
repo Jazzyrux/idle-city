@@ -38,7 +38,7 @@ async function villeRecrutementDossierDonnees(db, bureau) {
     bureau: b ? { id: b.id, label: b.label, building: b.building, room: b.room } : { id: bureau, label: bureau },
     outils,
     budget: regles.budgetParBureau, depense, restant: Math.max(0, regles.budgetParBureau - depense),
-    coutAgent: Math.max(0, villeBudgetNombre((await villeEdictRules(db).catch(() => ({}))).coutAgent, 40)),
+    coutAgent: Math.max(0, villeBudgetNombre((await villeEdictRules(db).catch(() => ({}))).coutAgent, 0)),
   }
 }
 

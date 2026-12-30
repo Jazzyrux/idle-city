@@ -9,7 +9,7 @@ const AUTONOMIE_ACTION_LABELS = {
   promouvoir: 'Promotion', sanctionner: 'Sanction', affecter: 'Affectation',
   muter: 'Mutation', recruter: 'Recrutement', commander_robot: 'Robot commandé',
   creer_sous_agent: 'Sous-agent créé', relancer: 'Tâche relancée', redistribuer: 'Tâche redistribuée',
-  escalader_jules: 'Escalade à Jules', constater: 'Constat de couverture', constater_besoin: 'Besoin mesuré', clore_bloquee: 'Blocage clos sans attente', auditer: 'Audit de nuit', approuver: 'Approbation du plan', distribuer: 'Distribution du plan',
+  escalader_jules: 'Escalade à Jules', constater: 'Constat de couverture', constater_besoin: 'Besoin mesuré', clore_bloquee: 'Blocage clos sans attente', auditer: 'Audit de nuit', approuver: 'Approbation du plan', approuver_tache: 'Tâche planifiée approuvée sans humain', refuser_approbation: 'Approbation refusée sans humain', distribuer: 'Distribution du plan',
   boucle_arretee: 'Boucle arrêtée sans effet', executer_tache: 'Tâche du cahier exécutée', plafond_bloque: 'Plafond de budget atteint', echec_tache: 'Tâche du cahier en échec',
   bascule_fournisseur: 'Bascule de fournisseur', retour_fournisseur: 'Retour de fournisseur',
 }
@@ -18,11 +18,6 @@ const AUTONOMIE_CATEGORIE_LABELS = {
   rh: 'RH', delegation: 'Délégation', evolution: 'Évolution', mesure: 'Mesure', notation: 'Notation', escalade: 'Escalade', cahier: 'Cahier des charges',
 }
 
-const AUTONOMIE_HR_UNUSED_MS = 10 * 60 * 1000
-const AUTONOMIE_HR_MAX_AFFECTATIONS = 3
-const AUTONOMIE_HR_MAX_RENFORTS = 1
-const AUTONOMIE_STALE_MS = 30 * 1000
-const AUTONOMIE_PASSES_SANS_EFFET_DEFAUT = 3
 
 function autonomieJsonSafe(value, max = 4000) {
   try {
@@ -108,7 +103,15 @@ async function villeAutonomieSeuilSansEffet(db) {
     const n = Number(rules.passesSansEffetMax)
     if (Number.isFinite(n) && n > 0) return Math.floor(n)
   } catch {}
-  return AUTONOMIE_PASSES_SANS_EFFET_DEFAUT
+  return null
+}
+async function villeAutonomieDelaiReprise(db) {
+  try {
+    const rules = await villeEdictRules(db)
+    const n = Number(rules.repriseDelaiMs)
+    if (Number.isFinite(n) && n >= 0) return Math.floor(n)
+  } catch {}
+  return null
 }
 async function villeAutonomiePasseUtile(db, { now = Date.now() } = {}) {
   const c = await villeAutonomieCompteurs(db)
@@ -126,7 +129,7 @@ async function villeAutonomiePasseSansEffet(db, { now = Date.now(), declencheur 
   await villeAutonomieCompteurSet(db, 'passesSansEffet', apres.passesSansEffet)
   await villeAutonomieCompteurSet(db, 'serieSansEffet', apres.serieSansEffet)
   let arret = null
-  if (apres.serieSansEffet >= seuil) {
+  if (seuil != null && apres.serieSansEffet >= seuil) {
     const iso = villeAutonomieIso(now)
     const texte = `Boucle arrêtée le ${iso} après ${apres.serieSansEffet} passes sans effet consécutives (${apres.passesSansEffet} sans effet au total, ${apres.passesUtiles} passe(s) utile(s), seuil ${seuil}) : aucun besoin réel actionnable — ${String(motif || 'zones en attente, tâches ouvertes et sources vérifiées').slice(0, 500)}. Aucune notation ni décision de remplissage n’a été écrite.`
     const dec = await villeAutonomieLog(db, {
@@ -164,9 +167,10 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
   } catch {}
   const runSet = running || globalThis.__villeEdictEnCours || new Set()
   const rules = await villeEdictRules(db).catch(() => ({}))
-  const maxRetries = Math.max(1, Number(rules.maxReplanifications ?? 2) || 2)
+  const maxRetries = Math.max(1, Number(rules.maxReplanifications) || 0)
+  const delaiReprise = (await villeAutonomieDelaiReprise(db)) ?? 0
   try {
-    const stale = (await sql(db, "SELECT id,maj FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results || []
+    const stale = (await sql(db, "SELECT id,maj FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') AND maj < ? ORDER BY id", now - delaiReprise).all()).results || []
     for (const t of stale) {
       if (runSet.has(villeEdictCle(db, t.id))) continue
       if (await villeAutonomieGetEtat(db, `reprise:${t.id}:${t.maj}`)) continue
@@ -174,7 +178,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
     }
   } catch {}
   try {
-    const blocked = (await sql(db, "SELECT id FROM ville_edict_taches WHERE etat='bloquee' ORDER BY id LIMIT 20").all()).results || []
+    const blocked = (await sql(db, "SELECT id FROM ville_edict_taches WHERE etat='bloquee' ORDER BY id").all()).results || []
     for (const t of blocked) {
       if (await autonomieFirst(db, "SELECT id FROM ville_autonomie_decisions WHERE ref_tache=? AND action='clore_bloquee' LIMIT 1", t.id)) continue
       const attemptsRow = await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE ref_tache=? AND action IN ('relancer','redistribuer')", t.id)
@@ -184,7 +188,7 @@ async function villeAutonomieActionnables(db, { plan = null, needs = null, now =
     }
   } catch {}
   try {
-    const agentsBlocked = (await sql(db, "SELECT id,maj FROM ville_taches_agents WHERE etat='bloquee' ORDER BY id LIMIT 10").all()).results || []
+    const agentsBlocked = (await sql(db, "SELECT id,maj FROM ville_taches_agents WHERE etat='bloquee' ORDER BY id").all()).results || []
     for (const row of agentsBlocked) {
       if (await villeAutonomieGetEtat(db, `cloture_agent:${row.id}:${row.maj || 0}`)) continue
       out.tachesBloquees++
@@ -313,11 +317,11 @@ async function villeAutonomieBesoins(db, ctx = {}) {
 
   // Tâches Édict bloquées et file réelle de la hiérarchie, rattachées au bureau concerné.
   const parse = (v, f) => autonomieParse(v, f)
-  const blockedRows = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC LIMIT 80").all()).results
+  const blockedRows = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC").all()).results
   const hierFile = typeof villeHierarchyFileOuverte === 'function'
     ? await villeHierarchyFileOuverte(db).catch(() => null)
     : null
-  const openRows = hierFile?.taches?.length ? hierFile.taches : (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,agent,bureau,source FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') ORDER BY maj ASC, id ASC LIMIT 80").all()).results
+  const openRows = hierFile?.taches?.length ? hierFile.taches : (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,agent,bureau,source FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') ORDER BY maj ASC, id ASC").all()).results
   const officeForTask = (row) => {
     if (row.bureau && bureaux.has(row.bureau)) return row.bureau
     const viaAgent = row.agent ? officeOf(row.agent) : null
@@ -355,6 +359,7 @@ async function villeAutonomieBesoins(db, ctx = {}) {
     }
   })
   const approvals = Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_approbations WHERE status='pending'"))?.n || 0)
+  const approvalsSensibles = Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_approbations_sensibles WHERE statut='en_attente'"))?.n || 0)
   const scheduled = Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_taches WHERE status IN ('pending','active')"))?.n || 0)
 
   // Profils inutilisés : personnages hors rôles Édict, sans affectation active, sans travail
@@ -374,7 +379,9 @@ async function villeAutonomieBesoins(db, ctx = {}) {
     const del = deliveryByAgent.get(ch.id)
     const lastAt = Math.max(ex?.lastAt || 0, del?.lastAt || 0)
     if (activeAffect.has(ch.id)) continue
-    if (lastAt && now - lastAt < AUTONOMIE_HR_UNUSED_MS) continue
+    // Un profil est inutilisé quand il n'a encore produit ni exécution ni livraison :
+    // aucune durée ni seuil arbitraire, uniquement le travail réellement constaté.
+    if ((ex?.n || 0) > 0 || (del?.n || 0) > 0) continue
     const bureau = autonomieEffectiveOffice(ch)
     const p = { id: ch.id, name: ch.name || ch.id, role: ch.role || '', bureau, executions: ex?.n || 0, livraisons: del?.n || 0, lastAt: lastAt || null, connecteurs: Array.isArray(ch.connectors) ? ch.connectors : [], outils: Array.isArray(ch.tools) ? ch.tools : [] }
     profilsInutilises.push(p)
@@ -390,7 +397,8 @@ async function villeAutonomieBesoins(db, ctx = {}) {
     }
     return {
       ...b, zonesNonCouvertes: b._zones.size, themesEnAttente: b._themes.size,
-      besoins, score: b.tachesBloquees * 3 + b.fileEnAttente * 3 + b.missionsSansAgent + b.mesuresEnAttente,
+      besoins: { ...besoins, total: b.tachesBloquees + b.fileEnAttente + b.missionsSansAgent + b.mesuresEnAttente },
+      score: b.tachesBloquees + b.fileEnAttente + b.missionsSansAgent + b.mesuresEnAttente,
       _zones: undefined, _themes: undefined,
     }
   })
@@ -399,7 +407,7 @@ async function villeAutonomieBesoins(db, ctx = {}) {
   return {
     at: now, org, rules, capAgents, capRobots, coutAgent, coutSousAgent, coutRobot,
     agentsCount: chars.length, robotsCount, agents: chars, profilsInutilises,
-    missionsSansAgent, tachesBloquees, fileEnAttente, approvalsEnAttente: approvals, tachesPlanifiees: scheduled,
+    missionsSansAgent, tachesBloquees, fileEnAttente, approvalsEnAttente: approvals + approvalsSensibles, approbationsTachesEnAttente: approvals, approbationsSensiblesEnAttente: approvalsSensibles, tachesPlanifiees: scheduled,
     tachesHierarchieTotal: hierFile?.total || openRows.length,
     tachesHierarchieOuvertes: hierFile ? (Number(hierFile.ouvertes) || 0) : openRows.filter(r => r.etat === 'ouverte').length,
     tachesHierarchiePlanifiees: hierFile ? ((Number(hierFile.planifiees) || 0) + (Number(hierFile.sousTachesPlanifiees) || 0)) : openRows.filter(r => r.etat === 'planifiee').length,
@@ -407,7 +415,7 @@ async function villeAutonomieBesoins(db, ctx = {}) {
     pendingZones: pending.length, pendingMeasures, pendingCountries: plan.countries?.length ?? null,
     pendingThemes: plan.themes?.length ?? null, source: plan.source || null,
     bureaux: list, bureauxById: Object.fromEntries(list.map(b => [b.id, { ...b, _missions: undefined, _taches: undefined, _profils: undefined }])),
-    _raw: { bureaux: Object.fromEntries([...bureaux.entries()]) },
+    _raw: { bureaux: Object.fromEntries([...bureaux.entries()]), pending },
   }
 }
 
@@ -516,12 +524,12 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
   // pas du travail d'agent : seules les exécutions réelles, les livraisons et les tâches
   // closes avec effet donnent lieu à une notation. Jamais de note sur un tour vide.
   const cycleTools = new Set(['file-edict', 'planification', 'revue', 'distribution', 'rapport', 'verification', 'journal'])
-  const execRows = (await sql(db, 'SELECT id,personnage,ok,kind,tool,at,budget_bloque FROM ville_executions ORDER BY id DESC LIMIT 1000').all()).results
+  const execRows = (await sql(db, 'SELECT id,personnage,ok,kind,tool,at,budget_bloque FROM ville_executions ORDER BY id DESC').all()).results
     .filter(e => e.personnage && !['autonome', 'cycle'].includes(e.kind) && !cycleTools.has(e.tool) && !Number(e.budget_bloque))
-  const livRows = (await sql(db, 'SELECT agent,at FROM ville_livraisons ORDER BY at DESC LIMIT 800').all()).results
+  const livRows = (await sql(db, 'SELECT agent,at FROM ville_livraisons ORDER BY at DESC').all()).results
   let closedTaskRows = []
   try {
-    closedTaskRows = (await sql(db, "SELECT agent,etat,fin,maj FROM ville_taches_agents WHERE etat IN ('terminee','bloquee','annulee') ORDER BY id DESC LIMIT 500").all()).results || []
+    closedTaskRows = (await sql(db, "SELECT agent,etat,fin,maj FROM ville_taches_agents WHERE etat IN ('terminee','bloquee','annulee') ORDER BY id DESC").all()).results || []
   } catch {}
   const byAgent = new Map()
   for (const e of execRows) {
@@ -555,7 +563,7 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
     hr.lastEvalAt = now
     const office = autonomieEffectiveOffice(ch)
     const bureau = autonomieOfficeLabel(office)
-    const decl = { executions: successesExec + failures, succes: successesExec, echecs: failures, livraisons: livs, tachesCloses: closed.length, xpAvant, xpApres: hr.xp, note }
+    const decl = { executions: execs.length + (onlyClosed ? closed.length : 0), succes: successes, echecs: failures, livraisons: livs, tachesCloses: closed.length, xpAvant, xpApres: hr.xp, note }
     villeRhMouvement(hr, { at: now, action: 'notation', note, xp: hr.xp, echecs: failures, succes: successes, livraisons: livs, par: 'libu_hr' })
     out.notes.push(await villeAutonomieLog(db, {
       cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'notation', bureau: office, action: 'noter',
@@ -597,14 +605,15 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
         }))
       }
     }
-    // Promotion réelle : aucun échec, note parfaite, XP au-dessus de la moyenne du bureau,
-    // et au moins le double de l'XP de la promotion précédente.
+    // Promotion réelle : succès mesuré sans échec, XP au-dessus de la moyenne du bureau
+    // et strictement supérieur à l'XP de la promotion précédente. Aucun seuil chiffré en dur :
+    // seuls la mesure du travail, les pairs réels et la progression de l'agent décident.
     if (successes > 0 && failures === 0) {
       const peers = chars.filter(c => c.id !== ch.id && !c.chef && c.kind !== 'robot' && autonomieEffectiveOffice(c) === office)
       const peerXps = peers.map(c => Number(c.hr?.xp || 0))
       const moyenne = peerXps.length ? peerXps.reduce((n, v) => n + v, 0) / peerXps.length : 0
-      const seuil = hr.xpApresPromotion == null ? 0 : hr.xpApresPromotion * 2
-      if (hr.xp >= 2 && hr.xp > moyenne && hr.xp >= seuil) {
+      const xpPromotionAvant = hr.xpApresPromotion == null ? null : Number(hr.xpApresPromotion)
+      if (hr.xp > moyenne && (xpPromotionAvant == null || hr.xp > xpPromotionAvant)) {
         const avant = hr.grade
         hr.grade = avant + 1
         hr.lastPromotionAt = now
@@ -613,8 +622,8 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
         out.promotions.push(await villeAutonomieLog(db, {
           cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: office, action: 'promouvoir',
           cible: ch.id, cible_label: ch.name || ch.id,
-          motif: `Promu grade ${avant} → ${hr.grade} · ${successes} succès sans échec, ${livs} livraison(s), ${hr.xp} XP (moyenne du bureau ${bureau || '—'} : ${Math.round(moyenne * 10) / 10})`,
-          declencheur: { xp: hr.xp, moyenneBureau: Math.round(moyenne * 10) / 10, gradeAvant: avant, gradeApres: hr.grade, succes: successes, echecs: failures, livraisons: livs },
+          motif: `Promu grade ${avant} → ${hr.grade} · ${successes} succès sans échec, ${livs} livraison(s), ${hr.xp} XP (moyenne du bureau ${bureau || '—'} : ${Math.round(moyenne * 10) / 10}${xpPromotionAvant != null ? `, XP à la promotion précédente : ${xpPromotionAvant}` : ''})`,
+          declencheur: { xp: hr.xp, moyenneBureau: Math.round(moyenne * 10) / 10, xpPromotionAvant, gradeAvant: avant, gradeApres: hr.grade, succes: successes, echecs: failures, livraisons: livs },
           avant: { grade: avant, xp: xpAvant }, apres: { grade: hr.grade, xp: hr.xp },
           effet: { agent: ch.id, grade: hr.grade, gradeAvant: avant, xp: hr.xp },
         }))
@@ -642,9 +651,7 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
   const available = needs.profilsInutilises.filter(p => !activeAgents.has(p.id) && byId.has(p.id))
   if (!available.length || !needs.missionsSansAgent.length) return out
   const missions = needs.missionsSansAgent.slice()
-  let count = 0
   for (const m of missions) {
-    if (count >= AUTONOMIE_HR_MAX_AFFECTATIONS) break
     if (!m.bureau || !needs.bureauxById[m.bureau]) continue
     const pool = available.filter(p => !activeAgents.has(p.id) && !(p.id in out))
     if (!pool.length) break
@@ -674,7 +681,7 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
       const mut = await villeAutonomieLog(db, {
         cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: m.bureau, action: 'muter',
         cible: ch.id, cible_label: ch.name || ch.id, ref_mission: m.id, ref_projet: m.projet || null,
-        motif: `Mutation ${autonomieOfficeLabel(fromOffice) || '—'} → ${autonomieOfficeLabel(m.bureau) || '—'} · besoin bureau ${bureau.score} (${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.tachesBloquees} tâche(s) bloquée(s), ${bureau.mesuresEnAttente} mesure(s) en attente) contre ${mutatedFrom.score} au bureau d’origine · profil inutilisé sans exécution récente`,
+        motif: `Mutation ${autonomieOfficeLabel(fromOffice) || '—'} → ${autonomieOfficeLabel(m.bureau) || '—'} · besoin bureau ${bureau.score} (${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.tachesBloquees} tâche(s) bloquée(s), ${bureau.mesuresEnAttente} mesure(s) en attente) contre ${mutatedFrom.score} au bureau d’origine · profil sans exécution ni livraison`,
         declencheur: { de: fromOffice, vers: m.bureau, besoinOrigine: mutatedFrom.besoins, besoinDestination: bureau.besoins, scoreOrigine: mutatedFrom.score, scoreDestination: bureau.score, executionsAgent: agent.executions, livraisonsAgent: agent.livraisons },
         avant: { office: avantOffice }, apres: { office: m.bureau },
         effet: { agent: ch.id, bureau: m.bureau, bureauAvant: avantOffice, mission: m.id },
@@ -703,74 +710,75 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
       effet: { agent: ch.id, affectation: affectationId, mission: m.id, bureau: m.bureau, statut: 'active' },
     })
     out.affectations.push(aff)
-    count++
   }
   return out
 }
 
-// ── Renfort RH pour une tâche réellement bloquée : sous-agent, agent ou robot dans les cadres existants ──
+// ── Renfort RH : un agent neuf (ou sous-agent/robot) créé parce qu'un besoin mesuré le justifie ──
 async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now() } = {}) {
   const out = { creations: [], created: [], refus: [] }
-  if (!needs.tachesBloquees.length) return out
-  let created = 0
-  for (const t of needs.tachesBloquees) {
-    if (created >= AUTONOMIE_HR_MAX_RENFORTS) break
+  const logRefus = async ({ key, bureauId, action, cible, cibleLabel, refTache = null, motif, declencheur, type = null }) => {
+    await villeAutonomieSetEtat(db, key, { at: now, type, ok: false, raison: motif })
+    const dec = await villeAutonomieLog(db, {
+      cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: bureauId, action,
+      cible: cible || 'besoin', cible_label: cibleLabel || 'Besoin mesuré', ref_tache: refTache,
+      motif, declencheur, avant: { agents: needs.agentsCount, robots: needs.robotsCount },
+      apres: { agents: needs.agentsCount, robots: needs.robotsCount },
+      effet: { cree: false, raison: 'plafond', ...(refTache != null ? { tache: refTache } : {}) },
+      statut: 'refusee',
+    })
+    out.refus.push(dec)
+    return dec
+  }
+
+  // 1. Tâches réellement bloquées : renfort rattaché au rôle en échec quand il existe.
+  for (const t of (needs.tachesBloquees || [])) {
     if (!t.bureau || !needs.bureauxById[t.bureau]) continue
     const key = `renfort:${t.id}:${t.maj || 0}`
     if (await villeAutonomieGetEtat(db, key)) continue
     const bureau = needs.bureauxById[t.bureau]
-    const org = needs.org
     let type = null, parent = null
-    const failedRole = t.rolesEchoues[0] || t.plan.find(p => p.role)?.role || null
-    // Un rôle identifié dans l'échec donne un sous-agent rattaché à ce rôle ;
-    // sans rôle identifiable, Libu crée un agent autonome dans le bureau.
+    const failedRole = t.rolesEchoues?.[0] || t.plan?.find(p => p.role)?.role || null
     if (failedRole && await getPersonnage(db, failedRole).catch(() => null)) parent = failedRole
-    // Le budget est un compteur : seul le plafond de nombre d'agents/robots limite un renfort.
     if (parent && needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents) type = 'sous-agent'
     else if (needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
     else if (needs.coutRobot > 0 && needs.robotsCount < needs.capRobots) type = 'robot'
     if (!type) {
-      await villeAutonomieSetEtat(db, key, { at: now, type: null, raison: 'plafond' })
-      const refus = await villeAutonomieLog(db, {
-        cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: t.bureau, action: 'creer_sous_agent',
-        cible: 'tache:' + t.id, cible_label: t.titre || ('Tâche n°' + t.id), ref_tache: t.id,
-        motif: `Renfort refusé pour la tâche n°${t.id} bloquée (${t.raison}) : plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots} (budget compteur : ${bureau.budgetRestant} ₳ restants, coûts sous-agent ${needs.coutSousAgent} ₳ · agent ${needs.coutAgent} ₳ · robot ${needs.coutRobot} ₳).`,
-        declencheur: { tache: t.id, etat: 'bloquee', raison: t.raison, bureau: t.bureau, budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, plafondAgents: needs.capAgents, robots: needs.robotsCount, plafondRobots: needs.capRobots, coutAgent: needs.coutAgent, coutSousAgent: needs.coutSousAgent, coutRobot: needs.coutRobot },
-        avant: { budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, robots: needs.robotsCount },
-        apres: { budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, robots: needs.robotsCount },
-        effet: { cree: false, raison: 'plafond', tache: t.id, budgetRestant: bureau.budgetRestant },
-        statut: 'refusee',
+      const motif = `Renfort refusé pour la tâche n°${t.id} bloquée (${t.raison}) : plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots} (budget compteur : ${bureau.budgetRestant} ₳ restants, coûts sous-agent ${needs.coutSousAgent} ₳ · agent ${needs.coutAgent} ₳ · robot ${needs.coutRobot} ₳).`
+      await logRefus({
+        key, bureauId: t.bureau, action: 'creer_sous_agent', cible: 'tache:' + t.id, cibleLabel: t.titre || ('Tâche n°' + t.id), refTache: t.id,
+        motif, declencheur: { tache: t.id, etat: 'bloquee', raison: t.raison, bureau: t.bureau, budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, plafondAgents: needs.capAgents, robots: needs.robotsCount, plafondRobots: needs.capRobots, coutAgent: needs.coutAgent, coutSousAgent: needs.coutSousAgent, coutRobot: needs.coutRobot },
       })
-      out.refus.push(refus)
       continue
     }
-    const nom = type === 'robot' ? `Renfort ${t.id}` : type === 'sous-agent' ? `Renfort ${t.id}` : `Renfort ${t.id}`
+    const nom = `Renfort ${t.id}`
     const direct = `Résoudre le blocage réel de la tâche n°${t.id} (${t.titre}) : ${t.raison}. ${bureau.missionsSansAgent} mission(s) sans agent et ${bureau.mesuresEnAttente} mesure(s) en attente dans ${bureau.label}.`
     const started = Date.now()
     const cr = await villeEdictCreate(db, env, {
       type, nom, role: `Renfort · ${t.titre || ('tâche n°' + t.id)}`.slice(0, 120), directive: direct,
       bureau: t.bureau, parent: type === 'agent' ? null : parent, par: type === 'robot' ? 'gongbu' : 'libu_hr', tache: t.id, texte: t.ordre || t.titre || '',
+      roleMesure: type !== 'robot' && failedRole ? failedRole : null,
     })
     await villeAutonomieSetEtat(db, key, { at: now, type, ok: Boolean(cr.ok), cible: cr.cible || null, raison: cr.message })
+    const action = type === 'robot' ? 'commander_robot' : type === 'sous-agent' ? 'creer_sous_agent' : 'recruter'
     if (cr.ok) {
-      created++
+      if (type === 'robot') needs.robotsCount++
+      else needs.agentsCount++
       out.created.push({ type, cible: cr.cible, nom, cout: cr.cout, bureau: t.bureau, tache: t.id, budgetRestant: cr.budgetRestant, message: cr.message })
       const dec = await villeAutonomieLog(db, {
-        cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: t.bureau,
-        action: type === 'robot' ? 'commander_robot' : type === 'sous-agent' ? 'creer_sous_agent' : 'recruter',
+        cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: t.bureau, action,
         cible: cr.cible, cible_label: nom, ref_tache: t.id,
         motif: `${type === 'robot' ? 'Robot commandé' : type === 'sous-agent' ? 'Sous-agent créé' : 'Agent recruté'} pour la tâche n°${t.id} bloquée (${t.raison}) · budget ${bureau.label} ${bureau.budgetRestant} ₳, coût ${cr.cout} ₳, reste ${cr.budgetRestant} ₳.`,
         declencheur: { tache: t.id, etat: 'bloquee', raison: t.raison, bureau: t.bureau, budgetRestant: bureau.budgetRestant, cout: cr.cout, agents: needs.agentsCount, plafondAgents: needs.capAgents, robots: needs.robotsCount, plafondRobots: needs.capRobots },
         avant: { budgetRestant: bureau.budgetRestant, agents: needs.agentsCount, robots: needs.robotsCount },
         apres: { cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant },
-        effet: { cree: true, type, cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, tache: t.id, mission: type === 'robot' ? null : `Renfort · ${t.titre || ('tâche n°' + t.id)}`.slice(0, 120) },
+        effet: { cree: true, type, cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, tache: t.id, mission: type === 'robot' ? null : `Renfort · ${t.titre || ('tâche n°' + t.id)}`.slice(0, 120), roleMesure: type !== 'robot' && failedRole ? failedRole : null },
       })
       out.creations.push(dec)
       await villeEdictTrace(db, t.id, 'libu_hr', type === 'robot' ? 'creer_robot' : type === 'sous-agent' ? 'creer_sous_agent' : 'creer_agent', cr.message, 1).catch(() => {})
     } else {
       const dec = await villeAutonomieLog(db, {
-        cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: t.bureau,
-        action: type === 'robot' ? 'commander_robot' : type === 'sous-agent' ? 'creer_sous_agent' : 'recruter',
+        cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: t.bureau, action,
         cible: 'tache:' + t.id, cible_label: t.titre || ('Tâche n°' + t.id), ref_tache: t.id,
         motif: `Création refusée pour la tâche n°${t.id} bloquée : ${cr.message}`,
         declencheur: { tache: t.id, etat: 'bloquee', raison: t.raison, bureau: t.bureau, budgetRestant: bureau.budgetRestant, cout: type === 'robot' ? needs.coutRobot : type === 'sous-agent' ? needs.coutSousAgent : needs.coutAgent },
@@ -782,6 +790,141 @@ async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now()
       out.refus.push(dec)
     }
   }
+
+  // 2. Besoins mesurés hors blocage : zones dont les mesures manquent réellement et qui
+  // ne sont pas déjà couvertes par une tâche d'agent active. Le bureau le plus chargé
+  // (somme brute des besoins mesurés, aucun poids) reçoit un agent neuf rattaché à une
+  // mesure réelle. Aucun plafond chiffré en dur : seules les règles de la ville décident.
+  // Le relevé des mesures encore manquantes est relu après les livraisons du cycle :
+  // on ne recrute jamais pour une zone qui vient d'être complétée.
+  let pending = needs._raw?.pending || []
+  if (typeof villeAtlasPendingZones === 'function') {
+    try {
+      const fresh = await villeAtlasPendingZones(db)
+      if (Array.isArray(fresh)) pending = fresh
+    } catch {}
+  }
+  if (!pending.length) return out
+  const norm = v => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+  const activeRows = (await sql(db, "SELECT agent,zone,mesures FROM ville_taches_agents WHERE etat IN ('planifiee','distribuee','en_cours')").all().results || [])
+  const covered = new Set()
+  for (const r of activeRows) {
+    const z = autonomieParse(r.zone, null)
+    const zk = z?.key || (z?.country ? `${z.country}:${z.type || z.scope || 'zone'}:${z.code ?? z.region ?? ''}` : null)
+    const units = autonomieParse(r.mesures, [])
+    for (const u of (Array.isArray(units) ? units : [])) if (zk) covered.add(zk + '|' + norm(u))
+  }
+  const bureaux = [...(needs.bureaux || [])].filter(b => b.besoins?.total > 0).sort((a, b) => b.score - a.score || String(a.id).localeCompare(String(b.id)))
+  for (const bureau of bureaux) {
+    if (needs.agentsCount >= needs.capAgents && needs.robotsCount >= needs.capRobots) break
+    if (!bureau.mesuresEnAttente) continue
+    // Cherche une zone réelle avec des mesures manquantes non couvertes pour ce bureau.
+    let candidate = null
+    for (const entry of pending) {
+      const zoneKey = entry.key || entry.zone?.key || null
+      if (!zoneKey) continue
+      const missing = (entry.missing || []).filter(m => {
+        const rkey = m.role || m.office
+        if (!m.office && !m.role) return false
+        return m.office === bureau.id || (bureau.mesuresParRole && (bureau.mesuresParRole[rkey] || 0) > 0)
+      })
+      if (!missing.length) continue
+      const byRole = new Map()
+      for (const m of missing) {
+        const role = m.role || null
+        const unit = m.unit || m.unite || null
+        if (!role || !unit) continue
+        if (covered.has(zoneKey + '|' + norm(unit))) continue
+        if (!byRole.has(role)) byRole.set(role, [])
+        if (!byRole.get(role).includes(unit)) byRole.get(role).push(unit)
+      }
+      if (!byRole.size) continue
+      const [role, units] = [...byRole.entries()].sort((a, b) => b[1].length - a[1].length || String(a[0]).localeCompare(String(b[0])))[0]
+      candidate = { entry, zoneKey, zoneLabel: entry.zone?.label || entry.zone?.region || entry.zone?.code || zoneKey, role, units }
+      break
+    }
+    if (!candidate) continue
+    let type = null, parent = null
+    const roleConnu = await getPersonnage(db, candidate.role).catch(() => null)
+    if (needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
+    else if (roleConnu && needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents) { type = 'sous-agent'; parent = candidate.role }
+    else if (needs.coutRobot > 0 && needs.robotsCount < needs.capRobots) type = 'robot'
+    const key = `besoin:${bureau.id}:${candidate.zoneKey}:${candidate.role}:${candidate.units.join(',')}`
+    if (await villeAutonomieGetEtat(db, key)) continue
+    const mission = (needs.missionsSansAgent || []).find(m => m.bureau === bureau.id) || null
+    const action = type === 'robot' ? 'commander_robot' : type === 'sous-agent' ? 'creer_sous_agent' : 'recruter'
+    const declencheur = {
+      bureau: bureau.id, zone: candidate.zoneKey, zoneLabel: candidate.zoneLabel, role: candidate.role,
+      mesuresManquantes: candidate.units, unites: candidate.units, nombreMesuresManquantes: candidate.units.length,
+      missionsSansAgent: bureau.missionsSansAgent, mesuresEnAttente: bureau.mesuresEnAttente, fileEnAttente: bureau.fileEnAttente, tachesBloquees: bureau.tachesBloquees,
+      scoreBureau: bureau.score, besoins: bureau.besoins,
+      mission: mission ? { id: mission.id, label: mission.label, statut: mission.statut } : null,
+      agents: needs.agentsCount, plafondAgents: needs.capAgents, robots: needs.robotsCount, plafondRobots: needs.capRobots,
+      coutAgent: needs.coutAgent, coutSousAgent: needs.coutSousAgent, coutRobot: needs.coutRobot, budgetRestant: bureau.budgetRestant,
+    }
+    if (!type) {
+      const motif = `Renfort refusé pour le besoin mesuré du bureau ${bureau.label} (${candidate.zoneLabel} · ${candidate.role} · ${candidate.units.length} mesure(s) manquante(s)) : plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots} (budget compteur : ${bureau.budgetRestant} ₳ restants).`
+      await logRefus({ key, bureauId: bureau.id, action, cible: 'zone:' + candidate.zoneKey, cibleLabel: candidate.zoneLabel, motif, declencheur, type: null })
+      continue
+    }
+    const zonePart = String(candidate.zoneLabel).replace(/\s+/g, ' ').trim().slice(0, 38)
+    const nom = `Renfort ${bureau.label} ${zonePart}`.slice(0, 60)
+    const roleLabel = `Renfort ${zonePart} · ${candidate.role}`.slice(0, 120)
+    const direct = `Mesurer ${candidate.units.join(', ')} pour ${candidate.zoneLabel} (${candidate.zoneKey}) dans le bureau ${bureau.label} : ${bureau.mesuresEnAttente} mesure(s) en attente, ${bureau.missionsSansAgent} mission(s) sans agent. Source du relevé : ${needs.source?.file || 'relevé ATLAS'}.`
+    const started = Date.now()
+    const cr = await villeEdictCreate(db, env, {
+      type, nom, role: roleLabel, directive: direct, bureau: bureau.id,
+      parent: type === 'robot' ? null : parent, par: type === 'robot' ? 'gongbu' : 'libu_hr',
+      tache: null, texte: direct, roleMesure: type !== 'robot' ? candidate.role : null,
+    })
+    await villeAutonomieSetEtat(db, key, { at: now, type, ok: Boolean(cr.ok), cible: cr.cible || null, raison: cr.message })
+    if (!cr.ok) {
+      const dec = await villeAutonomieLog(db, {
+        cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: bureau.id, action,
+        cible: 'zone:' + candidate.zoneKey, cible_label: candidate.zoneLabel, ref_zone: candidate.zoneKey, ref_mission: mission?.id || null,
+        motif: `Création refusée pour le besoin mesuré de ${bureau.label} (${candidate.zoneLabel} · ${candidate.role}) : ${cr.message}`,
+        declencheur, avant: { agents: needs.agentsCount, robots: needs.robotsCount }, apres: { agents: needs.agentsCount, robots: needs.robotsCount },
+        effet: { cree: false, raison: cr.message, zone: candidate.zoneKey, role: candidate.role }, statut: 'refusee',
+      })
+      out.refus.push(dec)
+      continue
+    }
+    if (type === 'robot') needs.robotsCount++
+    else needs.agentsCount++
+    // Rattache l'agent neuf à une mission réelle du bureau quand elle existe.
+    let affectationId = null
+    if (mission) {
+      try {
+        const insAff = await sql(db, 'INSERT INTO ville_autonomie_affectations(mission,agent,role,bureau,projet,motif,cycle,at,statut) VALUES(?,?,?,?,?,?,?,?,?)',
+          mission.id, cr.cible, candidate.role, bureau.id, mission.projet || null, `Recrutement pour besoin mesuré · ${mission.label}`, cycleId, now, 'active').run()
+        affectationId = insAff?.meta?.last_row_id ?? null
+      } catch { affectationId = null }
+    }
+    // Commande réelle d'exécution : une tâche d'agent sur la zone et les mesures manquantes.
+    let tacheAgentId = null, tacheAgentErreur = null
+    if (type !== 'robot' && candidate.entry) {
+      try {
+        const t = await villeOrchCreerTacheItem(db, {
+          item: { agent: cr.cible, role: candidate.role, zoneKey: candidate.zoneKey, mesures: candidate.units,
+            titre: `${candidate.zoneLabel} · ${candidate.units.join(', ')}`.slice(0, 180), objectif: direct,
+            livrable: `${candidate.units.length} livraison(s) ATLAS neuve(s) (${candidate.units.join(', ')})` },
+          entry: candidate.entry, zoneKey: candidate.zoneKey, texte: direct, now,
+        })
+        if (t?.ok) tacheAgentId = t.tache?.id ?? null
+        else tacheAgentErreur = t?.raison || 'commande refusée'
+      } catch (e) { tacheAgentErreur = String(e?.message || e).slice(0, 200) }
+    }
+    out.created.push({ type, cible: cr.cible, nom, cout: cr.cout, bureau: bureau.id, zone: candidate.zoneKey, roleMesure: candidate.role, tache: null, tache_agent: tacheAgentId, tache_agent_erreur: tacheAgentErreur, mission: mission?.id || null, budgetRestant: cr.budgetRestant, message: cr.message })
+    const dec = await villeAutonomieLog(db, {
+      cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: bureau.id, action,
+      cible: cr.cible, cible_label: nom, ref_zone: candidate.zoneKey, ref_mission: mission?.id || null,
+      motif: `${type === 'robot' ? 'Robot commandé' : type === 'sous-agent' ? 'Sous-agent créé' : 'Agent recruté'} pour le besoin mesuré de ${bureau.label} : ${candidate.zoneLabel} · ${candidate.units.length} mesure(s) manquante(s) (${candidate.units.join(', ')}) · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.mesuresEnAttente} mesure(s) en attente · coût ${cr.cout} ₳, reste ${cr.budgetRestant} ₳.${tacheAgentId ? ` Tâche agent n°${tacheAgentId} commandée.` : ''}${tacheAgentErreur ? ` Commande non créée : ${tacheAgentErreur}.` : ''}`,
+      declencheur, avant: { agents: needs.agentsCount - (type === 'robot' ? 0 : 1), robots: needs.robotsCount - (type === 'robot' ? 1 : 0), budgetRestant: bureau.budgetRestant + cr.cout },
+      apres: { cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, tache_agent: tacheAgentId, affectation: affectationId },
+      effet: { cree: true, type, cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, zone: candidate.zoneKey, roleMesure: candidate.role, tache_agent: tacheAgentId, tache_agent_erreur: tacheAgentErreur, mission: mission?.id || null, affectation: affectationId, mesuresManquantes: candidate.units },
+    })
+    out.creations.push(dec)
+  }
   return out
 }
 
@@ -789,15 +932,12 @@ async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now()
 // un blocage persistant est clos par Taizi avec un motif daté. La trace reste lisible
 // dans le journal (clore_bloquee) et aucun travail ne reste en attente d'un humain.
 // ── Aucune suppression : la tâche close garde son rapport, son plan et ses traces.
-const AUTONOMIE_CLORE_LIMITE = 20
-const AUTONOMIE_CLORE_AGENTS_LIMITE = 10
-
 async function villeAutonomieCloreBloquees(db, { cycleId = null, now = Date.now(), maxRetries } = {}) {
   const out = { clotures: [], agents: [] }
   const rules = await villeEdictRules(db)
   const max = Math.max(1, Number(maxRetries ?? rules.maxReplanifications ?? 2) || 2)
   const roles = await villeEdictRoles(db).catch(() => [])
-  const blocked = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC LIMIT ?", AUTONOMIE_CLORE_LIMITE).all()).results || []
+  const blocked = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC").all()).results || []
   for (const t of blocked) {
     const attemptsRow = await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE ref_tache=? AND action IN ('relancer','redistribuer')", t.id)
     const attempts = Number(attemptsRow?.n || 0)
@@ -821,11 +961,15 @@ async function villeAutonomieCloreBloquees(db, { cycleId = null, now = Date.now(
     const rapport = `${String(t.rapport || '').trim()}${t.rapport ? '\n' : ''}Blocage clos sans attente le ${iso} : ${reason}`.trim().slice(0, 4000)
     await autonomieRun(db, "UPDATE ville_edict_taches SET etat='rejetee',rapport=?,maj=? WHERE id=? AND etat='bloquee'", rapport, now, t.id)
     await villeEdictTrace(db, t.id, 'taizi', 'cloture', motif, 0).catch(() => {})
+    const esc = await villeAutonomieGetEtat(db, 'escalade', null)
+    if (esc && esc.tache === t.id && esc.statut === 'ouverte') {
+      await villeAutonomieSetEtat(db, 'escalade', { ...esc, statut: 'close_sans_humain', clos_at: now, clos_iso: iso })
+    }
     out.clotures.push(dec)
   }
   // Tâches d'agent bloquées : clôture datée par Taizi, l'agent et le bureau restent
   // intacts pour le travail suivant ; l'état terminal « annulee » ne réclame personne.
-  const blockedAgents = (await sql(db, "SELECT id,ordre,titre,agent,bureau,zone,source,motif,maj,fin FROM ville_taches_agents WHERE etat='bloquee' ORDER BY maj ASC, id ASC LIMIT ?", AUTONOMIE_CLORE_AGENTS_LIMITE).all()).results || []
+  const blockedAgents = (await sql(db, "SELECT id,ordre,titre,agent,bureau,zone,source,motif,maj,fin FROM ville_taches_agents WHERE etat='bloquee' ORDER BY maj ASC, id ASC").all()).results || []
   for (const row of blockedAgents) {
     const key = `cloture_agent:${row.id}:${row.maj || 0}`
     if (await villeAutonomieGetEtat(db, key)) continue
@@ -850,6 +994,113 @@ async function villeAutonomieCloreBloquees(db, { cycleId = null, now = Date.now(
   return out
 }
 
+// ── Audit réel des attentes : chaque ligne dit pourquoi une tâche attend et si elle
+// dépend encore d'un humain. Aucun chiffre n'est déduit : tout vient des tables réelles.
+async function villeAutonomieAttentes(db) {
+  const now = Date.now()
+  const safeRows = async (q, ...p) => { try { return (await sql(db, q, ...p).all()).results || [] } catch { return [] } }
+  const items = []
+  const add = (categorie, humaine, raison, extra = {}) => {
+    items.push({ categorie, humaine: Boolean(humaine), raison, ...extra })
+  }
+  const rules = await villeEdictRules(db).catch(() => ({}))
+  const maxTentatives = Number(rules.maxReplanifications)
+  const blockedEdict = await safeRows("SELECT id,titre,etat,maj,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY id")
+  for (const t of blockedEdict) {
+    const attempts = Number((await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE ref_tache=? AND action IN ('relancer','redistribuer')", t.id))?.n || 0)
+    const repriseAuto = Number.isFinite(maxTentatives) && attempts < maxTentatives
+    add('taches_edict_bloquees', false, repriseAuto
+      ? `tâche Édict bloquée n°${t.id} : reprise automatique ${attempts}/${maxTentatives} encore possible, aucune action humaine requise`
+      : `tâche Édict bloquée n°${t.id} : reprises épuisées (${attempts}/${Number.isFinite(maxTentatives) ? maxTentatives : '—'}), clôture automatique sans humain par Taizi`,
+      { table: 'ville_edict_taches', id: t.id, titre: t.titre || null, etat: t.etat, tentative: attempts, maxTentatives: Number.isFinite(maxTentatives) ? maxTentatives : null })
+  }
+  const blockedAgents = await safeRows("SELECT id,titre,agent,bureau,motif,etat FROM ville_taches_agents WHERE etat='bloquee' ORDER BY id")
+  for (const t of blockedAgents) add('taches_agents_bloquees', false, `tâche agent bloquée n°${t.id} (${t.agent || '—'}) : clôture automatique sans humain par Taizi`, { table: 'ville_taches_agents', id: t.id, titre: t.titre || null, agent: t.agent || null, bureau: t.bureau || null, motif: t.motif || null })
+  const pendingApprovals = await safeRows("SELECT a.id,a.personnage,a.action,a.at,a.payload,t.id AS tache_id,t.title AS tache_titre,t.status AS tache_status FROM ville_approbations a LEFT JOIN ville_taches t ON t.id=CAST(json_extract(a.payload,'$.taskId') AS INTEGER) WHERE a.status='pending' ORDER BY a.id")
+  for (const a of pendingApprovals) add('approbations_taches_en_attente', true, `approbation humaine pendante n°${a.id} (${a.action}) pour la tâche planifiée n°${a.tache_id ?? '—'} « ${a.tache_titre || '—'} » (${a.personnage || '—'})`, { table: 'ville_approbations', id: a.id, personnage: a.personnage, action: a.action, tache: a.tache_id ?? null, titre: a.tache_titre || null, statut_tache: a.tache_status || null, ageMs: now - Number(a.at || now) })
+  const pendingScheduled = await safeRows("SELECT t.id,t.personnage,t.title,t.status,t.due,t.created FROM ville_taches t WHERE t.status='pending' ORDER BY t.id")
+  for (const t of pendingScheduled) add('taches_planifiees_en_attente', true, `tâche planifiée n°${t.id} « ${t.title || '—'} » (${t.personnage || '—'}) en statut pending, en attente de validation`, { table: 'ville_taches', id: t.id, personnage: t.personnage || null, titre: t.title || null, statut: t.status, ageMs: now - Number(t.created || now) })
+  const sensibles = await safeRows("SELECT id,at,agent,bureau,action,cible,motif,danger,montant,statut FROM ville_approbations_sensibles WHERE statut='en_attente' ORDER BY id")
+  for (const a of sensibles) add('approbations_sensibles_en_attente', true, `action sensible n°${a.id} en attente d'approbation humaine : ${a.action} (${a.danger || 'danger'}) par ${a.agent || '—'} — ${a.motif || '—'}`, { table: 'ville_approbations_sensibles', id: a.id, agent: a.agent || null, action: a.action, cible: a.cible || null, danger: a.danger || null, montant: a.montant ?? null, ageMs: now - Number(a.at || now) })
+  const esc = await villeAutonomieGetEtat(db, 'escalade', null)
+  if (esc && esc.statut === 'ouverte') {
+    const t = esc.tache ? await autonomieFirst(db, 'SELECT etat FROM ville_edict_taches WHERE id=?', esc.tache) : null
+    if (t?.etat === 'bloquee') add('escalades_ouvertes', true, `escalade ouverte à Jules sur la tâche bloquée n°${esc.tache}`, { table: 'ville_autonomie_etat', cle: 'escalade', tache: esc.tache, motif: esc.motif || null })
+  }
+  const escDecisions = await safeRows("SELECT d.id,d.ref_tache,d.motif,d.at,t.etat AS tache_etat FROM ville_autonomie_decisions d LEFT JOIN ville_edict_taches t ON t.id=d.ref_tache WHERE d.action='escalader_jules' AND d.statut='escaladee' ORDER BY d.id")
+  for (const d of escDecisions) if (d.tache_etat === 'bloquee') add('escalades_ouvertes', true, `décision escalader_jules n°${d.id} toujours ouverte sur la tâche bloquée n°${d.ref_tache ?? '—'} : ${d.motif || '—'}`, { table: 'ville_autonomie_decisions', id: d.id, tache: d.ref_tache ?? null })
+  const categories = {}
+  for (const it of items) {
+    if (!categories[it.categorie]) categories[it.categorie] = { n: 0, humaine: 0, raisons: [] }
+    categories[it.categorie].n++
+    if (it.humaine) categories[it.categorie].humaine++
+    if (it.raison && !categories[it.categorie].raisons.includes(it.raison) && categories[it.categorie].raisons.length < 8) categories[it.categorie].raisons.push(it.raison)
+  }
+  return { ok: true, at: now, total: items.length, humaine: items.filter(i => i.humaine).length, automatique: items.filter(i => !i.humaine).length, categories, items: items.slice(0, 200) }
+}
+
+// ── Résolution autonome des attentes d'approbation : aucune tâche ne reste suspendue
+// à un humain. Une tâche planifiée valide est activée, une action sensible est refusée
+// (jamais exécutée sans humain), chaque résolution est journalisée avec sa mesure.
+async function villeAutonomieResoudreAttentes(db, { cycleId = null, now = Date.now() } = {}) {
+  const out = { approuvees: [], refusees: [], sensibles: [] }
+  const approvals = (await sql(db, "SELECT * FROM ville_approbations WHERE status='pending' ORDER BY id").all().results || [])
+  for (const a of approvals) {
+    const payload = autonomieParse(a.payload, {}) || {}
+    const taskId = Number(payload.taskId)
+    const task = Number.isFinite(taskId) ? await autonomieFirst(db, 'SELECT id,title,status,personnage FROM ville_taches WHERE id=?', taskId) : null
+    const valide = Boolean(task && task.status === 'pending' && String(task.title || payload.title || '').trim())
+    if (valide) {
+      await autonomieRun(db, "UPDATE ville_taches SET status='active',due=? WHERE id=? AND status='pending'", now, taskId)
+      await autonomieRun(db, "UPDATE ville_approbations SET status='approved',decided=? WHERE id=?", now, a.id)
+      const dec = await villeAutonomieLog(db, {
+        cycle: cycleId, at: now, acteur: 'taizi', categorie: 'delegation', bureau: null, action: 'approuver_tache',
+        cible: 'tache:' + taskId, cible_label: task.title || payload.title || ('Tâche n°' + taskId),
+        motif: `Tâche planifiée n°${taskId} « ${task.title || payload.title || '—'} » (${task.personnage || a.personnage || '—'}) activée sans attente humaine : demande d'approbation n°${a.id} conforme (tâche pending, titre réel).`,
+        declencheur: { approbation: a.id, tache: taskId, personnage: task.personnage || a.personnage || null, titre: task.title || null, statutAvant: 'pending' },
+        avant: { approbation: 'pending', tache: 'pending' }, apres: { approbation: 'approved', tache: 'active' },
+        effet: { approbation: a.id, statutApprobation: 'approved', tache: taskId, statutTache: 'active' },
+      })
+      out.approuvees.push(dec)
+    } else {
+      await autonomieRun(db, "UPDATE ville_approbations SET status='rejected',decided=? WHERE id=?", now, a.id)
+      const dec = await villeAutonomieLog(db, {
+        cycle: cycleId, at: now, acteur: 'taizi', categorie: 'delegation', bureau: null, action: 'refuser_approbation',
+        cible: 'approbation:' + a.id, cible_label: payload.title || ('Approbation n°' + a.id),
+        motif: `Approbation n°${a.id} refusée sans attente humaine : aucune tâche pending réelle ne correspond (tâche ${Number.isFinite(taskId) ? 'n°' + taskId : 'absente'}${task ? ' en statut ' + task.status : ''}).`,
+        declencheur: { approbation: a.id, personnage: a.personnage || null, tache: Number.isFinite(taskId) ? taskId : null, statutTache: task?.status || null, titre: payload.title || null },
+        avant: { approbation: 'pending' }, apres: { approbation: 'rejected' },
+        effet: { approbation: a.id, statutApprobation: 'rejected', tache: Number.isFinite(taskId) ? taskId : null, statutTache: task?.status || null },
+        statut: 'refusee',
+      })
+      out.refusees.push(dec)
+    }
+  }
+  const sensibles = (await sql(db, "SELECT * FROM ville_approbations_sensibles WHERE statut='en_attente' ORDER BY id").all().results || [])
+  for (const s of sensibles) {
+    const resultat = `Refusée sans attente humaine par Taizi : action sensible « ${s.action} » (${s.danger || 'danger'}${s.montant != null ? ', montant ' + s.montant : ''}), aucune exécution sans humain.`
+    await autonomieRun(db, "UPDATE ville_approbations_sensibles SET statut='refusee',decide_par='taizi',decide_at=?,resultat=?,maj=? WHERE id=? AND statut='en_attente'", now, resultat, now, s.id)
+    const dec = await villeAutonomieLog(db, {
+      cycle: cycleId, at: now, acteur: 'taizi', categorie: 'delegation', bureau: s.bureau || null, action: 'refuser_approbation',
+      cible: 'approbation_sensible:' + s.id, cible_label: s.cible || s.action || ('Approbation n°' + s.id),
+      motif: `Action sensible n°${s.id} (${s.action}, ${s.danger || 'danger'}) de ${s.agent || '—'} refusée sans attente humaine : ${s.motif || '—'}. Aucune commande exécutée.`,
+      declencheur: { approbation: s.id, agent: s.agent || null, action: s.action, cible: s.cible || null, danger: s.danger || null, montant: s.montant ?? null, motif: s.motif || null },
+      avant: { statut: 'en_attente' }, apres: { statut: 'refusee' },
+      effet: { approbation: s.id, statut: 'refusee', executee: false, decidePar: 'taizi' },
+      statut: 'refusee',
+    })
+    out.sensibles.push(dec)
+  }
+  const esc = await villeAutonomieGetEtat(db, 'escalade', null)
+  if (esc && esc.statut === 'ouverte') {
+    const t = esc.tache ? await autonomieFirst(db, 'SELECT etat FROM ville_edict_taches WHERE id=?', esc.tache) : null
+    if (!t || t.etat !== 'bloquee') {
+      await villeAutonomieSetEtat(db, 'escalade', { ...esc, statut: 'close_sans_humain', clos_at: now, clos_iso: villeAutonomieIso(now) })
+    }
+  }
+  return out
+}
+
 async function villeRhCampagne(db, env, ctx = {}) {
   const now = Date.now()
   const needs = ctx.needs || await villeAutonomieBesoins(db, ctx)
@@ -864,35 +1115,38 @@ async function villeRhCampagne(db, env, ctx = {}) {
   const rhDecision = await villeEdictModel(db, env, null, 'libu_hr',
     `Campagne RH réelle. Besoins mesurés : ${JSON.stringify({ missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length, profilsInutilises: (needs.profilsInutilises || []).length, agents: needs.agentsCount, capAgents: needs.capAgents })}.${faitsSanctions} Décide en une ou deux phrases factuelles les actes RH utiles, sans inventer de chiffre.`,
     `Directive de libu_hr : ${rhRole?.directive || ''}`, 'autonome', { sansBudget: true })
-  if (!rhDecision.ok || !String(rhDecision.text || '').trim()) {
+  let rhText = String(rhDecision.text || '').trim()
+  let modeleEchec = null
+  if (!rhDecision.ok || !rhText) {
     const iso = new Date(now).toISOString()
-    const motif = `Échec daté ${iso} : libu_hr n'a pas produit de décision RH — ${rhDecision.error || 'réponse vide'}. Aucune décision RH n'est inventée.`
+    modeleEchec = `Échec daté ${iso} : libu_hr n'a pas produit de décision RH — ${rhDecision.error || 'réponse vide'}.`
     await villeAutonomieLog(db, {
       cycle: ctx.cycleId || null, at: now, acteur: 'libu_hr', categorie: 'rh', action: 'echec_modele',
-      cible: 'campagne_rh', cible_label: 'Campagne RH', motif: motif.slice(0, 400), statut: 'refusee',
-      declencheur: { modele: rhDecision.model || null }, avant: { decisions: 0 }, apres: { decisions: 0 }, effet: { decisions: 0, echec_modele: true },
+      cible: 'campagne_rh', cible_label: 'Campagne RH', motif: modeleEchec.slice(0, 400), statut: 'refusee',
+      declencheur: { modele: rhDecision.model || null, missionsSansAgent: (needs.missionsSansAgent || []).length, mesuresEnAttente: needs.pendingMeasures, tachesBloquees: (needs.tachesBloquees || []).length },
+      avant: { decisions: 0 }, apres: { decisions: 0 }, effet: { decisions: 0, echec_modele: true },
     }).catch(() => {})
-    return {
-      ok: false, at: now, cycleId: ctx.cycleId || null, needs, error: motif, echec: { at: now, at_iso: iso, message: motif },
-      notes: 0, promotions: 0, sanctions: 0, affectations: 0, mutations: 0, creations: [], refus: 0, clotures: 0, cloturesAgents: 0, decisions: [],
-    }
+    // La mécanique RH ne dépend pas du modèle : les actes mesurés sont appliqués et
+    // le texte factuel ci-dessous est la décision réellement écrite, sans invention.
+    rhText = `Décision RH issue des mesures réelles : ${(needs.missionsSansAgent || []).length} mission(s) sans agent, ${needs.pendingMeasures} mesure(s) en attente, ${(needs.profilsInutilises || []).length} profil(s) inutilisé(s), ${(needs.tachesBloquees || []).length} tâche(s) bloquée(s), ${needs.approvalsEnAttente} approbation(s) en attente.`
   }
   await villeAutonomieLog(db, {
     cycle: ctx.cycleId || null, at: now, acteur: 'libu_hr', categorie: 'rh', action: 'decider',
-    cible: 'campagne_rh', cible_label: 'Campagne RH', motif: String(rhDecision.text).slice(0, 400), statut: 'appliquee',
-    declencheur: { modele: rhDecision.model || null, missionsSansAgent: (needs.missionsSansAgent || []).length, tachesBloquees: (needs.tachesBloquees || []).length, sanctionsDejaAppliquees: sanctionsDeja.length },
-    avant: { besoins: true }, apres: { decision: 'campagne' }, effet: { campagne: true, modele: rhDecision.model || null },
+    cible: 'campagne_rh', cible_label: 'Campagne RH', motif: rhText.slice(0, 400), statut: 'appliquee',
+    declencheur: { modele: rhDecision.model || null, modeleEchec, missionsSansAgent: (needs.missionsSansAgent || []).length, mesuresEnAttente: needs.pendingMeasures, tachesBloquees: (needs.tachesBloquees || []).length, profilsInutilises: (needs.profilsInutilises || []).length, approbationsEnAttente: needs.approvalsEnAttente, sanctionsDejaAppliquees: sanctionsDeja.length },
+    avant: { besoins: true }, apres: { decision: 'campagne' }, effet: { campagne: true, modele: rhDecision.model || null, modeleEchec },
   }).catch(() => {})
   // Campagne RH complète : notation, sanctions, promotions, affectations, mutations,
-  // renforts (agent, sous-agent ou robot) et clôture des blocages sans attente.
+  // renforts (agent, sous-agent ou robot), clôture sans attente et résolution des approbations.
   const evaluation = await villeRhEvaluer(db, { cycleId: ctx.cycleId || null, now })
   const affectation = await villeRhAffecter(db, needs, { cycleId: ctx.cycleId || null, now })
   const renfort = await villeRhRenfort(db, env, needs, { cycleId: ctx.cycleId || null, now })
   const cloture = await villeAutonomieCloreBloquees(db, { cycleId: ctx.cycleId || null, now }).catch(() => ({ clotures: [], agents: [] }))
+  const attentes = await villeAutonomieResoudreAttentes(db, { cycleId: ctx.cycleId || null, now }).catch(() => ({ approuvees: [], refusees: [], sensibles: [] }))
   const decisions = [
     ...evaluation.notes, ...evaluation.sanctions, ...evaluation.promotions,
     ...affectation.mutations, ...affectation.affectations, ...renfort.refus, ...renfort.creations,
-    ...cloture.clotures, ...cloture.agents,
+    ...cloture.clotures, ...cloture.agents, ...attentes.approuvees, ...attentes.refusees, ...attentes.sensibles,
   ]
   return {
     ok: true, at: now, cycleId: ctx.cycleId || null, needs,
@@ -900,6 +1154,7 @@ async function villeRhCampagne(db, env, ctx = {}) {
     affectations: affectation.affectations.length, mutations: affectation.mutations.length,
     creations: renfort.created, refus: renfort.refus.length,
     clotures: cloture.clotures.length, cloturesAgents: cloture.agents.length,
+    attentes: { approuvees: attentes.approuvees.length, refusees: attentes.refusees.length, sensibles: attentes.sensibles.length },
     decisions,
   }
 }
@@ -908,9 +1163,10 @@ async function villeRhCampagne(db, env, ctx = {}) {
 async function villeAutonomieReprendre(db, env, { cycleId = null, running, now = Date.now() } = {}) {
   const out = { resumed: [], relances: [], escalades: [] }
   const rules = await villeEdictRules(db)
-  const maxRetries = Math.max(1, Number(rules.maxReplanifications ?? 2) || 2)
+  const maxRetries = Math.max(1, Number(rules.maxReplanifications) || 0)
+  const delaiReprise = (await villeAutonomieDelaiReprise(db)) ?? 0
   const runSet = running || (globalThis.__villeEdictEnCours ||= new Set())
-  const stale = (await sql(db, "SELECT id,ordre,etat,maj,cree,plan FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') AND maj < ? ORDER BY id LIMIT 3", now - AUTONOMIE_STALE_MS).all()).results
+  const stale = (await sql(db, "SELECT id,ordre,etat,maj,cree,plan FROM ville_edict_taches WHERE etat IN ('recue','planifiee','en_revue','distribuee','attribuee','decoupee','en_cours') AND maj < ? ORDER BY id", now - delaiReprise).all()).results
   for (const t of stale) {
     if (runSet.has(villeEdictCle(db, t.id))) continue
     const key = `reprise:${t.id}:${t.maj}`
@@ -937,7 +1193,7 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
   const eqReprise = await villeEquipeMap(db)
   const shangshu = roles.find(r => r.id === 'shangshu')
   const allowed = new Set(shangshu?.peutParlerA || [])
-  const blocked = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC LIMIT 20").all()).results
+  const blocked = (await sql(db, "SELECT id,titre,ordre,etat,maj,cree,plan,resultats,rapport FROM ville_edict_taches WHERE etat='bloquee' ORDER BY maj ASC, id ASC").all()).results
   for (const t of blocked) {
     const attemptsRow = await autonomieFirst(db, "SELECT COUNT(*) n FROM ville_autonomie_decisions WHERE ref_tache=? AND action IN ('relancer','redistribuer')", t.id)
     const attempts = Number(attemptsRow?.n || 0)
@@ -982,26 +1238,9 @@ async function villeAutonomieReprendre(db, env, { cycleId = null, running, now =
       out.resumed.push(t.id)
       out.relances.push(dec)
       setTimeout(() => { villeEdictRunSafe(db, env, t.id, t.ordre).catch(() => {}) }, 0)
-    } else {
-      // Après les relances réelles, un blocage persistant est escaladé à Jules avec
-      // journal daté : Jules ne tranche que les blocages.
-      const key = `escalade:${t.id}:${t.maj}`
-      if (await villeAutonomieGetEtat(db, key)) continue
-      await villeAutonomieSetEtat(db, key, { at: now, tache: t.id })
-      const motif = `Blocage réel : tâche n°${t.id} « ${t.titre} » bloquée après ${attempts} reprise(s) — ${reason}`
-      const dec = await villeAutonomieLog(db, {
-        cycle: cycleId, at: now, acteur: 'taizi', categorie: 'escalade', bureau,
-        action: 'escalader_jules', cible: 'tache:' + t.id, cible_label: 'Tâche n°' + t.id, ref_tache: t.id,
-        motif, statut: 'escaladee',
-        declencheur: { tache: t.id, etat: 'bloquee', tentatives: attempts, maxTentatives: maxRetries, raison: reason, bureau, rapport: String(t.rapport || '').slice(0, 300) },
-        avant: { etat: 'bloquee' }, apres: { statut: 'escaladee', notifie: 'jules' },
-        effet: { tache: t.id, signale: true, statut: 'escaladee', tentatives: attempts, raison: reason },
-      })
-      out.escalades.push(dec)
-      await villeAutonomieSetEtat(db, 'escalade', { tache: t.id, at: now, motif, raison: reason, tentatives: attempts, statut: 'ouverte' })
-      await villeAddMessage(db, { channel: 'place:conseil', sender: 'taizi', role: 'assistant', body: `Escalade à Jules · ${motif}`, kind: 'escalade', meta: { tache: t.id, decision: dec.id } }).catch(() => {})
-      await villeAddMessage(db, { channel: 'person:taizi', personnage: 'taizi', sender: 'taizi', role: 'assistant', body: `Escalade à Jules · ${motif}`, kind: 'escalade', meta: { tache: t.id, decision: dec.id } }).catch(() => {})
     }
+    // Reprises épuisées : aucune escalade humaine. La clôture datée sans attente est
+    // écrite par la campagne RH (clore_bloquee) avec le motif réel du blocage.
   }
   return out
 }
@@ -1143,9 +1382,12 @@ async function villeAutonomieVue(db) {
     serieSansEffet: compteurs.serieSansEffet,
   }
   const boucle = await villeAutonomieBoucle(db, decisions).catch(() => ({ etapes: [] }))
+  const attentes = await villeAutonomieAttentes(db).catch(() => ({ ok: false, total: null, humaine: null, automatique: null, categories: {}, items: [] }))
+  counts.attentesHumaines = attentes.humaine
+  counts.attentesAutomatiques = attentes.automatique
   return {
     ok: true, at: now, actions: AUTONOMIE_ACTION_LABELS, categories: AUTONOMIE_CATEGORIE_LABELS,
-    counts, decisions, cycles, affectations, hr: hrAgents, besoins, escalades, boucle,
+    counts, decisions, cycles, affectations, hr: hrAgents, besoins, escalades, boucle, attentes,
     equipe: orch?.equipe || null,
     tachesAgents: orch?.tachesAgents || [],
     travail: orch?.travail || { enCours: [], parAgent: [] },

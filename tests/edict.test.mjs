@@ -285,21 +285,23 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
     assert.equal(equip.zone.label, 'Piemonte')
     assert.ok(c1.livraisons.every(l => !/lombard/i.test(String(l.unit || ''))), 'unité sans nom de région')
     assert.ok(c1.livraisons.every(l => !/lombard/i.test(String(l.id || ''))), 'identifiant sans nom de région dans l’unité')
-    assert.equal(c1.creations.length, 0, 'l’équipe active suffit : aucune création automatique')
+    assert.ok(c1.creations.length >= 1, 'recrutement sur besoin mesuré (mesures ATLAS manquantes)')
+    assert.ok(c1.creations.every(x => x.type === 'agent' && x.zone && x.roleMesure), 'chaque recrue est rattachée à une zone et un rôle de mesure réels')
     assert.ok(c1.tachesAgents.length >= 3, 'tâches d’agent distribuées pendant le cycle')
     assert.ok(c1.livraisons.every(l => l.task?.agentTask != null), 'chaque livraison rattachée à sa tâche d’agent')
     const c2 = await (await post('/edict/cycle')).json()
     assert.equal(c2.ok, true)
-    assert.equal(c2.region.code, '02')
-    assert.equal(c2.creations.length, 0, 'aucun agent ni robot créé sans mission nouvelle')
+    assert.equal(c2.reprise, true, 'le cycle suivant exécute d’abord les tâches ouvertes des recrues')
+    assert.ok(Array.isArray(c2.livraisons) && c2.livraisons.length >= 1, 'livraisons des recrues exécutées au cycle suivant')
+    assert.ok((c2.creations || []).every(x => x.type === 'agent' && x.zone && x.roleMesure), 'recrutements du 2e cycle rattachés à un besoin mesuré')
     const edict = await getJson('/edict')
     assert.ok(!edict.robots.some(r => r.nom === 'Atlas'), 'pas de robot compteur créé')
     assert.ok(!edict.agents.some(a => a.nom === 'Veilleur ATLAS'), 'pas d’agent compteur créé')
     const equipe = edict.equipe || (await getJson('/personnages')).equipe
-    assert.equal(equipe.counts.actifs, 10, 'équipe active réduite à 10 agents')
+    assert.ok(equipe.counts.actifs > 10, 'équipe active agrandie par les recrutements mesurés')
     assert.equal(equipe.counts.retires, 24, '24 agents retirés sans casser l’historique')
     assert.equal(equipe.counts.missionsUniques, true, 'une mission unique par actif')
-    assert.equal(edict.compteurs.agentsActifs, 10)
+    assert.equal(edict.compteurs.agentsActifs, equipe.counts.actifs)
     assert.equal(edict.compteurs.agentsRetires, 24)
     const files = readdirSync(dir).filter(n => n.endsWith('.json'))
     assert.ok(files.length >= 10)
@@ -327,9 +329,14 @@ test('Edict · le cycle autonome mesure de nouvelles zones et thèmes, crée qua
     assert.ok(feed.messages.every(m => m.kind !== 'cycle'), 'les cycles ne noient plus le fil de discussion')
     const taiziData = JSON.parse(DB.prepare("SELECT data FROM ville_personnages WHERE id='taizi'").first().data)
     assert.ok((taiziData.history || []).some(h => h.kind === 'cycle' && /cycle autonome/i.test(h.detail || '')), 'le cycle reste dans l’activité de Taizi')
-    // Après les 20 régions italiennes, le cycle découvre seul une zone hors Italie : la France d'abord.
-    for (let i = 0; i < 18; i++) await (await post('/edict/cycle')).json()
-    const cFr = await (await post('/edict/cycle')).json()
+    // Après les 20 régions italiennes (et les reprises des recrues tant que le budget le permet),
+    // le cycle découvre seul une zone hors Italie : la France d'abord.
+    let cFr = null
+    for (let i = 0; i < 60 && !cFr; i++) {
+      const c = await (await post('/edict/cycle')).json()
+      if (c.region?.country === 'FR') cFr = c
+    }
+    assert.ok(cFr, 'zone hors Italie découverte dans la source française')
     assert.equal(cFr.ok, true)
     assert.equal(cFr.nothing, false)
     assert.equal(cFr.region.country, 'FR', 'zone hors Italie découverte dans la source française')

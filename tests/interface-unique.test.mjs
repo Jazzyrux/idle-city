@@ -134,7 +134,8 @@ test('Interface unique · les unités de bureau viennent des rôles, tâches et 
   assert.match(atlas, /ATLAS_COMPTEUR_UNITE_RE/, 'garde anti-compteurs unique')
   assert.match(atlas, /doublon: true/, 'anti-doublon unique zone+source+mesure+jour')
   assert.match(atlas, /neuve: false/, 'livraison existante non réécrite')
-  assert.match(atlas, /ATLAS_DELIVERY_ROLES = \['hubu', 'bingbu', 'libu'\]/, 'seuls les ministères de mesure livrent')
+  assert.match(atlas, /function villeAtlasDeliveryRoles\(\)/, 'les rôles de livraison sont déduits du catalogue des mesures')
+  assert.doesNotMatch(atlas, /ATLAS_DELIVERY_ROLES = \[/, 'aucune liste de rôles de livraison écrite en dur')
   // Preuve serveur : deux cycles réels livrent des faits neufs, jamais de compteurs,
   // chaque livraison est liée à une tâche d’agent terminée et aucune n’est rejouée.
   const dir = mkdtempSync(join(tmpdir(), 'idle-interface-'))
@@ -157,7 +158,9 @@ test('Interface unique · les unités de bureau viennent des rôles, tâches et 
     assert.ok(c2.livraisons.every(l => !ids1.has(l.id)), 'aucune livraison rejouée')
     assert.ok([...new Set(c1.livraisons.map(l => l.zone.key))].length >= 1)
     for (const l of [...c1.livraisons, ...c2.livraisons]) {
-      assert.ok(['hubu', 'bingbu', 'libu'].includes(l.agent.id), 'agent de mesure réel : ' + l.agent.id)
+      const persRow = DB.prepare('SELECT data FROM ville_personnages WHERE id=?').bind(l.agent.id).first()
+      const persData = persRow ? JSON.parse(persRow.data) : null
+      assert.ok(['hubu', 'bingbu', 'libu'].includes(l.agent.id) || (persData && persData.roleMesure), 'agent de mesure réel ou recruté avec roleMesure : ' + l.agent.id)
       assert.ok(!/exécutions|agents|robots|tâches|zones au catalogue/i.test(l.unit), 'unité de fait réel : ' + l.unit)
       assert.ok(l.task?.agentTask != null, 'livraison rattachée à une tâche d’agent')
       assert.ok(l.source?.name && (l.source?.file || l.source?.url || l.source?.dataset), 'provenance réelle')

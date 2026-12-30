@@ -802,15 +802,17 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
 }
 
 // Création réelle : agent, sous-agent ou robot, avec plafonds, coût en ₳ et budget par bureau.
-async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', directive = '', bureau = '', parent = null, par = 'libu_hr', tache = null, texte = '', recrutementId = null } = {}) {
+async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', directive = '', bureau = '', parent = null, par = 'libu_hr', tache = null, texte = '', recrutementId = null, roleMesure = null } = {}) {
   type = ['agent', 'sous-agent', 'robot'].includes(type) ? type : 'agent'
   const rules = await villeEdictRules(db)
   const org = villeOrg()
   const agentsCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
   const robotsCount = Number((await sql(db, "SELECT COUNT(*) n FROM ville_edict_robots WHERE statut!='retire'").first())?.n || 0)
-  const capAgents = Number(rules.plafondAgents ?? 48), capRobots = Number(rules.plafondRobots ?? 8)
-  const budget = Number(rules.budgetParBureau ?? 300)
-  const cost = Number(type === 'robot' ? (rules.coutRobot ?? 60) : type === 'sous-agent' ? (rules.coutSousAgent ?? 25) : (rules.coutAgent ?? 40))
+  const capAgents = Number.isFinite(Number(rules.plafondAgents)) ? Number(rules.plafondAgents) : 0
+  const capRobots = Number.isFinite(Number(rules.plafondRobots)) ? Number(rules.plafondRobots) : 0
+  const budget = Number.isFinite(Number(rules.budgetParBureau)) ? Number(rules.budgetParBureau) : 0
+  const coutRule = type === 'robot' ? rules.coutRobot : type === 'sous-agent' ? rules.coutSousAgent : rules.coutAgent
+  const cost = Number.isFinite(Number(coutRule)) ? Number(coutRule) : 0
   const refuse = async (message, status = 409) => {
     if (tache) await villeEdictTrace(db, tache, par || 'libu_hr', 'refus', message, 0).catch(() => {})
     return { ok: false, status, message }
@@ -863,7 +865,7 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
     instruction: direct, directive: direct,
     tools: ['documents', 'production', 'factions', 'edict'], connectors: ['observations'], permissions: ['chat', 'mission'],
     shift: office === 'nuit' ? 'night' : 'day', building: b?.building || 'Mairie', room: b?.room || 'Conseil', profile,
-    glyph: type === 'sous-agent' ? '↳' : '✦', model: 'auto', pack: 'ville',
+    glyph: type === 'sous-agent' ? '↳' : '✦', model: 'auto', pack: 'ville', roleMesure: roleMesure || null,
   }
   await sql(db, 'INSERT INTO ville_personnages(id,data,status,model,created,updated) VALUES(?,?,?,?,?,?)',
     id, JSON.stringify(data), 'ready', 'auto', now, now).run()
@@ -1545,8 +1547,11 @@ async function villeEdictOverview(db) {
   const compteurs = {
     agents: agentsCount, robots: robots.length,
     agentsActifs: orch?.equipe?.counts?.actifs ?? 0, agentsRetires: orch?.equipe?.counts?.retires ?? 0,
-    plafondAgents: Number(rules.plafondAgents ?? 48), plafondRobots: Number(rules.plafondRobots ?? 8),
-    coutAgent: Number(rules.coutAgent ?? 40), coutSousAgent: Number(rules.coutSousAgent ?? 25), coutRobot: Number(rules.coutRobot ?? 60),
+    plafondAgents: Number.isFinite(Number(rules.plafondAgents)) ? Number(rules.plafondAgents) : null,
+    plafondRobots: Number.isFinite(Number(rules.plafondRobots)) ? Number(rules.plafondRobots) : null,
+    coutAgent: Number.isFinite(Number(rules.coutAgent)) ? Number(rules.coutAgent) : null,
+    coutSousAgent: Number.isFinite(Number(rules.coutSousAgent)) ? Number(rules.coutSousAgent) : null,
+    coutRobot: Number.isFinite(Number(rules.coutRobot)) ? Number(rules.coutRobot) : null,
     compteursInternes: orch?.compteursInternes?.total ?? counterRows.length,
   }
   return {

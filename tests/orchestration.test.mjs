@@ -272,11 +272,12 @@ test('Orchestration · city, production et autonomie exposent équipe, tâches, 
       for (const key of ['equipe', 'tachesAgents', 'travail', 'hierarchieTravail', 'livraisonsNeufs24h', 'compteursInternes']) {
         assert.ok(key in v, `${name} expose ${key}`)
       }
-      assert.equal(v.equipe.counts.actifs, 10, name + ' : 10 actifs')
+      const actifs = v.equipe.counts.actifs
+      assert.ok(actifs >= 10, name + ' : au moins les 10 actifs de départ, recrutements mesurés compris')
       assert.equal(v.equipe.counts.retires, 24, name + ' : 24 retirés')
       assert.equal(v.equipe.counts.missionsUniques, true, name + ' : une mission unique par actif')
       assert.equal(new Set(v.equipe.actifs.map(e => e.mission)).size, v.equipe.actifs.length)
-      assert.equal(v.travail.parAgent.length, 10, name + ' : un poste par actif')
+      assert.equal(v.travail.parAgent.length, actifs, name + ' : un poste par actif')
       const enCours = v.travail.enCours.map(t => t.agent)
       assert.equal(new Set(enCours).size, enCours.length, name + ' : une tâche active par agent')
       for (const p of v.travail.parAgent) {

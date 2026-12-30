@@ -83,6 +83,13 @@ function villeOrchMesuresArray(data) {
   return [...new Set(list.map(x => String(x || '').trim()).filter(Boolean))]
 }
 
+// Rôle de mesure effectif : l'identifiant historique du ministère, ou le rôle métier
+// porté par un agent recruté par le RH (roleMesure). Aucune liste de rôles en dur.
+async function villeOrchRoleMesure(db, agentId) {
+  const ch = await getPersonnage(db, agentId).catch(() => null)
+  return String(ch?.roleMesure || ch?.atlasRole || '').trim() || null
+}
+
 async function villeTacheAgentCreer(db, data = {}) {
   const now = Number.isFinite(data.now) ? data.now : Date.now()
   const agent = EDICT_ALIAS(data.agent || data.role || '')
@@ -278,6 +285,7 @@ async function villeTacheAgentExecuter(db, env, id, { now = Date.now(), par = 's
   row = await sql(db, 'SELECT * FROM ville_taches_agents WHERE id=?', row.id).first()
   const ctx = await villeOrchContexte(db)
   const role = row.agent
+  const roleMesure = (await villeOrchRoleMesure(db, role)) || role
   const tz = villeOrchZoneDeTache(row)
   const mesures = villeOrchMesuresArray({ mesures: villeOrchParse(row.mesures, []) })
   const fail = async (raison) => {
@@ -285,7 +293,7 @@ async function villeTacheAgentExecuter(db, env, id, { now = Date.now(), par = 's
     await villeMarkActivity(db, role, { status: 'blocked', action: `Tâche n°${row.id} · ${row.titre}`.slice(0, 180), detail: raison, ok: false, kind: 'cycle', extra: { tache: row.ordre, tache_agent: row.id, zone: tz.key } }).catch(() => {})
     return { ok: false, raison, livraisons: [], tache: null }
   }
-  if (!ATLAS_DELIVERY_ROLES.includes(role)) return fail(`aucun livrable mesurable pour ${role} : sa mission n'est pas de mesurer une source`)
+  if (!villeAtlasDeliveryRoles().includes(roleMesure)) return fail(`aucun livrable mesurable pour ${role} (${roleMesure}) : sa mission n'est pas de mesurer une source`)
   if (!tz.key) return fail('zone cible absente ou illisible')
   let entry = null
   try { entry = villeAtlasZoneCatalog().find(e => e.key === tz.key) || null } catch {}
@@ -294,7 +302,7 @@ async function villeTacheAgentExecuter(db, env, id, { now = Date.now(), par = 's
   let out = []
   try {
     out = await villeAtlasRoleDeliveries(db, env, {
-      tacheId: row.ordre ?? null, tacheTitre: row.titre, role, texte: row.objectif || '',
+      tacheId: row.ordre ?? null, tacheTitre: row.titre, role: roleMesure, agentId: role, texte: row.objectif || '',
       zoneKey: tz.key, strictZone: true, onlyMissing: false, units: mesures, tacheAgent: row.id,
     })
   } catch (error) {
@@ -349,7 +357,8 @@ function villeOrchPlanPourZone(entry, eqMap, deliveredIds) {
   const items = []
   const zoneRef = `${entry.zone.label || entry.zone.code || entry.zone.country} (${entry.zone.code || entry.zone.region || entry.zone.country})`
   const files = (() => { try { return villeAtlasFiles(entry).join(' ; ') } catch { return '' } })()
-  for (const role of ATLAS_DELIVERY_ROLES) {
+  const roles = [...new Set(missing.map(m => m.role).filter(Boolean))]
+  for (const role of roles) {
     const list = missing.filter(m => m.role === role)
     if (!list.length) continue
     const eq = eqMap?.get(role) || null
@@ -372,16 +381,17 @@ function villeOrchPlanPourZone(entry, eqMap, deliveredIds) {
 
 async function villeOrchCreerTacheItem(db, { ordre = null, item, entry = null, zoneKey = null, texte = '', now = Date.now() } = {}) {
   const ctx = await villeOrchContexte(db)
-  const role = EDICT_ALIAS(item?.agent || item?.role || '')
-  const eq = ctx.equipe.get(role) || null
-  if (!eq || eq.statut !== 'actif') return { ok: false, raison: `agent « ${role} » retiré ou hors équipe : aucune tâche créée` }
+  const assigned = EDICT_ALIAS(item?.agent || item?.role || '')
+  const eq = ctx.equipe.get(assigned) || null
+  if (!eq || eq.statut !== 'actif') return { ok: false, raison: `agent « ${assigned} » retiré ou hors équipe : aucune tâche créée` }
+  const role = EDICT_ALIAS(item?.role || await villeOrchRoleMesure(db, assigned) || assigned)
   let cat = entry
   if (!cat) {
     const key = item?.zoneKey || zoneKey || null
     if (key) { try { cat = villeAtlasZoneCatalog().find(e => e.key === key) || null } catch {} }
   }
   if (!cat) return { ok: false, raison: 'zone cible absente du catalogue : aucun livrable réel possible' }
-  if (!ATLAS_DELIVERY_ROLES.includes(role)) return { ok: false, raison: `${role} ne mesure aucune source : aucun livrable réel pour cette tâche` }
+  if (!villeAtlasDeliveryRoles().includes(role)) return { ok: false, raison: `${role} ne mesure aucune source : aucun livrable réel pour cette tâche` }
   const roleMeasures = cat.measures.filter(m => m.role === role)
   if (!roleMeasures.length) return { ok: false, raison: `aucune mesure ${role} sur ${cat.zone.label || cat.zone.code || cat.zone.country}` }
   const delivered = await villeOrchDeliveredIds(db)
@@ -390,11 +400,25 @@ async function villeOrchCreerTacheItem(db, { ordre = null, item, entry = null, z
   let chosen = missingRole
   if (asked) chosen = missingRole.filter(m => asked.includes(villeAtlasTexteNorm(m.unit)))
   if (!chosen.length) return { ok: false, raison: `aucune mesure manquante pour ${role} sur ${cat.zone.label || cat.zone.code} (déjà livrée aujourd'hui)` }
+  // Une mesure déjà tenue par une tâche active sur la même zone et la même source
+  // reste à cette tâche : le nouvel agent prend les autres mesures libres.
+  const activeRows = (await sql(db, "SELECT agent,zone,source,mesures FROM ville_taches_agents WHERE etat IN ('planifiee','distribuee','en_cours')").all()).results || []
+  const baseSources = new Set(villeOrchSourceKeysPourMesures(cat, chosen).map(villeAtlasTexteNorm))
+  const tenues = new Set()
+  for (const r of activeRows) {
+    const rz = villeOrchZoneDeTache(r)
+    if (rz.key !== cat.key) continue
+    const rSrc = String(r.source || '').split(/\s*;\s*/).map(x => villeAtlasTexteNorm(x)).filter(Boolean)
+    if (!rSrc.some(k => baseSources.has(k))) continue
+    for (const u of villeOrchMesuresArray({ mesures: villeOrchParse(r.mesures, []) })) tenues.add(villeAtlasTexteNorm(u))
+  }
+  if (tenues.size) chosen = chosen.filter(m => !tenues.has(villeAtlasTexteNorm(m.unit)))
+  if (!chosen.length) return { ok: false, raison: `mesures ${role} de ${cat.zone.label || cat.zone.code} déjà tenues par une tâche active` }
   const units = [...new Set(chosen.map(m => m.unit))]
   const sourceKeys = villeOrchSourceKeysPourMesures(cat, chosen)
   const titre = String(item?.titre || `${cat.zone.label || cat.zone.code || cat.zone.country} · ${units.join(', ')}`).slice(0, 180)
   const res = await villeTacheAgentCreer(db, {
-    ordre, titre, bureau: eq.bureau, agent: role,
+    ordre, titre, bureau: eq.bureau, agent: assigned,
     objectif: item?.objectif || item?.consigne || texte || titre,
     zoneKey: cat.key, zone: cat.zone, sourceKeys, source: sourceKeys.join(' ; '), mesures: units,
     livrable: item?.livrable || `${chosen.length} livraison(s) ATLAS neuve(s) (${units.join(', ')})`, outil: 'edict', now,
