@@ -369,6 +369,53 @@ test('Autonomie · une sanction déjà journalisée avant le correctif n’est p
   } finally { f.cleanup() }
 })
 
+test('Autonomie · les escalades ouvertes réelles sont closes par Taizi avec effet au journal et le renfort refusé est réexaminé', async () => {
+  const f = fixture()
+  try {
+    const now = Date.now()
+    const plan = JSON.stringify([{ role: 'libu', titre: 'Livrable de mission', consigne: 'Produire le livrable réel de la mission.' }])
+    const resultats = JSON.stringify([{ role: 'libu', ok: false, texte: 'clôture impossible — livraison mission-1667-2-libu déjà utilisée' }])
+    const insertTask = f.DB.prepare('INSERT INTO ville_edict_taches(id,titre,ordre,etat,plan,resultats,rapport,auteur,cree,maj) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    insertTask.bind(1667, 'Mission bloquée 1667', 'Mesurer une source réelle', 'bloquee', plan, resultats, 'Blocage réel constaté.', 'test', now - 60000, now - 50000).run()
+    insertTask.bind(1669, 'Mission bloquée 1669', 'Produire un livrable réel', 'bloquee', plan, resultats, 'Blocage réel constaté.', 'test', now - 50000, now - 40000).run()
+    const insertDec = f.DB.prepare("INSERT INTO ville_autonomie_decisions(cycle,at,acteur,acteur_nom,categorie,action,cible,cible_label,motif,declencheur,avant,apres,effet,ref_tache,statut,maj) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    const escIds = {}
+    for (const id of [1667, 1669]) {
+      const r = insertDec.bind(null, now - 10000, 'taizi', 'Taizi', 'delegation', 'escalader_jules', 'tache:' + id, 'Tâche n°' + id,
+        'Escalade à Jules restée ouverte pour la tâche n°' + id, '{}', '{}', '{}', '{}', id, 'escaladee', now - 10000).run()
+      escIds[id] = Number(r.meta?.last_row_id ?? f.DB.prepare("SELECT MAX(id) id FROM ville_autonomie_decisions WHERE ref_tache=? AND action='escalader_jules'").bind(id).first().id)
+    }
+    f.DB.prepare('INSERT INTO ville_autonomie_etat(cle,valeur,maj) VALUES(?,?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur,maj=excluded.maj')
+      .bind('escalade', JSON.stringify({ statut: 'ouverte', tache: 1669, motif: 'Escalade à Jules sur 1669' }), now).run()
+    // Ancien refus de renfort sans instantané des plafonds : il ne doit plus bloquer un besoin réel.
+    for (const [id, maj] of [[1667, now - 50000], [1669, now - 40000]]) {
+      f.DB.prepare('INSERT INTO ville_autonomie_etat(cle,valeur,maj) VALUES(?,?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur,maj=excluded.maj')
+        .bind(`renfort:${id}:${maj}`, JSON.stringify({ at: now - 9000, type: null, ok: false, raison: 'ancien refus sans instantané' }), now - 9000).run()
+    }
+
+    const res = await f.cycle()
+    const vue = await f.getJson('/edict/autonomie')
+    assert.equal(vue.attentes.humaine, 0, 'plus aucune attente humaine ouverte après le cycle')
+    assert.equal(vue.attentes.categories?.escalades_ouvertes?.n || 0, 0, 'aucune escalade ouverte comptée')
+    for (const id of [1667, 1669]) {
+      const task = f.DB.prepare('SELECT etat FROM ville_edict_taches WHERE id=?').bind(id).first()
+      assert.equal(task.etat, 'rejetee', 'tâche bloquée close sans humain n°' + id)
+      const clore = vue.decisions.find(d => d.action === 'clore_bloquee' && d.ref_tache === id && d.acteur === 'taizi')
+      assert.ok(clore, 'décision Taizi clore_bloquee au journal pour la tâche n°' + id)
+      assert.ok(clore.effet.escalades_closes.includes(escIds[id]), 'effet réel : escalade close listée pour la tâche n°' + id)
+      const old = f.DB.prepare('SELECT statut FROM ville_autonomie_decisions WHERE id=?').bind(escIds[id]).first()
+      assert.equal(old.statut, 'close_sans_humain', 'ancienne décision escalader_jules passée en close_sans_humain')
+    }
+    const etatEsc = JSON.parse(f.DB.prepare("SELECT valeur FROM ville_autonomie_etat WHERE cle='escalade'").first().valeur)
+    assert.equal(etatEsc.statut, 'close_sans_humain', 'état escalade ouvert clos par Taizi')
+    assert.equal(vue.escalades.filter(d => d.action === 'escalader_jules' && d.statut === 'escaladee').length, 0, 'aucune décision escaladee restante')
+    const renfort = vue.decisions.find(d => [1667, 1669].includes(d.ref_tache) && ['creer_sous_agent', 'recruter', 'commander_robot'].includes(d.action) && d.statut === 'appliquee')
+    assert.ok(renfort, 'besoin réel de renfort réexaminé et satisfait malgré l’ancien refus')
+    assert.ok(Number(f.DB.prepare('SELECT COUNT(*) n FROM ville_edict_creations WHERE tache IN (1667,1669)').first().n) >= 1, 'agent neuf réellement créé pour le besoin mesuré')
+    assert.ok((res.creations || []).length >= 1, 'création remontée par le cycle')
+  } finally { f.cleanup() }
+})
+
 test('Autonomie · l’écran des décisions est réellement servi et relié à la ville et aux bureaux', async () => {
   const DB = openDB()
   const get = p => worker.fetch(new Request('https://local' + p), { DB })

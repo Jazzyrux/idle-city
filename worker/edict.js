@@ -1016,7 +1016,7 @@ async function villeEdictReportFacts(db, tacheId, resultats, plan) {
   }
 }
 
-async function villeEdictMissionDeposer(db, { tacheId, index = 0, item, role, ch = null, equipeRoles = null, taskId = null, contenu, kind = 'livrable-mission', modele = null, executionModele = null, coutModele = null, executionLivraison = null, coutLivraison = null, outils = [], extrait = '' } = {}) {
+async function villeEdictMissionDeposer(db, { tacheId, index = 0, item, role, ch = null, equipeRoles = null, taskId = null, contenu, kind = 'livrable-mission', modele = null, executionModele = null, coutModele = null, executionLivraison = null, coutLivraison = null, outils = [], extrait = '', forceUnique = false } = {}) {
   const eq = (equipeRoles?.get ? equipeRoles.get(role) : null) || {}
   const bureau = eq.bureau || ch?.office || 'mairie'
   const org = villeOrg()
@@ -1027,9 +1027,22 @@ async function villeEdictMissionDeposer(db, { tacheId, index = 0, item, role, ch
   const zone = { key: `ZZ:mission:${code}`, type: 'mission', scope: 'mission', code, label: titre || ('Mission ' + code), title: titre || ('Mission ' + code) }
   const nomFichier = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}.md`
   const fichierAttendu = `${villeDroitsSlug(bureau)}/${nomFichier}`
-  const deliveryId = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}`
   const at = Date.now()
   const iso = new Date(at).toISOString()
+  // Une livraison déjà consommée ou rattachée à une autre tâche n'est jamais réécrite :
+  // chaque tentative réelle reçoit son propre identifiant de livraison.
+  const baseDeliveryId = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}`
+  let deliveryId = baseDeliveryId
+  try {
+    const deja = await sql(db, 'SELECT id,tache_agent FROM ville_livraisons WHERE id=?', baseDeliveryId).first()
+    const consommee = deja ? await sql(db, "SELECT 1 AS n FROM ville_taches_agents WHERE etat='terminee' AND livraison LIKE ?", `%${baseDeliveryId}%`).first() : null
+    const autreTache = Boolean(deja && taskId != null && Number(deja.tache_agent) !== Number(taskId))
+    if (forceUnique || (deja && (autreTache || consommee))) {
+      const suffixe = `-t${taskId ?? 'x'}-${at}`
+      deliveryId = baseDeliveryId + suffixe
+      for (let n = 1; await sql(db, 'SELECT 1 FROM ville_livraisons WHERE id=?', deliveryId).first(); n++) deliveryId = baseDeliveryId + suffixe + '-' + n
+    }
+  } catch {}
   const sourceObj = {
     name: `Livrable mission n°${tacheId} · ${titre}`.slice(0, 200), dataset: 'livrable de mission (OUTBOX)',
     file: fichierAttendu, releve: iso.slice(0, 10),
@@ -1151,7 +1164,15 @@ async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, ro
       zone, sourceKeys: [fichierAttendu], mesures: [EDICT_MISSION_UNITE],
       livrable: item?.livrable || titre, outil: 'edict', now: t0,
     })
-    if (!created.ok) return await fail(`Tâche agent impossible : ${created.raison || 'création impossible'}`)
+    if (!created.ok) {
+      const collision = /déjà occupé|déjà tenu|conflit d’unicité|conflit d'unicité/i.test(String(created.raison || ''))
+      if (collision) {
+        // Collision réelle d'agent ou de couple zone/source/mesure : la sous-tâche attend
+        // son tour, sans livrable d'échec, sans blocage et sans escalade humaine.
+        return { ok: false, attente: true, tacheActive: created.tacheActive ?? null, tacheId: null, livraisons: [], texte: `En attente de la tâche agent n°${created.tacheActive ?? '—'} : ${created.raison || 'agent occupé'}` }
+      }
+      return await fail(`Tâche agent impossible : ${created.raison || 'création impossible'}`)
+    }
     taskId = created.tache.id
     await villeTacheAgentDistribuer(db, taskId, { par: 'shangshu', now: Date.now() })
     await sql(db, "UPDATE ville_taches_agents SET etat='en_cours',debut=COALESCE(debut,?),maj=? WHERE id=?", Date.now(), Date.now(), taskId).run()
@@ -1222,25 +1243,42 @@ async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, ro
       output: `${titre} → OUTBOX ${fichierAttendu} (${deliveryId}) · modèle ${out.model} · ${texteLivrable.length} caractères`,
       ok: true, at: t0, ms: Math.max(0, Date.now() - t0), bureau, facturer: true, detail: 'livrable mission écrit dans OUTBOX',
     }).catch(() => null)
-    const dep = await villeEdictMissionDeposer(db, {
+    let dep = await villeEdictMissionDeposer(db, {
       tacheId, index, item, role, ch, equipeRoles, taskId, contenu: texteLivrable, kind: 'livrable-mission',
       modele: out.model, executionModele: out.execution?.id ?? null, coutModele: out.execution?.cout ?? null,
       executionLivraison: exMission?.id ?? null, coutLivraison: exMission?.cout ?? null,
       outils: outilsMeta(), extrait: texteLivrable.slice(0, 2000),
     })
-    const outbox = dep.outbox
     let fin = await villeTacheAgentTerminer(db, taskId, [dep.deliveryId], { now: at })
     if (!fin.ok && /déjà bloquee/i.test(String(fin.raison || ''))) {
       await sql(db, "UPDATE ville_taches_agents SET etat='en_cours',motif=NULL,fin=NULL,maj=? WHERE id=? AND etat='bloquee'", Date.now(), taskId).run()
       fin = await villeTacheAgentTerminer(db, taskId, [dep.deliveryId], { now: Date.now() })
+    }
+    if (!fin.ok && /déjà utilisée/i.test(String(fin.raison || ''))) {
+      // La livraison a été consommée par une autre tâche : on dépose une livraison
+      // neuve avec un identifiant propre à cette tentative, sans bloquer la mission.
+      dep = await villeEdictMissionDeposer(db, {
+        tacheId, index, item, role, ch, equipeRoles, taskId, contenu: texteLivrable, kind: 'livrable-mission',
+        modele: out.model, executionModele: out.execution?.id ?? null, coutModele: out.execution?.cout ?? null,
+        executionLivraison: exMission?.id ?? null, coutLivraison: exMission?.cout ?? null,
+        outils: outilsMeta(), extrait: texteLivrable.slice(0, 2000), forceUnique: true,
+      })
+      fin = await villeTacheAgentTerminer(db, taskId, [dep.deliveryId], { now: Date.now() })
+    }
+    if (!fin.ok && /déjà utilisée/i.test(String(fin.raison || ''))) {
+      // Collision persistante : la tâche en cours est libérée et la mission reprendra
+      // plus tard, sans blocage ni attente humaine.
+      await sql(db, "UPDATE ville_taches_agents SET etat='annulee',motif=?,fin=?,maj=? WHERE id=? AND etat='en_cours'", String(fin.raison || 'livraison déjà utilisée').slice(0, 500), Date.now(), Date.now(), taskId).run()
+      return { ok: false, attente: true, tacheActive: null, tacheId: null, livraisons: [], texte: `En attente : ${fin.raison || 'livraison déjà utilisée'}` }
     }
     if (!fin.ok) {
       const motif = `Échec daté ${iso} : clôture de la tâche agent n°${taskId} impossible — ${fin.raison || 'refus de clôture'}`
       await villeTacheAgentMarquerBloquee(db, taskId, motif.slice(0, 500), { now: Date.now() }).catch(() => {})
       await villeEdictTrace(db, tacheId, role, 'blocage', `${titre} — ${motif} · livrable conservé : OUTBOX ${dep.fichier} · livraison ${dep.deliveryId}.`.slice(0, 900), 0).catch(() => {})
       await villeMarkActivity(db, role, { status: 'blocked', action: `Blocage · ${titre}`.slice(0, 180), detail: motif.slice(0, 300), ok: false, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, ok: false, outbox: dep.outbox.id, livraison: dep.deliveryId } }).catch(() => {})
-      return { ok: false, tacheId, livraisons: [dep.liv], fichier: dep.fichier, outbox_id: dep.outbox.id, outbox, texte: motif }
+      return { ok: false, tacheId, livraisons: [dep.liv], fichier: dep.fichier, outbox_id: dep.outbox.id, outbox: dep.outbox, texte: motif }
     }
+    const outbox = dep.outbox
     await villeEdictTrace(db, tacheId, role, 'livraison', `${titre} — livré par ${nom} (${role}, ${bureauLabel}) : OUTBOX ${dep.fichier} · livraison ${dep.deliveryId} · tâche agent n°${taskId} · modèle ${out.model} · coût ${out.execution?.cout ?? 0} + ${exMission?.cout ?? 0} = ${dep.coutTotal} ₳ · outils ${outilsTexte()}.`, 1)
     await villeMarkActivity(db, role, { status: 'done', action: `Livraison · ${titre}`.slice(0, 180), detail: `${dep.fichier} · ${dep.deliveryId} · ${dep.coutTotal} ₳`, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, livraison: dep.deliveryId, outbox: dep.outbox.id, cout: dep.coutTotal } }).catch(() => {})
     return {
@@ -1263,6 +1301,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
   const rolesActifs = roles.filter(r => equipeRoles.get(r.id)?.statut === 'actif')
   const maxReplans = Number.isFinite(Number(rules.maxReplanifications)) ? Number(rules.maxReplanifications) : 1
   let attempt = 0, plan = [], resultats = [], rapport = '', etat = 'bloquee', dernierMotif = ''
+  let attente = null
   try {
     while (true) {
       attempt++
@@ -1418,6 +1457,11 @@ async function villeEdictRun(db, env, tacheId, texte) {
         const mesureItem = Boolean(atlasOrder || zoneChoice?.matched)
         if (!mesureItem) {
           const mr = await villeEdictMissionExecuter(db, env, { tacheId, item, index: itemIndex, role, ch: mCh, consigne, texte, equipeRoles })
+          if (mr.attente) {
+            attente = { role, index: itemIndex, titre: item.titre, tacheActive: mr.tacheActive ?? null, raison: mr.texte || 'agent occupé' }
+            await villeEdictTrace(db, tacheId, role, 'attente', `${item.titre || role} — en attente de la tâche agent n°${attente.tacheActive ?? '—'} : ${attente.raison}`, 1).catch(() => {})
+            break
+          }
           resultats.push({
             role, titre: item.titre, action: item.action, ok: Boolean(mr.ok), texte: mr.texte,
             tacheId: mr.tacheId || null, livraisons: mr.livraisons || [],
@@ -1434,6 +1478,11 @@ async function villeEdictRun(db, env, tacheId, texte) {
           ordre: tacheId, item, entry: atlasZone, zoneKey: atlasZone?.key || null, texte, par: 'shangshu',
         })
         const livraisons = orchRes.livraisons || []
+        if (orchRes.attente) {
+          attente = { role, index: itemIndex, titre: item.titre, tacheActive: orchRes.tacheActive ?? null, raison: orchRes.texte || 'agent occupé' }
+          await villeEdictTrace(db, tacheId, role, 'attente', `${item.titre || role} — en attente de la tâche agent n°${attente.tacheActive ?? '—'} : ${attente.raison}`, 1).catch(() => {})
+          break
+        }
         if (!orchRes.ok) {
           const motif = String(orchRes.texte || 'échec').slice(0, 400)
           await villeEdictTrace(db, tacheId, role, 'refus', `${item.titre} — ${motif}`, 0).catch(() => {})
@@ -1461,6 +1510,11 @@ async function villeEdictRun(db, env, tacheId, texte) {
         resultats.push({ role, titre: item.titre, action: item.action, ok, texte: ok ? out.text : (out.error || 'échec'), livraisons, tacheId: orchRes.tacheId || null })
       }
 
+      if (attente) {
+        etat = 'en_cours'
+        rapport = `En attente de la tâche agent n°${attente.tacheActive ?? '—'} pour ${attente.role} : ${attente.raison || 'agent occupé'}. La mission reprendra automatiquement, sans blocage ni attente humaine.`
+        break
+      }
       const total = resultats.length
       const reussies = resultats.filter(r => r.ok).length
       const bloquees = total - reussies
@@ -1508,7 +1562,14 @@ async function villeEdictRun(db, env, tacheId, texte) {
   }).catch(() => {})
   await syncWorkspaceState(db, { force: true }).catch(() => {})
   await villeHierarchyEnsure(db, { force: true }).catch(() => {})
-  return { id: tacheId, etat, rapport, resultats, plan }
+  if (attente) {
+    // Reprise automatique de la mission dès que la tâche occupante a eu sa chance ;
+    // le timer non bloquant ne retient pas le processus et aucun humain n'est sollicité.
+    const delay = Math.max(20, Number(process.env.EDICT_ATTENTE_RETRY_MS) || 1500)
+    const timer = setTimeout(() => { villeEdictRunSafe(db, env, tacheId, texte).catch(() => {}) }, delay)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+  }
+  return { id: tacheId, etat, rapport, resultats, plan, attente: Boolean(attente) }
 }
 
 async function villeEdictOverview(db) {

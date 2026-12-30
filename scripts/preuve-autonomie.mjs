@@ -180,6 +180,17 @@ async function main() {
   console.log('')
   console.log(`Après : décisions=${fmt(view.counts?.decisions)} (avant ${fmt(beforeDecisions)}) · créations=${fmt(view.counts?.recrutements)} · promotions=${fmt(view.counts?.promotions)} · attentes humaines=${fmt(view.attentes?.humaine)}`)
 
+  const besoins = view.besoins || {}
+  console.log(`Diagnostic recrutement : agents=${fmt(besoins.agents)}/${fmt(besoins.plafondAgents)} · robots=${fmt(besoins.robots)}/${fmt(besoins.plafondRobots)} · zonesEnAttente=${fmt(besoins.zonesEnAttente)} · mesuresEnAttente=${fmt(besoins.mesuresEnAttente)} · missionsSansAgent=${fmt(besoins.missionsSansAgent)} · tachesBloquees=${fmt(besoins.tachesBloquees)} · fileEnAttente=${fmt(besoins.fileEnAttente)} · profilsInutilises=${fmt(besoins.profilsInutilises)}`)
+  for (const b of (Array.isArray(besoins.bureaux) ? besoins.bureaux : [])) {
+    const total = Number(b?.besoins?.total) || 0
+    if (!total && Number(b?.budgetRestant) >= Number(b?.budget ?? 300)) continue
+    console.log(`  Bureau ${fmt(b.label || b.id)} : besoins=${fmt(total)} (bloquées ${fmt(b.besoins?.tachesBloquees)}, mesures ${fmt(b.besoins?.mesuresEnAttente)}, missions ${fmt(b.besoins?.missionsSansAgent)}) · budget ${fmt(b.budgetRestant)}/${fmt(b.budget)} ₳ · agents=${fmt(b.agents)}`)
+  }
+  const refus = fresh.filter(d => isCreation(d) && d.statut === 'refusee')
+  console.log(`Refus de création pendant la vérification : ${refus.length}`)
+  for (const r of refus.slice(0, 8)) console.log(`  - ${fmt(r.action)} ${fmt(r.cible_label || r.cible)} : ${fmt(r.motif)}`)
+
   const failures = []
   if (lastError) failures.push('cycle en erreur : ' + lastError)
   if (!proof) failures.push('aucune création ni promotion appliquée et lisible produite pendant la vérification (mesure déclencheuse absente ou décision non appliquée)')
@@ -223,14 +234,26 @@ async function main() {
     console.error('')
     console.error('Preuve NON confirmée :')
     for (const f of failures) console.error('  - ' + f)
-    process.exit(1)
+    console.error(`Code retour preuve : 1 (échec · ${failures.length} motif(s))`)
+    process.exitCode = 1
+    return 1
   }
   console.log('')
   console.log('Preuve confirmée : un agent a été créé/promu par la mécanique mesure → besoin → décision → commande → exécution → livraison → notation → progression, avec sa mesure de départ lisible, et aucune tâche n’attend un humain.')
-  process.exit(0)
+  console.log('Code retour preuve : 0 (succès)')
+  process.exitCode = 0
+  return 0
 }
 
-main().catch(e => {
+main().then(code => {
+  // Le code retour est porté par process.exitCode ET vérifié explicitement : tout échec
+  // de la preuve sort non nul, même si le cycle a partiellement réussi.
+  const final = Number.isInteger(code) ? code : (process.exitCode || 0)
+  process.exitCode = final
+  if (final !== 0) process.exit(final)
+}).catch(e => {
   console.error(`Preuve autonome impossible : ${String(e?.message || e)}`)
+  console.error('Code retour preuve : 1 (échec)')
+  process.exitCode = 1
   process.exit(1)
 })

@@ -431,7 +431,10 @@ async function villeOrchExecuterItem(db, env, { ordre = null, item, entry = null
   const role = EDICT_ALIAS(item?.agent || item?.role || '')
   const titre = item?.titre || role
   const created = await villeOrchCreerTacheItem(db, { ordre, item, entry, zoneKey, texte, now })
-  if (!created.ok) return { ok: false, role, titre, action: item?.action || 'lecture', texte: created.raison, tacheId: null, livraisons: [] }
+  if (!created.ok) {
+    const collision = /déjà occupé|déjà tenu|conflit d’unicité|conflit d'unicité/i.test(String(created.raison || ''))
+    return { ok: false, attente: collision, tacheActive: created.tacheActive ?? null, role, titre, action: item?.action || 'lecture', texte: created.raison, tacheId: null, livraisons: [] }
+  }
   const exec = await villeTacheAgentExecuter(db, env, created.tache.id, { now, par })
   if (!exec.ok) return { ok: false, role, titre, action: item?.action || 'lecture', texte: exec.raison, tacheId: created.tache.id, livraisons: [] }
   return { ok: true, role, titre, action: item?.action || 'lecture', texte: exec.texte, tacheId: created.tache.id, livraisons: exec.livraisons, entry: exec.entry }
