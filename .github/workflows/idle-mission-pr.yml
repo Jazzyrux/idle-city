@@ -1,0 +1,32 @@
+name: Idle City · PR de mission
+on:
+  push:
+    branches:
+      - 'idle-mission/**'
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  ouvrir-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Ouvrir ou mettre à jour la pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCHE: ${{ github.ref_name }}
+          DEPOT: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TITRE="$(git log -1 --pretty=%s)"
+          CORPS="$(git log -1 --pretty=%b)"
+          if [ -z "$CORPS" ]; then CORPS="Livraison automatique de la mission Idle City sur la branche $BRANCHE."; fi
+          NUM="$(gh pr list --repo "$DEPOT" --base main --head "$BRANCHE" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$NUM" ]; then
+            gh pr edit "$NUM" --repo "$DEPOT" --title "$TITRE" --body "$CORPS"
+          else
+            gh pr create --repo "$DEPOT" --base main --head "$BRANCHE" --title "$TITRE" --body "$CORPS"
+          fi

@@ -12,6 +12,7 @@ const TRANCHE2 = {
     { fournisseur: 'ollama-local', portee: 'local', libelle: 'Ollama local · sans clé' },
     { fournisseur: 'idle-city-api', portee: 'api', libelle: 'API OpenAI-compatible · clé Bearer' },
     { fournisseur: 'webhook', portee: 'webhook', libelle: 'Webhook entrant · jeton dédié' },
+    { fournisseur: 'github-deploy-key', portee: 'git', libelle: 'GitHub · clé privée SSH de déploiement (chiffrée au coffre)' },
   ],
   applications: [],
 }
@@ -512,8 +513,9 @@ async function villeCoffreAssurerFournisseurs(db, at = Date.now()) {
   await sql(db, `CREATE TABLE IF NOT EXISTS ville_cles_coffre (
     id INTEGER PRIMARY KEY AUTOINCREMENT, fournisseur TEXT NOT NULL, portee TEXT, libelle TEXT, empreinte TEXT,
     statut TEXT NOT NULL DEFAULT 'non_configure', at INTEGER NOT NULL, maj INTEGER NOT NULL)`).run()
+  try { await sql(db, 'ALTER TABLE ville_cles_coffre ADD COLUMN secret_chiffre TEXT').run() } catch {}
   const env = globalThis.process?.env || {}
-  const envKeys = { openrouter: env.OPENROUTER_API_KEY, anthropic: env.ANTHROPIC_API_KEY, openai: env.OPENAI_API_KEY, google: env.GOOGLE_API_KEY || env.GEMINI_API_KEY }
+  const envKeys = { openrouter: env.OPENROUTER_API_KEY, anthropic: env.ANTHROPIC_API_KEY, openai: env.OPENAI_API_KEY, google: env.GOOGLE_API_KEY || env.GEMINI_API_KEY, 'github-deploy-key': env.IDLE_GIT_SSH_KEY || env.IDLE_GIT_SSH_KEY_PEM || env.GITHUB_DEPLOY_KEY }
   for (const f of TRANCHE2.fournisseurs) {
     const ex = await sql(db, 'SELECT id FROM ville_cles_coffre WHERE fournisseur=? AND portee=?', f.fournisseur, f.portee).first()
     if (ex) continue
@@ -531,20 +533,26 @@ async function villeCoffreEnregistrer(db, data = {}) {
   if (!fournisseur) return { ok: false, status: 400, error: 'Fournisseur manquant.' }
   if (!TRANCHE2.fournisseurs.some(f => f.fournisseur === fournisseur)) return { ok: false, status: 400, error: 'Fournisseur inconnu : ' + fournisseur }
   if (cle.length < 6) return { ok: false, status: 400, error: 'Clé trop courte (6 caractères minimum) ou absente.' }
+  if (fournisseur === 'github-deploy-key' && (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(cle) || !/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(cle))) return { ok: false, status: 400, error: 'Clé privée SSH attendue (contenu PEM/OpenSSH complet, jamais un jeton).' }
   const at = Number.isFinite(data.at) ? data.at : Date.now()
   const empreinte = await workHash(`${fournisseur}:${cle}`)
   const f = TRANCHE2.fournisseurs.find(x => x.fournisseur === fournisseur)
+  let secretChiffre = null
+  if (fournisseur === 'github-deploy-key') {
+    if (typeof villeGitChiffrer !== 'function') return { ok: false, status: 500, error: 'Chiffrement du coffre indisponible.' }
+    secretChiffre = await villeGitChiffrer(db, cle)
+  }
   const row = await sql(db, 'SELECT * FROM ville_cles_coffre WHERE fournisseur=? AND portee=?', fournisseur, f.portee).first()
-  if (row) await sql(db, "UPDATE ville_cles_coffre SET libelle=?,empreinte=?,statut='configure',maj=? WHERE id=?", f.libelle, empreinte, at, row.id).run()
-  else await sql(db, 'INSERT INTO ville_cles_coffre(fournisseur,portee,libelle,empreinte,statut,at,maj) VALUES(?,?,?,?,?,?,?)', fournisseur, f.portee, f.libelle, empreinte, 'configure', at, at).run()
+  if (row) await sql(db, "UPDATE ville_cles_coffre SET libelle=?,empreinte=?,secret_chiffre=COALESCE(?,secret_chiffre),statut='configure',maj=? WHERE id=?", f.libelle, empreinte, secretChiffre, at, row.id).run()
+  else await sql(db, 'INSERT INTO ville_cles_coffre(fournisseur,portee,libelle,empreinte,secret_chiffre,statut,at,maj) VALUES(?,?,?,?,?,?,?,?)', fournisseur, f.portee, f.libelle, empreinte, secretChiffre, 'configure', at, at).run()
   const saved = await sql(db, 'SELECT * FROM ville_cles_coffre WHERE fournisseur=? AND portee=?', fournisseur, f.portee).first()
-  await villeDroitsJournaliser(db, { at, action: 'cle_coffre', outil: fournisseur, motif: `Clé ${fournisseur} enregistrée au coffre (empreinte seule, aucun secret en clair).`, par: data.par || 'proprietaire', contexte: f.portee }).catch(() => {})
+  await villeDroitsJournaliser(db, { at, action: 'cle_coffre', outil: fournisseur, motif: secretChiffre ? `Clé ${fournisseur} enregistrée au coffre (secret chiffré, jamais relu en clair).` : `Clé ${fournisseur} enregistrée au coffre (empreinte seule, aucun secret en clair).`, par: data.par || 'proprietaire', contexte: f.portee }).catch(() => {})
   return { ok: true, cle: villeCoffreLigne(saved) }
 }
 
 function villeCoffreLigne(r) {
   if (!r) return null
-  return { id: r.id, fournisseur: r.fournisseur, portee: r.portee, libelle: r.libelle, statut: r.statut, empreinte: r.empreinte ? String(r.empreinte).slice(0, 12) + '…' : null, configure: r.statut === 'configure', at: r.at, maj: r.maj }
+  return { id: r.id, fournisseur: r.fournisseur, portee: r.portee, libelle: r.libelle, statut: r.statut, empreinte: r.empreinte ? String(r.empreinte).slice(0, 12) + '…' : null, secret_stocke: Boolean(r.secret_chiffre), configure: r.statut === 'configure', at: r.at, maj: r.maj }
 }
 
 async function villeCoffreVue(db) {
@@ -1110,6 +1118,7 @@ async function villeStarnetTranche2Get(db, pathname, env = null) {
   if (pathname === '/delegations') return await villeDelegationsVue(db)
   if (pathname === '/imports' || pathname === '/agents/importes') return await villeImportsVue(db)
   if (pathname === '/coffre') return await villeCoffreVue(db)
+  if (pathname === '/github') return await villeGitVue(db, env || {})
   if (pathname === '/applications') return await villeApplicationsVue(db)
   if (pathname === '/travail') return await villeTravailVue(db)
   if (pathname === '/profils') return await villeProfilsExecution(db)
@@ -1167,6 +1176,11 @@ async function villeStarnetTranche2Post(db, env, pathname, body = {}) {
     const r = await villeCoffreEnregistrer(db, body)
     return villeTranche2Json(r.ok ? r : { ok: false, error: r.error, message: r.error }, r.ok ? 200 : (r.status || 400))
   }
+  if (pathname === '/github/mission') {
+    if (typeof villeGitMissionPublier !== 'function') return villeTranche2Json({ ok: false, error: 'Accès git GitHub indisponible.' }, 503)
+    const r = await villeGitMissionPublier(db, env, { id: String(body.agent || 'taizi') }, body)
+    return villeTranche2Json(r.ok ? r : { ...r, message: r.error }, r.ok ? 200 : (r.status || 400))
+  }
   if (pathname === '/capacites') {
     const r = await villeCapaciteMaterialiser(db, { task: { id: body.tache || null, tache: null, label: body.label || body.code || 'capacité' }, verif: body.code || 'capacite', at: body.at }, body)
     return villeTranche2Json({ ok: true, capacite: r })
@@ -1181,7 +1195,7 @@ if (typeof globalThis !== 'undefined') {
     villeApprobationDemander, villeApprobationDecider, villeApprobationVue, villeApprobationSeuil, villeApprobationDanger,
     villeBriefOuvrir, villeBriefRepondre, villeBriefVue, villeDelegationCreer, villeImportAgent, villeCoffreEnregistrer, villeCoffreVue,
     villeSandboxEssai, villeApplicationsVue, villeTravailVue, villeProfilsExecution, villeQuartNuitVue,
-    villePreuveOutbox, villePreuveRetraitObjet, villePreuveApprobations, villePreuveConnexions, villePreuveBrief, villePreuveCoffre,
+    villePreuveOutbox, villePreuveRetraitObjet, villePreuveApprobations, villePreuveConnexions, villePreuveBrief, villePreuveCoffre, villeCoffreAssurerFournisseurs, villeCoffreEnregistrer,
     villeStarnetTranche2Get, villeStarnetTranche2Post, VILLE_CAPACITES_VERIFS, TRANCHE2,
   }
 }

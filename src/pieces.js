@@ -296,13 +296,13 @@ function coffreHtml(d) {
   const cles = Array.isArray(c.cles) ? c.cles : []
   return `<section class="pieceSection" id="ecranCoffre">
     <h3>Coffre à clés</h3>
-    <p class="muted">Fournisseurs ${esc(countDash(c.total))} · les clés sont stockées en empreinte seule, jamais en clair.</p>
+    <p class="muted">Fournisseurs ${esc(countDash(c.total))} · clés fournisseurs en empreinte seule ; la clé de déploiement Git est chiffrée au coffre, jamais relue ni affichée.</p>
     <form class="pieceForm" data-coffre-form>
       <label>Fournisseur<select class="pieceInput" name="fournisseur">${cles.map(x => `<option value="${esc(x.fournisseur)}">${esc(x.libelle || x.fournisseur)}</option>`).join('') || '<option value="">—</option>'}</select></label>
-      <label>Clé (jamais relue ni affichée)<input class="pieceInput" name="cle" type="password" autocomplete="off" minlength="6" placeholder="Saisir une clé réelle" required></label>
+      <label>Clé (jamais relue ni affichée)<input class="pieceInput" name="cle" type="password" autocomplete="off" minlength="6" placeholder="Clé réelle ou clé privée SSH complète" required></label>
       <button type="submit" class="btn small" data-coffre-enregistrer>Enregistrer au coffre</button>
     </form>
-    <div class="pieceList">${cles.map(x => `<article class="pieceJournal"><b>${esc(dash(x.libelle || x.fournisseur))} · <span class="pieceTag">${esc(dash(x.statut))}</span></b><small>Portée ${esc(dash(x.portee))} · empreinte ${esc(dash(x.empreinte))}</small></article>`).join('') || '<p class="muted">Aucun fournisseur au coffre.</p>'}</div>
+    <div class="pieceList">${cles.map(x => `<article class="pieceJournal"><b>${esc(dash(x.libelle || x.fournisseur))} · <span class="pieceTag">${esc(dash(x.statut))}</span></b><small>Portée ${esc(dash(x.portee))} · empreinte ${esc(dash(x.empreinte))}${x.secret_stocke ? ' · secret chiffré au coffre' : ''}</small></article>`).join('') || '<p class="muted">Aucun fournisseur au coffre.</p>'}</div>
   </section>`
 }
 
@@ -525,8 +525,33 @@ function preferencesAgentsHtml(d) {
   </section>`
 }
 
+function githubHtml(d) {
+  const g = d.github || null
+  if (!g) return '<section class="pieceSection" id="ecranGithub"><h3>GitHub · missions réelles des agents</h3><p class="muted">État GitHub indisponible pour le moment.</p></section>'
+  const depot = g.depot || {}
+  const missions = Array.isArray(g.missions) ? g.missions : []
+  const reussies = missions.filter(x => x.etat === 'reussie' && x.pr_url).length
+  return `<section class="pieceSection" id="ecranGithub">
+    <h3>GitHub · missions réelles des agents</h3>
+    <p class="muted">Dépôt ${esc(dash(depot.repo))} · branche protégée ${esc(dash(depot.branche_protegee))} (jamais de push direct) · clé ${depot.cle_presente ? 'présente (' + esc(dash(depot.cle_source)) + ')' : 'absente'} · missions vérifiées par l’API ${esc(countDash(reussies))} / ${esc(countDash(g.total))}.</p>
+    ${depot.cle_presente ? '' : `<p class="muted">${esc(dash(depot.cle_erreur))}</p>`}
+    <div class="pieceList">${missions.map(m => {
+      const etat = String(m.etat || '—')
+      const lienCommit = m.commit_url && m.commit_hash ? `<a href="${esc(m.commit_url)}" target="_blank" rel="noopener noreferrer">Voir le commit</a>` : ''
+      const lienPR = m.pr_url ? `<a href="${esc(m.pr_url)}" target="_blank" rel="noopener noreferrer" data-git-pr>PR n°${esc(m.pr_numero ?? '—')} · état GitHub ${esc(dash(m.pr_etat))}</a>` : `PR non confirmée${m.pr_etat ? ' · état GitHub ' + esc(m.pr_etat) : ''}`
+      return `<article class="pieceCard" data-git-mission="${esc(m.id)}" data-git-etat="${esc(etat)}">
+        <b>Mission n°${esc(m.id)} · ${esc(dash(m.titre))} · <span class="pieceTag">${esc(etat)}</span></b>
+        <small>Agent ${esc(dash(m.agent_nom || m.agent))} · dépôt ${esc(dash(m.repo))} · branche <code data-git-branche>${esc(dash(m.branche))}</code></small>
+        <small>Commit <code data-git-commit>${esc(dash(m.commit_hash))}</code> ${lienCommit}</small>
+        <small>${lienPR}${m.pr_source ? ' · source ' + esc(m.pr_source) : ''}</small>
+        ${m.erreur ? `<small>Erreur : ${esc(m.erreur)}</small>` : ''}
+      </article>`
+    }).join('') || '<p class="muted">Aucune mission GitHub publiée pour le moment.</p>'}</div>
+  </section>`
+}
+
 function starnetSectionsHtml(d) {
-  return budgetHtml(d.budget) + recrutementsHtml(d) + outilsProvenanceHtml(d) + connexionsHtml(d) + approbationsHtml(d) + briefsHtml(d) + coffreHtml(d) + profilsHtml(d) + convoyagesHtml(d) + preferencesAgentsHtml(d) + openclawHtml(d) + starReseauHtml(d)
+  return budgetHtml(d.budget) + recrutementsHtml(d) + outilsProvenanceHtml(d) + connexionsHtml(d) + approbationsHtml(d) + briefsHtml(d) + coffreHtml(d) + profilsHtml(d) + convoyagesHtml(d) + preferencesAgentsHtml(d) + githubHtml(d) + openclawHtml(d) + starReseauHtml(d)
 }
 
 // Vue compacte de l'onglet Production : pièces, postes et OUTBOX réels, sans menu séparé.
