@@ -156,19 +156,21 @@ const tracerModele=async(options,modele)=>{
  }catch{}
 }
 const GATEWAY=async(i,messages,options={})=>{
+ // Rotation mesurée d'abord : elle seule connaît tous les comptes, les cooldowns persistés
+ // et les Retry-After longs ; aucun appel réseau n'est fait à un compte en repos.
+ if(runtime?.aDesFournisseurs?.()){
+  try{
+   const r=await runtime.gateway(i,messages,options)
+   if(r&&r.ok){try{const data=await r.clone().json();await tracerModele(options,data?.model)}catch{}}
+   return r
+  }catch(e){
+   return Response.json({error:{message:'Passerelle d’inférence indisponible : '+String(e?.message||e).slice(0,200),type:'gateway_error'}},{status:503})
+  }
+ }
  const r=await GATEWAY_OPENCLAW(i,messages,options)
  if(r&&r.ok){
   try{const data=await r.clone().json();await tracerModele(options,data?.model)}catch{}
   return r
- }
- if(r&&[401,402,429,500,502,503,504].includes(Number(r.status))){
-  try{
-   const secours=await runtime.gateway(i,messages,options)
-   if(secours&&secours.ok){
-    try{const data=await secours.clone().json();await tracerModele(options,data?.model)}catch{}
-    return secours
-   }
-  }catch{}
  }
  return r
 }

@@ -258,7 +258,7 @@ test('Inférence · 402, 401, 5xx, timeout et réponse illisible passent au four
   assert.deepEqual(seen, ['p402.example', 'p401.example', 'p500.example', 'p403.example', 'pdead.example', 'pbad.example', 'ok.example'])
   const status = gateway.status()
   assert.equal(status.providers.find(p => p.name === 'p402').cooling, true, '402 met le fournisseur en repos')
-  assert.equal(status.providers.find(p => p.name === 'p401').cooling, false, '401 ne met pas en repos, il passe au suivant')
+  assert.equal(status.providers.find(p => p.name === 'p401').cooling, true, '401 met aussi le compte en repos daté, il passe au suivant sans être cogné à chaque cycle')
 })
 
 test('Inférence · liste absente : ancien comportement inchangé (GATEWAY et variables historiques)', async () => {

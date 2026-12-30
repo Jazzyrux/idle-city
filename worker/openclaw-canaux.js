@@ -180,18 +180,79 @@ async function villeInferenceBassinsVue(db, env = {}, at = Date.now()) {
   const cleEnv = String(dirCfg.fournisseur?.cle_env || 'DEEPSEEK_API_KEY')
   let rt = null
   try { if (typeof env?.GATEWAY_CONTROL?.etat === 'function') rt = await env.GATEWAY_CONTROL.etat() } catch {}
-  const rtDir = rt?.resume?.direction || null
-  const rtMicro = rt?.resume?.micro || null
-  let cleGateway = false
-  try { const st = typeof env?.GATEWAY?.status === 'function' ? env.GATEWAY.status() : null; if (st?.bassins?.direction?.disponible) cleGateway = true } catch {}
-  const clePresente = Boolean(villeCanauxEnv(env, cleEnv)) || cleGateway || Boolean(rtDir?.disponible)
+  let stGateway = null
+  try { stGateway = typeof env?.GATEWAY?.status === 'function' ? env.GATEWAY.status() : null } catch {}
+  const rtDir = rt?.resume?.direction || stGateway?.bassins?.direction || null
+  const rtMicro = rt?.resume?.micro || stGateway?.bassins?.micro || null
+  let cleGateway = Boolean(stGateway?.bassins?.direction?.disponible)
+  let clePresente = Boolean(villeCanauxEnv(env, cleEnv)) || cleGateway || Boolean(rtDir?.disponible)
   const rotation = Array.isArray(rtMicro?.fournisseurs) && rtMicro.fournisseurs.length ? rtMicro.fournisseurs : (Array.isArray(microCfg.fournisseurs_gratuits) ? microCfg.fournisseurs_gratuits : [])
+  const dispoRuntime = rt?.disponibilite || stGateway?.disponibilite || null
+  const consoRuntime = rt?.consommation || stGateway?.consommation || null
+  // Consommation mesurée (table réelle) si le runtime ne la fournit pas.
+  let conso = consoRuntime && typeof consoRuntime === 'object' ? { ...consoRuntime } : null
+  if (!conso) {
+    try {
+      const cfgConso = { fenetre_heures: 24, budget_jetons: 60000, seuil_serre: 0.8, ...(cfg?.consommation || {}) }
+      const fenetreMs = Math.max(1, Number(cfgConso.fenetre_heures) || 24) * 3600000
+      const depuis = at - fenetreMs
+      const rows = (await sql(db, 'SELECT at,tokens_total,ok FROM ville_inference_consommation WHERE at>=? AND at<=?', depuis, at).all().results) || []
+      const jetons = rows.reduce((n, r) => n + (Number(r.tokens_total) || 0), 0)
+      const appels = rows.filter(r => Number(r.ok) !== 0).length
+      const budget = Math.max(0, Number(cfgConso.budget_jetons) || 0)
+      conso = { source: 'mesure', fenetre_heures: Number(cfgConso.fenetre_heures) || 24, jetons_utilises: jetons, jetons_fenetre: jetons, budget_jetons: budget, ratio: budget > 0 ? jetons / budget : 0, appels, seuil_serre: Number(cfgConso.seuil_serre) || 0.8 }
+    } catch { conso = { source: 'mesure', jetons_utilises: 0, jetons_fenetre: 0, budget_jetons: 60000, ratio: 0, appels: 0, seuil_serre: 0.8 } }
+  }
+  const compteVue = (c, fournisseur, bassin) => ({
+    fournisseur: c.fournisseur || c.nom || fournisseur || null, compte: c.compte || 'principal', bassin: c.bassin || bassin || null,
+    http: c.http ?? null, ok: c.ok ?? null, erreur: c.erreur || c.lastReason || '', at: c.at ?? null,
+    cooling: c.cooling === true, prochain_essai_at: c.prochain_essai_at ?? c.prochain_essai_iso ?? c.retry_until ?? null,
+    prochain_essai_iso: c.prochain_essai_iso || (Number(c.prochain_essai_at) > 0 ? new Date(Number(c.prochain_essai_at)).toISOString() : null),
+  })
+  const codesParFournisseur = new Map()
+  const ajouterCode = (fournisseur, c, bassin) => {
+    if (!fournisseur) return
+    if (!codesParFournisseur.has(fournisseur)) codesParFournisseur.set(fournisseur, [])
+    const d2 = compteVue(c, fournisseur, bassin)
+    if (!codesParFournisseur.get(fournisseur).some(x => x.compte === d2.compte)) codesParFournisseur.get(fournisseur).push(d2)
+  }
+  for (const c of (rtDir?.codes || rtDir?.comptes || [])) ajouterCode(rtDir?.fournisseur || rtDir?.slug || dirCfg.fournisseur?.nom || 'direction', c, 'direction')
+  for (const c of (rtMicro?.codes || rtMicro?.comptes || [])) ajouterCode(c.fournisseur || c.nom || c.name, c, 'micro')
+  if (dispoRuntime?.codes) {
+    for (const g of dispoRuntime.codes) {
+      for (const c of (g.codes || [])) ajouterCode(g.fournisseur || g.nom, c, c.bassin || null)
+    }
+  }
+  const codesInference = [...codesParFournisseur.entries()].map(([fournisseur, codes]) => ({
+    fournisseur, codes: codes.map(c => ({
+      compte: c.compte, http: c.http, ok: c.ok, erreur: c.erreur || '', at: c.at,
+      prochain_essai_at: c.prochain_essai_at, prochain_essai_iso: c.prochain_essai_iso,
+      code: c.http != null ? `HTTP ${c.http}` : (c.erreur || 'non mesuré'),
+    })),
+  }))
+  const prochains = []
+  if (dispoRuntime?.prochain_essai_at) prochains.push(Number(dispoRuntime.prochain_essai_at))
+  for (const g of codesInference) for (const c of g.codes) if (Number(c.prochain_essai_at) > 0) prochains.push(Number(c.prochain_essai_at))
+  const prochainGlobal = prochains.filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b)[0] || null
+  const prochainIso = prochainGlobal ? new Date(prochainGlobal).toISOString() : (dispoRuntime?.prochain_essai_iso || null)
+  const heureProchain = prochainGlobal ? prochainIso.slice(11, 16) + ' UTC' : (dispoRuntime?.prochain_essai_heure || null)
+  const aucunDisponible = dispoRuntime?.aucun_disponible === true
+  const etatInference = {
+    disponible: dispoRuntime?.disponible ?? (aucunDisponible ? false : null),
+    aucun_disponible: aucunDisponible,
+    prochain_essai_at: prochainGlobal, prochain_essai_iso: prochainIso, prochain_essai_heure: heureProchain,
+    message: dispoRuntime?.message || (aucunDisponible
+      ? `aucun fournisseur disponible — prochain essai à ${heureProchain || '—'} (${prochainIso || '—'})`
+      : (conso?.ratio >= (Number(conso?.seuil_serre) || 0.8) ? `quota serré : ${conso.jetons_utilises ?? conso.jetons_fenetre ?? 0}/${conso.budget_jetons ?? '—'} jetons mesurés` : 'fournisseur disponible')),
+    codes: codesInference,
+    source: rt ? 'runtime' : (stGateway ? 'gateway' : 'configuration'),
+  }
   return {
     ok: true, at,
     direction: {
       code: 'direction', label: dirCfg.label || 'Direction',
       disponible: clePresente, cle_env: cleEnv, cle_environnement: Boolean(villeCanauxEnv(env, cleEnv)), cle_au_coffre: Boolean(rtDir?.source === 'base' || cleGateway),
-      fournisseur: rtDir?.slug || dirCfg.fournisseur?.nom || 'deepseek', libelle: rtDir?.nom || dirCfg.fournisseur?.libelle || 'DeepSeek officiel',
+      fournisseur: rtDir?.slug || rtDir?.fournisseur || dirCfg.fournisseur?.nom || 'deepseek', libelle: rtDir?.nom || rtDir?.libelle || dirCfg.fournisseur?.libelle || 'DeepSeek officiel',
       base_url: rtDir?.base_url || dirCfg.fournisseur?.baseUrl || null, modele: rtDir?.modele || dirCfg.fournisseur?.model || 'deepseek-flash',
       modele_servi: rtDir?.modele_servi || dirCfg.fournisseur?.modele_servi || null,
       prix_usd_par_million_tokens: rtDir?.prix || dirCfg.fournisseur?.prix_usd_par_million_tokens || null,
@@ -200,6 +261,11 @@ async function villeInferenceBassinsVue(db, env = {}, at = Date.now()) {
       appels: Number(d.appels) || 0, appels_ok: Number(d.appels_ok) || 0, echecs: Number(d.echecs) || 0,
       tokens_entree: d.tokens_entree == null ? null : Number(d.tokens_entree), tokens_sortie: d.tokens_sortie == null ? null : Number(d.tokens_sortie), tokens_cache: d.tokens_cache == null ? null : Number(d.tokens_cache),
       cout_usd: Number(d.cout_usd) || 0, dernier_at: d.dernier_at ?? null,
+      disponible_maintenant: rtDir?.disponible_maintenant ?? (rtDir?.en_repos === true ? false : null),
+      en_repos: rtDir?.en_repos === true, prochain_essai_at: rtDir?.prochain_essai_at ?? null, prochain_essai_iso: rtDir?.prochain_essai_iso || null,
+      compte_effectif: rtDir?.compte_effectif ?? null, http: rtDir?.http ?? null, codes: rtDir?.codes || [], comptes: rtDir?.comptes || [],
+      mesure: rtDir?.mesure || null,
+      raison: rtDir?.en_repos === true ? `en repos — prochain essai à ${rtDir?.prochain_essai_iso || '—'}` : (rtDir?.http != null ? `dernier code HTTP ${rtDir.http}` : null),
     },
     micro: {
       code: 'micro', label: microCfg.label || 'Micro-workers',
@@ -209,7 +275,14 @@ async function villeInferenceBassinsVue(db, env = {}, at = Date.now()) {
       kinds: Array.isArray(microCfg.kinds) ? microCfg.kinds : [],
       appels_gratuits: Number(m.appels) || 0, appels_ok: Number(m.appels_ok) || 0, echecs: Number(m.echecs) || 0,
       attentes: Number(m.attentes) || 0, dernier_at: m.dernier_at ?? null,
+      en_attente: rtMicro?.en_attente === true, disponible_maintenant: rtMicro?.disponible_maintenant ?? (rtMicro?.en_attente === true ? false : null),
+      prochain_essai_at: rtMicro?.prochain_essai_at ?? null, prochain_essai_iso: rtMicro?.prochain_essai_iso || null,
+      compte_effectif: rtMicro?.compte_effectif ?? null, codes: rtMicro?.codes || [], comptes: rtMicro?.comptes || [],
+      mesures: rtMicro?.mesures || {},
     },
+    etat_inference: etatInference,
+    disponibilite: dispoRuntime,
+    consommation: { ...conso, jetons_fenetre: conso.jetons_fenetre ?? conso.jetons_utilises ?? 0, source: conso.source || 'mesure' },
   }
 }
 

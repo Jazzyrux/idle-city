@@ -17,6 +17,7 @@ export const DEFAULT_COOLDOWN_SECONDS = 60
 export const DEFAULT_TIMEOUT_MS = 45000
 const MAX_COOLDOWN_MS = 24 * 60 * 60 * 1000
 const DEFAULT_MAX_TOKENS = 1600
+const DEFAULT_CONSOMMATION = { fenetre_heures: 24, budget_jetons: 60000, seuil_serre: 0.8, intervalle_base_secondes: 15, intervalle_max_secondes: 3600, cache_decisions_secondes: 21600 }
 
 export function loadInferenceConfig(url = PROVIDERS_CONFIG_URL) {
   try { return JSON.parse(readFileSync(url, 'utf8')) } catch { return null }
@@ -129,24 +130,56 @@ function infMesuresTable(db) {
       db.prepare(`CREATE TABLE IF NOT EXISTS ville_inference_mesures (
         fournisseur TEXT PRIMARY KEY, bassin TEXT, base_url TEXT, modele TEXT, http INTEGER,
         ok INTEGER NOT NULL DEFAULT 0, modele_repondu TEXT, erreur TEXT, at INTEGER NOT NULL, maj INTEGER NOT NULL)`).run()
+      for (const [col, type] of [['retry_until', 'INTEGER'], ['prochain_essai_at', 'INTEGER']]) {
+        try { db.prepare(`ALTER TABLE ville_inference_mesures ADD COLUMN ${col} ${type}`).run() } catch {}
+      }
       db.prepare(`CREATE TABLE IF NOT EXISTS ville_inference_effectifs (
         bassin TEXT PRIMARY KEY, fournisseur TEXT, modele TEXT, at INTEGER NOT NULL)`).run()
+      try { db.prepare('ALTER TABLE ville_inference_effectifs ADD COLUMN compte TEXT').run() } catch {}
+      db.prepare(`CREATE TABLE IF NOT EXISTS ville_inference_comptes (
+        fournisseur TEXT NOT NULL, compte TEXT NOT NULL, bassin TEXT, base_url TEXT, modele TEXT, http INTEGER,
+        ok INTEGER NOT NULL DEFAULT 0, modele_repondu TEXT, erreur TEXT, retry_until INTEGER, prochain_essai_at INTEGER,
+        retry_hint INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, maj INTEGER NOT NULL, PRIMARY KEY(fournisseur, compte))`).run()
+      try { db.prepare('ALTER TABLE ville_inference_comptes ADD COLUMN retry_hint INTEGER NOT NULL DEFAULT 0').run() } catch {}
+      db.prepare(`CREATE TABLE IF NOT EXISTS ville_inference_consommation (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, bassin TEXT, fournisseur TEXT, compte TEXT,
+        modele TEXT, tokens_entree INTEGER, tokens_sortie INTEGER, tokens_total INTEGER, source TEXT, ok INTEGER NOT NULL DEFAULT 1)`).run()
       infTablesMesures.add(db)
     }
     return true
   } catch { return false }
 }
-function infMesureEnregistrer(db, { fournisseur, bassin, baseUrl = null, modele = null, http = null, ok = false, modeleRepondu = null, erreur = '', at = Date.now() } = {}) {
+function infMesureEnregistrer(db, { fournisseur, bassin, baseUrl = null, modele = null, http = null, ok = false, modeleRepondu = null, erreur = '', retryUntil = null, prochainEssaiAt = null, at = Date.now() } = {}) {
   const nom = String(fournisseur || '').trim()
   if (!nom || !infMesuresTable(db)) return
   const code = Number.isFinite(Number(http)) && Number(http) > 0 ? Number(http) : null
   const txt = String(erreur || '').replace(/\s+/g, ' ').trim().slice(0, 240)
+  const retry = Number.isFinite(Number(retryUntil)) && Number(retryUntil) > 0 ? Number(retryUntil) : null
+  const prochain = Number.isFinite(Number(prochainEssaiAt)) && Number(prochainEssaiAt) > 0 ? Number(prochainEssaiAt) : retry
   try {
-    db.prepare(`INSERT INTO ville_inference_mesures(fournisseur,bassin,base_url,modele,http,ok,modele_repondu,erreur,at,maj)
-      VALUES(?,?,?,?,?,?,?,?,?,?)
+    db.prepare(`INSERT INTO ville_inference_mesures(fournisseur,bassin,base_url,modele,http,ok,modele_repondu,erreur,retry_until,prochain_essai_at,at,maj)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(fournisseur) DO UPDATE SET bassin=excluded.bassin, base_url=excluded.base_url, modele=excluded.modele,
-        http=excluded.http, ok=excluded.ok, modele_repondu=excluded.modele_repondu, erreur=excluded.erreur, at=excluded.at, maj=excluded.maj`)
-      .bind(nom, bassin || null, baseUrl || null, modele || null, code, ok ? 1 : 0, modeleRepondu || null, txt, at, at).run()
+        http=excluded.http, ok=excluded.ok, modele_repondu=excluded.modele_repondu, erreur=excluded.erreur,
+        retry_until=excluded.retry_until, prochain_essai_at=excluded.prochain_essai_at, at=excluded.at, maj=excluded.maj`)
+      .bind(nom, bassin || null, baseUrl || null, modele || null, code, ok ? 1 : 0, modeleRepondu || null, txt, ok ? null : retry, ok ? null : prochain, at, at).run()
+  } catch {}
+}
+function infCompteEnregistrer(db, { fournisseur, compte = 'principal', bassin = null, baseUrl = null, modele = null, http = null, ok = false, modeleRepondu = null, erreur = '', retryUntil = null, prochainEssaiAt = null, retryHint = false, at = Date.now() } = {}) {
+  const nom = String(fournisseur || '').trim()
+  if (!nom || !infMesuresTable(db)) return
+  const compteId = String(compte || 'principal').trim() || 'principal'
+  const code = Number.isFinite(Number(http)) && Number(http) > 0 ? Number(http) : null
+  const txt = String(erreur || '').replace(/\s+/g, ' ').trim().slice(0, 240)
+  const retry = Number.isFinite(Number(retryUntil)) && Number(retryUntil) > 0 ? Number(retryUntil) : null
+  const prochain = Number.isFinite(Number(prochainEssaiAt)) && Number(prochainEssaiAt) > 0 ? Number(prochainEssaiAt) : retry
+  try {
+    db.prepare(`INSERT INTO ville_inference_comptes(fournisseur,compte,bassin,base_url,modele,http,ok,modele_repondu,erreur,retry_until,prochain_essai_at,retry_hint,at,maj)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(fournisseur,compte) DO UPDATE SET bassin=excluded.bassin, base_url=excluded.base_url, modele=excluded.modele,
+        http=excluded.http, ok=excluded.ok, modele_repondu=excluded.modele_repondu, erreur=excluded.erreur,
+        retry_until=excluded.retry_until, prochain_essai_at=excluded.prochain_essai_at, retry_hint=excluded.retry_hint, at=excluded.at, maj=excluded.maj`)
+      .bind(nom, compteId, bassin || null, baseUrl || null, modele || null, code, ok ? 1 : 0, modeleRepondu || null, txt, ok ? null : retry, ok ? null : prochain, ok ? 0 : (retryHint ? 1 : 0), at, at).run()
   } catch {}
 }
 function infMesuresLire(db) {
@@ -155,18 +188,64 @@ function infMesuresLire(db) {
   try { for (const r of (db.prepare('SELECT * FROM ville_inference_mesures').all()?.results || [])) out[r.fournisseur] = { ...r, ok: Number(r.ok) === 1, http: r.http == null ? null : Number(r.http) } } catch {}
   return out
 }
-function infEffectifEnregistrer(db, bassin, { fournisseur, modele, at = Date.now() } = {}) {
+function infComptesLire(db) {
+  const out = {}
+  if (!db || typeof db.prepare !== 'function' || !infMesuresTable(db)) return out
+  try {
+    for (const r of (db.prepare('SELECT * FROM ville_inference_comptes').all()?.results || [])) {
+      const cle = `${r.fournisseur}::${r.compte}`
+      out[cle] = { ...r, ok: Number(r.ok) === 1, http: r.http == null ? null : Number(r.http), retry_until: r.retry_until == null ? null : Number(r.retry_until), prochain_essai_at: r.prochain_essai_at == null ? r.retry_until == null ? null : Number(r.retry_until) : Number(r.prochain_essai_at) }
+    }
+  } catch {}
+  return out
+}
+function infEffectifEnregistrer(db, bassin, { fournisseur, modele, compte = null, at = Date.now() } = {}) {
   if (!bassin || !fournisseur || !modele || !infMesuresTable(db)) return
   try {
-    db.prepare(`INSERT INTO ville_inference_effectifs(bassin,fournisseur,modele,at) VALUES(?,?,?,?)
-      ON CONFLICT(bassin) DO UPDATE SET fournisseur=excluded.fournisseur, modele=excluded.modele, at=excluded.at`)
-      .bind(bassin, String(fournisseur), String(modele), at).run()
+    db.prepare(`INSERT INTO ville_inference_effectifs(bassin,fournisseur,modele,compte,at) VALUES(?,?,?,?,?)
+      ON CONFLICT(bassin) DO UPDATE SET fournisseur=excluded.fournisseur, modele=excluded.modele, compte=excluded.compte, at=excluded.at`)
+      .bind(bassin, String(fournisseur), String(modele), compte ? String(compte) : null, at).run()
   } catch {}
 }
 function infEffectifsLire(db) {
   const out = {}
   if (!db || typeof db.prepare !== 'function' || !infMesuresTable(db)) return out
   try { for (const r of (db.prepare('SELECT * FROM ville_inference_effectifs').all()?.results || [])) out[r.bassin] = r } catch {}
+  return out
+}
+function infUsageNormaliser(usage) {
+  if (!usage || typeof usage !== 'object') return null
+  const entree = infNombre(usage.prompt_tokens) ?? infNombre(usage.input_tokens)
+  const sortie = infNombre(usage.completion_tokens) ?? infNombre(usage.output_tokens)
+  const total = infNombre(usage.total_tokens)
+  if (entree == null && sortie == null && total == null) return null
+  const t = total != null ? total : ((entree ?? 0) + (sortie ?? 0))
+  return { tokens_entree: entree == null ? null : Math.round(entree), tokens_sortie: sortie == null ? null : Math.round(sortie), tokens_total: Math.round(t) }
+}
+function infConsoEnregistrer(db, { bassin = null, fournisseur = null, compte = null, modele = null, usage = null, ok = true, at = Date.now() } = {}) {
+  if (!infMesuresTable(db)) return
+  const u = infUsageNormaliser(usage)
+  try {
+    db.prepare('INSERT INTO ville_inference_consommation(at,bassin,fournisseur,compte,modele,tokens_entree,tokens_sortie,tokens_total,source,ok) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .bind(at, bassin || null, fournisseur || null, compte || null, modele || null, u?.tokens_entree ?? null, u?.tokens_sortie ?? null, u?.tokens_total ?? null, u ? 'fournisseur' : 'absent', ok ? 1 : 0).run()
+  } catch {}
+}
+function infConsoLire(db, { depuis = 0, jusqu = Date.now() } = {}) {
+  const out = { jetons: 0, appels: 0, appels_avec_usage: 0, par_bassin: {} }
+  if (!db || typeof db.prepare !== 'function' || !infMesuresTable(db)) return out
+  try {
+    const rows = db.prepare('SELECT * FROM ville_inference_consommation WHERE at>=? AND at<=?').bind(depuis, jusqu).all()?.results || []
+    for (const r of rows) {
+      const j = Number(r.tokens_total) || ((Number(r.tokens_entree) || 0) + (Number(r.tokens_sortie) || 0))
+      out.jetons += j
+      out.appels++
+      if (j > 0) out.appels_avec_usage++
+      const b = r.bassin || 'inconnu'
+      if (!out.par_bassin[b]) out.par_bassin[b] = { jetons: 0, appels: 0 }
+      out.par_bassin[b].jetons += j
+      out.par_bassin[b].appels++
+    }
+  } catch {}
   return out
 }
 function infEffectifEffacer(db, bassin = null) {
@@ -183,6 +262,9 @@ function infModeleNu(modele) {
     .replace(/^atlas\//i, '')
 }
 
+// Comptes d'un fournisseur : une entrée peut porter apiKey, accounts/cles/apiKeys
+// (chaque compte = chaîne ou { apiKey|key|cle, nom|label|id }), ou plusieurs entrées
+// du même fournisseur dans IDLE_INFERENCE_PROVIDERS. Aucun nom de fournisseur en dur.
 export function parseProviders(raw) {
   let data = raw
   if (typeof raw === 'string') {
@@ -191,26 +273,106 @@ export function parseProviders(raw) {
     try { data = JSON.parse(text) } catch { return [] }
   }
   if (!Array.isArray(data)) return []
-  const out = []
-  const seen = new Set()
+  const groupes = new Map()
+  const ordre = []
   for (const item of data) {
     if (!item || typeof item !== 'object') continue
     const name = String(item.name || '').trim()
     const baseUrl = String(item.baseUrl || '').trim().replace(/\/+$/, '')
     const model = String(item.model || '').trim()
-    if (!name || !baseUrl || !model || seen.has(name)) continue
+    if (!name || !baseUrl || !model) continue
     try {
       const url = new URL(baseUrl)
       if (url.protocol !== 'http:' && url.protocol !== 'https:') continue
     } catch { continue }
     const cooldown = Number(item.cooldownSeconds)
-    seen.add(name)
-    out.push({
-      name, baseUrl, model,
-      apiKey: item.apiKey == null ? '' : String(item.apiKey),
-      cooldownSeconds: Number.isFinite(cooldown) && cooldown > 0 ? cooldown : DEFAULT_COOLDOWN_SECONDS,
-    })
+    const cooldownSeconds = Number.isFinite(cooldown) && cooldown > 0 ? cooldown : DEFAULT_COOLDOWN_SECONDS
+    if (!groupes.has(name)) { groupes.set(name, { name, baseUrl, model, cooldownSeconds, comptes: [] }); ordre.push(name) }
+    const groupe = groupes.get(name)
+    const liste = Array.isArray(item.accounts) ? item.accounts
+      : Array.isArray(item.comptes) ? item.comptes
+      : Array.isArray(item.cles) ? item.cles
+      : Array.isArray(item.apiKeys) ? item.apiKeys
+      : Array.isArray(item.keys) ? item.keys
+      : null
+    if (liste) {
+      for (const c of liste) {
+        if (c == null) continue
+        const brut = typeof c === 'string' ? { apiKey: c } : c
+        if (typeof brut !== 'object') continue
+        const apiKey = brut.apiKey ?? brut.api_key ?? brut.key ?? brut.cle ?? ''
+        groupe.comptes.push({
+          apiKey: apiKey == null ? '' : String(apiKey),
+          libelle: String(brut.libelle ?? brut.label ?? brut.nom ?? brut.name ?? '').trim() || null,
+          id: String(brut.id ?? brut.compte ?? brut.account ?? '').trim() || null,
+        })
+      }
+    } else {
+      groupe.comptes.push({
+        apiKey: item.apiKey == null ? '' : String(item.apiKey),
+        libelle: String(item.accountLabel ?? item.compte_libelle ?? item.label ?? '').trim() || null,
+        id: String(item.account ?? item.compte ?? '').trim() || null,
+      })
+    }
   }
+  const out = []
+  for (const name of ordre) {
+    const g = groupes.get(name)
+    const vus = new Set()
+    let index = 0
+    for (const c of g.comptes) {
+      const signature = `${c.apiKey}\u0000${c.id || ''}`
+      if (vus.has(signature)) continue
+      vus.add(signature)
+      index++
+      const account = c.id || (g.comptes.length === 1 ? 'principal' : `compte-${index}`)
+      const suffixeLibelle = c.libelle || (account === 'principal' ? null : account)
+      out.push({
+        name, baseUrl: g.baseUrl, model: g.model,
+        apiKey: c.apiKey,
+        cooldownSeconds: g.cooldownSeconds,
+        account,
+        accountLabel: suffixeLibelle,
+        accountKey: `${name}::${account}`,
+      })
+    }
+  }
+  return out
+}
+
+// Clés d'un même fournisseur depuis l'environnement : variable principale, puis
+// suffixes numérotés (_2, _3…) ou _COMPTE_n, sans nom de fournisseur codé en dur.
+export function clesEnvMultiples(env = globalThis.process?.env || {}, cleEnv = '') {
+  const base = String(cleEnv || '').trim()
+  if (!base) return []
+  const out = []
+  const seen = new Set()
+  const ajouter = v => {
+    if (v == null) return
+    let brut = String(v).trim()
+    if (!brut) return
+    if (brut.startsWith('[')) {
+      try {
+        const arr = JSON.parse(brut)
+        if (Array.isArray(arr)) { for (const x of arr) ajouter(x); return }
+      } catch {}
+    }
+    if (seen.has(brut)) return
+    seen.add(brut)
+    out.push(brut)
+  }
+  const exact = env?.[base]
+  if (typeof exact === 'string' && exact.trim().startsWith('[')) {
+    try { const arr = JSON.parse(exact); if (Array.isArray(arr)) { for (const x of arr) ajouter(x); return out } } catch {}
+  }
+  ajouter(exact)
+  const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:_\\d+|_COMPTE_\\d+)$', 'i')
+  const cles = Object.keys(env || {}).filter(k => re.test(k)).sort((a, b) => {
+    const na = Number((a.match(/(\d+)$/) || [])[1] || 0)
+    const nb = Number((b.match(/(\d+)$/) || [])[1] || 0)
+    return na - nb || a.localeCompare(b)
+  })
+  for (const k of cles) ajouter(env[k])
   return out
 }
 
@@ -262,16 +424,36 @@ function parseResetValue(raw, nowMs) {
   return null
 }
 
-function retryDelayMs(response, json, nowMs) {
+// Texte libre d'un fournisseur : « retry in 7 hours », « try again in 15 minutes », etc.
+function parseRetryTextMs(text) {
+  const m = /\b(?:retry|try\s+again|r[ée]essayer|revenir)\s+(?:in|after|dans|apr[èe]s)\s+(\d+(?:\.\d+)?)\s*(ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|jours?|days?|d)\b/i.exec(String(text || ''))
+  if (!m) return null
+  const n = Number(m[1])
+  if (!Number.isFinite(n) || n <= 0) return null
+  const unite = m[2].toLowerCase()
+  const facteur = unite === 'ms' ? 1
+    : /^(?:s|sec)/.test(unite) ? 1000
+    : /^(?:m|min)/.test(unite) ? 60000
+    : /^(?:h|hr|hour)/.test(unite) ? 3600000
+    : /^(?:j|jour|day)/.test(unite) ? 86400000 : 0
+  return facteur ? Math.round(n * facteur) : null
+}
+
+function retryDelayMs(response, json, nowMs, detail = '') {
   const header = name => {
     try { return response?.headers?.get?.(name) ?? null } catch { return null }
   }
-  for (const name of ['retry-after', 'x-ratelimit-reset', 'ratelimit-reset', 'x-rate-limit-reset', 'x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens']) {
+  for (const name of ['retry-after', 'x-ratelimit-reset', 'ratelimit-reset', 'x-rate-limit-reset', 'x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens', 'x-ratelimit-reset-request', 'x-ratelimit-reset-token']) {
     const ms = parseResetValue(header(name), nowMs)
     if (ms !== null && ms > 0) return ms
   }
-  for (const value of [json?.retry_after, json?.retryAfter, json?.reset_at, json?.resets_at, json?.error?.retry_after, json?.error?.retryAfter, json?.error?.resets_at]) {
+  for (const value of [json?.retry_after, json?.retryAfter, json?.reset_at, json?.resets_at, json?.error?.retry_after, json?.error?.retryAfter, json?.error?.resets_at, json?.error?.reset_at]) {
     const ms = parseResetValue(value, nowMs)
+    if (ms !== null && ms > 0) return ms
+  }
+  const textes = [detail, json?.error, json?.message, json?.error?.message].filter(Boolean)
+  for (const t of textes) {
+    const ms = parseRetryTextMs(typeof t === 'string' ? t : JSON.stringify(t))
     if (ms !== null && ms > 0) return ms
   }
   return null
@@ -306,17 +488,24 @@ function finishReason(data) {
   return String(data?.choices?.[0]?.finish_reason || '').trim().toLowerCase()
 }
 
-async function writeDecisionJournal(db, { at, action, de, vers, raison }) {
+async function writeDecisionJournal(db, { at, action, de, vers, raison, compte = null, http = null, prochainEssaiAt = null }) {
   if (!db || typeof db.prepare !== 'function') return
   try {
     const iso = new Date(at).toISOString()
     const ancien = de || 'aucun'
-    const titre = action === 'retour_fournisseur' ? 'Retour de fournisseur' : 'Bascule de fournisseur'
-    const motif = `${titre} le ${iso} : ${ancien} → ${vers} — ${raison}.`.slice(0, 800)
-    const declencheur = JSON.stringify({ de: de || null, vers, raison })
-    const avant = JSON.stringify({ fournisseur: de || null })
-    const apres = JSON.stringify({ fournisseur: vers })
-    const effet = JSON.stringify({ de: de || null, vers, raison })
+    const titre = action === 'retour_fournisseur' ? 'Retour de fournisseur'
+      : action === 'repos_fournisseur' ? 'Repos de fournisseur'
+      : action === 'prochain_essai_fournisseur' ? 'Prochain essai fournisseur'
+      : 'Bascule de fournisseur'
+    const prochainIso = Number.isFinite(Number(prochainEssaiAt)) && Number(prochainEssaiAt) > 0 ? new Date(Number(prochainEssaiAt)).toISOString() : null
+    const cible = compte && compte !== 'principal' ? `${vers} (${compte})` : String(vers || 'fournisseur')
+    const motif = action === 'repos_fournisseur' || action === 'prochain_essai_fournisseur'
+      ? `${titre} le ${iso} : ${cible} — ${raison}${prochainIso ? ` Prochain essai le ${prochainIso}.` : ''}`.slice(0, 800)
+      : `${titre} le ${iso} : ${ancien} → ${vers}${compte && compte !== 'principal' ? ` (compte ${compte})` : ''} — ${raison}.`.slice(0, 800)
+    const declencheur = JSON.stringify({ de: de || null, vers, compte: compte || null, http: http ?? null, prochain_essai_at: prochainIso, raison })
+    const avant = JSON.stringify({ fournisseur: de || null, compte: compte || null })
+    const apres = JSON.stringify({ fournisseur: vers, compte: compte || null, prochain_essai_at: prochainIso })
+    const effet = JSON.stringify({ de: de || null, vers, compte: compte || null, raison, prochain_essai_at: prochainIso })
     db.prepare(`INSERT INTO ville_autonomie_decisions
       (cycle,at,acteur,acteur_nom,categorie,bureau,action,cible,cible_label,motif,declencheur,avant,apres,effet,statut,maj)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -384,6 +573,19 @@ function infEmpreinte(slug, cle) { return createHash('sha256').update(`inference
 async function infCoffreLireCle(db, slug) {
   const row = await infOne(db, "SELECT secret_chiffre FROM ville_cles_coffre WHERE fournisseur=? AND portee='inference' ORDER BY id DESC LIMIT 1", slug)
   return row?.secret_chiffre ? await infDechiffrer(db, row.secret_chiffre) : ''
+}
+async function infCoffreLireCles(db, slug) {
+  const rows = await infAll(db, "SELECT id,libelle,secret_chiffre FROM ville_cles_coffre WHERE fournisseur=? AND portee='inference' AND statut='configure' ORDER BY id", slug)
+  const out = []
+  const seen = new Set()
+  for (const row of rows) {
+    if (!row?.secret_chiffre) continue
+    const cle = await infDechiffrer(db, row.secret_chiffre)
+    if (!cle || seen.has(cle)) continue
+    seen.add(cle)
+    out.push({ id: row.id, libelle: row.libelle || null, cle })
+  }
+  return out
 }
 async function infCoffreEcrireCle(db, slug, nom, cle, at) {
   const empreinte = infEmpreinte(slug, cle)
@@ -470,11 +672,12 @@ async function infAppelCourt({ baseUrl, modele, cle, fetchImpl = globalThis.fetc
   let data = null; try { data = raw ? JSON.parse(raw) : null } catch {}
   if (!response.ok) {
     const detail = errorDetailFromBody(raw, data)
-    return { ok: false, reponse: null, http: response.status, erreur: `HTTP ${response.status}${detail ? ' — ' + detail.slice(0, 160) : ''}`, ms: Date.now() - started }
+    const retryMs = retryDelayMs(response, data, started, detail)
+    return { ok: false, reponse: null, http: response.status, retryDelayMs: retryMs, erreur: `HTTP ${response.status}${detail ? ' — ' + detail.slice(0, 160) : ''}`, ms: Date.now() - started }
   }
   const texte = infTexteReponse(data)
   if (!texte) return { ok: false, reponse: null, http: response.status, erreur: 'Réponse vide ou illisible.', ms: Date.now() - started }
-  return { ok: true, reponse: texte.slice(0, 300), modele: String(data?.model || modele).slice(0, 120), http: response.status, ms: Date.now() - started }
+  return { ok: true, reponse: texte.slice(0, 300), modele: String(data?.model || modele).slice(0, 120), http: response.status, usage: data?.usage || null, ms: Date.now() - started }
 }
 export async function infCompterFournisseurs(db) {
   await infAssurerTablesConsole(db)
@@ -483,8 +686,11 @@ export async function infCompterFournisseurs(db) {
 }
 
 export function createProviderGateway({ providers, db = null, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = DEFAULT_TIMEOUT_MS, config = null, env = globalThis.process?.env || {}, direction } = {}) {
+  infMesuresTable(db)
   const list = parseProviders(providers)
   const dirBrut = direction !== undefined ? direction : config?.bassins?.direction?.fournisseur
+  const consoCfg = { ...DEFAULT_CONSOMMATION, ...(config?.consommation && typeof config.consommation === 'object' ? config.consommation : {}) }
+  const cooldownDefautDir = Math.max(1, Number(dirBrut?.cooldown_seconds ?? config?.bassins?.micro?.cooldown_seconds ?? DEFAULT_COOLDOWN_SECONDS) || DEFAULT_COOLDOWN_SECONDS)
   let dir = null
   if (dirBrut && typeof dirBrut === 'object') {
     const baseUrl = String(dirBrut.baseUrl || 'https://api.deepseek.com').trim().replace(/\/+$/, '')
@@ -492,12 +698,37 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     try {
       const u = new URL(baseUrl)
       if ((u.protocol === 'http:' || u.protocol === 'https:') && model) {
+        const cleEnv = String(dirBrut.cle_env || 'DEEPSEEK_API_KEY').trim() || 'DEEPSEEK_API_KEY'
+        const comptesBruts = Array.isArray(dirBrut.comptes) ? dirBrut.comptes
+          : Array.isArray(dirBrut.accounts) ? dirBrut.accounts
+          : Array.isArray(dirBrut.cles) ? dirBrut.cles
+          : Array.isArray(dirBrut.apiKeys) ? dirBrut.apiKeys
+          : null
+        const comptes = []
+        const vus = new Set()
+        const ajouter = (cle, libelle = null, id = null) => {
+          const value = String(cle ?? '').trim()
+          if (vus.has(value)) return
+          vus.add(value)
+          comptes.push({ cle: value, libelle: libelle || null, account: id || (comptes.length === 0 ? 'principal' : `compte-${comptes.length + 1}`) })
+        }
+        if (comptesBruts) {
+          for (const c of comptesBruts) {
+            if (c == null) continue
+            if (typeof c === 'string') ajouter(c)
+            else ajouter(c.cle ?? c.apiKey ?? c.api_key ?? c.key, c.libelle ?? c.label ?? c.nom ?? null, c.id ?? c.account ?? c.compte ?? null)
+          }
+        }
+        if (dirBrut.cle) ajouter(dirBrut.cle)
+        for (const c of clesEnvMultiples(env, cleEnv)) ajouter(c)
+        if (!comptes.length) ajouter('')
         dir = {
           name: String(dirBrut.nom || 'deepseek').trim() || 'deepseek',
           libelle: String(dirBrut.libelle || 'DeepSeek officiel'),
-          baseUrl, model,
-          cleEnv: String(dirBrut.cle_env || 'DEEPSEEK_API_KEY').trim() || 'DEEPSEEK_API_KEY',
-          cle: String(dirBrut.cle || '').trim(),
+          baseUrl, model, cooldownSeconds: cooldownDefautDir,
+          cleEnv,
+          cle: String(dirBrut.cle || comptes[0]?.cle || '').trim(),
+          comptes,
           modele_servi: dirBrut.modele_servi || null,
           source: dirBrut.source || null,
           prix: dirBrut.prix_usd_par_million_tokens || dirBrut.prix || {},
@@ -507,9 +738,58 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
   }
   if (!list.length && !dir) return null
   infBassinsTable(db)
-  const state = list.map(p => ({ ...p, coolUntil: 0, down: false, lastReason: null }))
-  const providerUrl = new Map(state.map(p => [p.name, completionsUrl(p.baseUrl)]))
+  const comptesPersistes = infComptesLire(db)
+  const nowInit = now()
+  const state = list.map(p => {
+    const m = comptesPersistes[p.accountKey] || null
+    const retry = m && Number(m.retry_until) > nowInit ? Number(m.retry_until) : 0
+    return {
+      ...p,
+      coolUntil: retry,
+      down: Boolean(m && !m.ok && retry > nowInit) || Boolean(m && !m.ok && !retry),
+      lastReason: m?.erreur || null,
+      lastHttp: m?.http ?? null,
+      lastAt: m?.at ?? null,
+      prochainEssaiAt: retry || null,
+    }
+  })
+  const providerUrl = new Map(state.map(p => [p.accountKey, completionsUrl(p.baseUrl)]))
+  if (dir) {
+    for (const compte of dir.comptes) {
+      const cleCompte = `${dir.name}::${compte.account}`
+      const cleValeur = String(compte.cle || '').trim()
+      const m = comptesPersistes[cleCompte] || null
+      const retry = m && Number(m.retry_until) > nowInit ? Number(m.retry_until) : 0
+      Object.assign(compte, {
+        name: dir.name, baseUrl: dir.baseUrl, model: dir.model, cooldownSeconds: dir.cooldownSeconds,
+        prix: dir.prix, libelleDir: dir.libelle,
+        apiKey: cleValeur, cle: cleValeur,
+        coolUntil: retry,
+        down: Boolean(m && !m.ok && retry > nowInit) || Boolean(m && !m.ok && !retry),
+        lastReason: m?.erreur || null, lastHttp: m?.http ?? null, lastAt: m?.at ?? null,
+        prochainEssaiAt: retry || null, accountKey: cleCompte,
+        accountLabel: compte.libelle || (compte.account === 'principal' ? null : compte.account),
+      })
+    }
+  }
   let active = null
+  let activeAccount = null
+  let activeAccountKey = null
+  let dirActiveAccount = null
+  let mesureDemarrageCache = null
+  const providerNames = () => [...new Set(state.map(p => p.name))]
+  const nomCompte = p => p.account && p.account !== 'principal' ? `${p.name} (${p.account})` : p.name
+  const etatCompteVue = p => {
+    const cooling = p.coolUntil > now()
+    return {
+      nom: p.name, compte: p.account, libelle: p.accountLabel || null, modele: p.model,
+      cooling, cooldownUntil: p.coolUntil || null, retry_until: p.coolUntil || null,
+      prochain_essai_at: cooling ? p.coolUntil : null,
+      prochain_essai_iso: cooling ? new Date(p.coolUntil).toISOString() : null,
+      lastReason: p.lastReason || null, http: p.lastHttp ?? null,
+      mesure: null,
+    }
+  }
 
   async function callProvider(p, { messages, options }) {
     const startedAt = now()
@@ -521,14 +801,15 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
     let response
     try {
-      response = await fetchImpl(providerUrl.get(p.name), {
+      response = await fetchImpl(providerUrl.get(p.accountKey || p.name), {
         method: 'POST', redirect: 'error', headers,
         signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)),
         body: JSON.stringify(body),
       })
     } catch (error) {
       const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
-      return { ok: false, quota: false, http: null, short: timedOut ? 'délai dépassé' : 'erreur réseau' }
+      const short = timedOut ? 'délai dépassé' : 'erreur réseau'
+      return { ok: false, quota: false, http: null, short, detail: '', cooldownMs: Math.min(MAX_COOLDOWN_MS, Math.round(p.cooldownSeconds * 1000)) }
     }
     if (!response || !response.ok) {
       const status = Number(response?.status) || 0
@@ -537,15 +818,16 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       let json = null
       try { json = raw ? JSON.parse(raw) : null } catch {}
       const detail = errorDetailFromBody(raw, json)
+      const hinted = retryDelayMs(response, json, startedAt, detail)
+      const cooldownMs = hinted && hinted > 0 ? Math.min(hinted, MAX_COOLDOWN_MS) : Math.min(MAX_COOLDOWN_MS, Math.round(p.cooldownSeconds * 1000))
       if (status === 429 || status === 402) {
         const short = status === 429 ? 'HTTP 429 (quota épuisé)' : 'HTTP 402 (crédit épuisé)'
-        const hinted = retryDelayMs(response, json, startedAt)
-        const cooldownMs = hinted && hinted > 0 ? Math.min(hinted, MAX_COOLDOWN_MS) : Math.round(p.cooldownSeconds * 1000)
-        return { ok: false, quota: true, http: status || null, short, cooldownMs, detail }
+        return { ok: false, quota: true, http: status || null, short, cooldownMs, detail, retryHintMs: hinted || null }
       }
       const short = status === 401 ? 'HTTP 401 (clé refusée)' : status === 403 ? 'HTTP 403 (clé refusée)'
         : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
-      return { ok: false, quota: false, http: status || null, short, detail }
+      // 401/403/5xx : le compte est mis en repos aussi, pour ne pas être cogné à chaque cycle.
+      return { ok: false, quota: false, http: status || null, short, cooldownMs, detail, retryHintMs: hinted || null }
     }
     let raw = ''
     let data = null
@@ -553,10 +835,52 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       raw = await response.text()
       data = JSON.parse(raw)
     } catch {
-      return { ok: false, quota: false, http: response.status || null, short: 'réponse illisible' }
+      return { ok: false, quota: false, http: response.status || null, short: 'réponse illisible', cooldownMs: Math.min(MAX_COOLDOWN_MS, Math.round(p.cooldownSeconds * 1000)) }
     }
-    if (!readContent(data)) return { ok: false, quota: false, http: response.status || null, short: 'réponse illisible' }
-    return { ok: true, data, model, http: response.status || 200, modeleRepondu: String(data?.model || model) }
+    if (!readContent(data)) return { ok: false, quota: false, http: response.status || null, short: 'réponse illisible', cooldownMs: Math.min(MAX_COOLDOWN_MS, Math.round(p.cooldownSeconds * 1000)) }
+    return { ok: true, data, model, http: response.status || 200, modeleRepondu: String(data?.model || model), usage: data?.usage || null }
+  }
+
+  async function enregistrerResultatCompte(p, result, { bassin, at, modele = null } = {}) {
+    const cool = !result.ok && result.cooldownMs ? at + Math.max(0, Number(result.cooldownMs) || 0) : 0
+    p.down = !result.ok
+    p.lastHttp = result.http ?? null
+    p.lastAt = at
+    p.lastReason = result.ok ? null : result.short
+    if (result.ok) {
+      p.coolUntil = 0
+      p.prochainEssaiAt = null
+    } else {
+      p.coolUntil = cool
+      p.prochainEssaiAt = cool || null
+    }
+    infMesureEnregistrer(db, {
+      fournisseur: p.name, bassin, baseUrl: p.baseUrl, modele: modele || p.model, http: result.http ?? null,
+      ok: Boolean(result.ok), modeleRepondu: result.modeleRepondu || null,
+      erreur: result.ok ? '' : (result.short || result.detail || ''), retryUntil: result.ok ? null : cool, prochainEssaiAt: result.ok ? null : cool, at,
+    })
+    infCompteEnregistrer(db, {
+      fournisseur: p.name, compte: p.account || 'principal', bassin, baseUrl: p.baseUrl, modele: modele || p.model,
+      http: result.http ?? null, ok: Boolean(result.ok), modeleRepondu: result.modeleRepondu || null,
+      erreur: result.ok ? '' : (result.short || result.detail || ''), retryUntil: result.ok ? null : cool, prochainEssaiAt: result.ok ? null : cool,
+      retryHint: Boolean(result.retryHintMs), at,
+    })
+    if (!result.ok && cool > at) {
+      await writeDecisionJournal(db, {
+        at, action: 'repos_fournisseur', de: bassin === 'direction' && dir ? dir.name : null, vers: p.name,
+        compte: p.account || null, http: result.http ?? null, prochainEssaiAt: cool,
+        raison: `${result.short || 'échec'}${result.detail ? ' — ' + result.detail : ''}${result.retryHintMs ? `, Retry-After ${Math.round(result.retryHintMs / 1000)} s` : ''}, repos ${Math.max(1, Math.round((cool - at) / 1000))} s`,
+      })
+    }
+    return cool
+  }
+
+  function heureMinute(ms) {
+    const d = new Date(ms)
+    return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0')
+  }
+  function codesEtat(liste) {
+    return liste.map(p => `${nomCompte(p)} HTTP ${p.lastHttp ?? (p.lastReason ? p.lastReason.replace(/^HTTP (\d+).*$/, '$1') : '—')}${p.lastReason && !/^HTTP/.test(p.lastReason) ? ' (' + p.lastReason + ')' : p.lastReason && /^HTTP \d+/.test(p.lastReason) && !p.lastHttp ? '' : ''}`).join(', ')
   }
 
   async function executerMicro(messages, options = {}, { de: deInitial = null, motif: motifInitial = '', bassinEffectif = 'micro' } = {}) {
@@ -568,171 +892,216 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     const cooling = state.filter(p => p.coolUntil > nowMs)
     const eligible = state.filter(p => p.coolUntil <= nowMs)
     if (!eligible.length) {
-      const attente = Math.max(1, Math.ceil((Math.min(...state.map(p => p.coolUntil)) - nowMs) / 1000))
+      const prochain = Math.min(...state.map(p => p.coolUntil).filter(t => t > nowMs))
+      const attente = Math.max(1, Math.ceil((prochain - nowMs) / 1000))
       infEnregistrer(db, 'micro', { at: nowMs, attente: true })
       const cause = deInitial && motifInitial ? `${deInitial} : ${motifInitial} ; ` : ''
-      return { ok: false, status: 503, exhausted: true, message: `tous les fournisseurs sont épuisés — ${cause}en repos encore ${attente} s (${cooling.map(p => `${p.name} : ${p.lastReason || 'en repos'}`).join(', ')}) · bassin micro en attente, aucun repli sur le bassin payant` }
+      const details = cooling.map(p => `${nomCompte(p)} : ${p.lastReason || 'en repos'}`).join(', ')
+      const codes = cooling.map(p => `${nomCompte(p)} HTTP ${p.lastHttp ?? '—'}${p.lastReason && !String(p.lastReason).startsWith('HTTP') ? ' (' + p.lastReason + ')' : ''}`).join(', ')
+      const prochainIso = new Date(prochain).toISOString()
+      return {
+        ok: false, status: 503, exhausted: true, prochainEssaiAt: prochain, codes,
+        message: `tous les fournisseurs sont épuisés — ${cause}en repos encore ${attente} s (${details}) · prochain essai à ${heureMinute(prochain)} (${prochainIso}) · codes : ${codes || 'aucun'} · bassin micro en attente, aucun repli sur le bassin payant`,
+      }
     }
     const failures = []
     for (const p of eligible) {
+      const wasDown = p.down
+      const lastReasonAvant = p.lastReason
       const result = await callProvider(p, { messages, options })
       const at = now()
       infEnregistrer(db, 'micro', { at, ok: result.ok })
-      infMesureEnregistrer(db, { fournisseur: p.name, bassin: 'micro', baseUrl: p.baseUrl, modele: p.model, http: result.http ?? null, ok: result.ok, modeleRepondu: result.modeleRepondu || null, erreur: result.ok ? '' : (result.short || result.detail || ''), at })
+      const cool = await enregistrerResultatCompte(p, result, { bassin: 'micro', at, modele: result.model || p.model })
+      infConsoEnregistrer(db, { bassin: 'micro', fournisseur: p.name, compte: p.account, modele: result.model || p.model, usage: result.usage || null, ok: result.ok, at })
       if (result.ok) {
-        const wasDown = p.down
         const previous = active
+        const previousAccount = activeAccount
         active = p.name
-        p.coolUntil = 0
-        p.down = false
+        activeAccount = p.account || 'principal'
+        activeAccountKey = p.accountKey
         const modele = result.model || p.model
-        infEffectifEnregistrer(db, bassinEffectif, { fournisseur: p.name, modele, at })
+        infEffectifEnregistrer(db, bassinEffectif, { fournisseur: p.name, modele, compte: p.account, at })
+        p.lastReason = null
         if (deInitial) {
           const details = [motifInitial || 'fournisseur précédent en échec']
-          for (const f of failures) details.push(`${f.name} : ${f.short}`)
-          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: deInitial, vers: p.name, raison: details.join(' ; ') })
+          for (const f of failures) details.push(`${f.compte && f.compte !== 'principal' ? `${f.name} (${f.compte})` : f.name} : ${f.short}`)
+          for (const c of cooling) details.push(`${nomCompte(c)} : ${c.lastReason || 'en repos'}`)
+          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: deInitial, vers: p.name, compte: p.account, http: result.http ?? null, raison: details.join(' ; ') })
         } else if (wasDown) {
           const de = previous && previous !== p.name ? previous : (previous || p.name)
-          const raison = `${p.name} de nouveau disponible${p.lastReason ? ` (après ${p.lastReason})` : ''}`
-          p.lastReason = null
-          await writeDecisionJournal(db, { at, action: 'retour_fournisseur', de, vers: p.name, raison })
+          const raison = `${nomCompte(p)} de nouveau disponible${lastReasonAvant ? ` (après ${lastReasonAvant})` : ''}`
+          await writeDecisionJournal(db, { at, action: 'retour_fournisseur', de, vers: p.name, compte: p.account, http: result.http ?? null, raison })
         } else if (previous && previous !== p.name) {
           const first = failures[0]
-          const raison = first ? `${first.short}${first.cooldownMs ? `, repos ${Math.round(first.cooldownMs / 1000)} s` : ''}` : 'fournisseur actif changé'
-          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: previous, vers: p.name, raison })
+          const raison = first ? `${nomCompte(first)} : ${first.short}${first.cooldownMs ? `, repos ${Math.round(first.cooldownMs / 1000)} s` : ''}` : 'fournisseur actif changé'
+          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: previous, vers: p.name, compte: p.account, http: result.http ?? null, raison })
+        } else if (previous && previous === p.name && previousAccount && previousAccount !== (p.account || 'principal')) {
+          const first = failures[0]
+          const raison = `compte ${previousAccount} → ${p.account}${first ? ` (${first.short})` : ''}`
+          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: `${previous} (${previousAccount})`, vers: p.name, compte: p.account, http: result.http ?? null, raison })
         } else if (!previous && failures.length) {
           const first = failures[0]
-          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: first.name, vers: p.name, raison: `${first.short}${first.cooldownMs ? `, repos ${Math.round(first.cooldownMs / 1000)} s` : ''}` })
+          await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: first.name, vers: p.name, compte: p.account, http: result.http ?? null, raison: `${first.compte && first.compte !== 'principal' ? `${first.name} (${first.compte})` : first.name} : ${first.short}${first.cooldownMs ? `, repos ${Math.round(first.cooldownMs / 1000)} s` : ''}` })
         }
         const data = result.data && typeof result.data === 'object' ? result.data : {}
-        return { ok: true, data, model: `${p.name}/${modele}` }
+        return { ok: true, data, model: `${p.name}/${modele}`, compte: p.account || 'principal' }
       }
-      p.down = true
-      p.lastReason = result.short
-      if (result.quota) p.coolUntil = now() + (result.cooldownMs || Math.round(p.cooldownSeconds * 1000))
-      failures.push({ name: p.name, short: result.short, cooldownMs: result.quota ? (result.cooldownMs || Math.round(p.cooldownSeconds * 1000)) : 0 })
+      failures.push({ name: p.name, compte: p.account || 'principal', http: result.http ?? null, short: result.short, detail: result.detail || '', cooldownMs: result.cooldownMs || 0, retryAt: cool || null })
     }
     const pieces = []
     if (deInitial && motifInitial) pieces.push(`${deInitial} : ${motifInitial}`)
-    for (const f of failures) pieces.push(`${f.name} : ${f.short}${f.cooldownMs ? `, repos ${Math.round(f.cooldownMs / 1000)} s` : ''}`)
-    for (const p of cooling) pieces.push(`${p.name} : en repos (${p.lastReason || 'quota'})`)
-    return { ok: false, status: 503, exhausted: true, message: `tous les fournisseurs sont épuisés — ${pieces.join(' ; ') || 'aucun fournisseur disponible'} · bassin micro en attente, aucun repli sur le bassin payant` }
+    for (const f of failures) pieces.push(`${f.compte && f.compte !== 'principal' ? `${f.name} (${f.compte})` : f.name} : ${f.short}${f.cooldownMs ? `, repos ${Math.round(f.cooldownMs / 1000)} s` : ''}`)
+    for (const p of cooling) pieces.push(`${nomCompte(p)} : en repos (${p.lastReason || 'quota'})`)
+    const restants = state.map(p => p.coolUntil).filter(t => t > now())
+    const prochain = restants.length ? Math.min(...restants) : null
+    const prochainIso = prochain ? new Date(prochain).toISOString() : null
+    const codes = state.map(p => `${nomCompte(p)} HTTP ${p.lastHttp ?? '—'}`).join(', ')
+    return {
+      ok: false, status: 503, exhausted: true, prochainEssaiAt: prochain, codes,
+      message: `tous les fournisseurs sont épuisés — ${pieces.join(' ; ') || 'aucun fournisseur disponible'}${prochain ? ` · prochain essai à ${heureMinute(prochain)} (${prochainIso})` : ''} · codes : ${codes || 'aucun'} · bassin micro en attente, aucun repli sur le bassin payant`,
+    }
+  }
+
+  async function appelDirectionCompte(compte, modelDir, messages, options = {}) {
+    const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + compte.apiKey }
+    let maxTokens = Math.max(256, Number(options?.maxTokens ?? globalThis.process?.env?.IDLE_GATEWAY_MAX_TOKENS) || DEFAULT_MAX_TOKENS)
+    let relance = false
+    let aRaisonne = false
+    while (true) {
+      const body = { model: modelDir, messages, max_tokens: maxTokens }
+      if (typeof options?.session === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(options.session)) body.user = options.session
+      if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
+      let response
+      try {
+        response = await fetchImpl(completionsUrl(dir.baseUrl), {
+          method: 'POST', redirect: 'error', headers,
+          signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)),
+          body: JSON.stringify(body),
+        })
+      } catch (error) {
+        const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+        return { ok: false, http: null, short: timedOut ? 'délai dépassé' : 'erreur réseau', detail: '', cooldownMs: Math.min(MAX_COOLDOWN_MS, Math.round(compte.cooldownSeconds * 1000)) }
+      }
+      if (!response || !response.ok) {
+        const status = Number(response?.status) || 0
+        let raw = ''
+        try { raw = await response.text() } catch {}
+        let json = null
+        try { json = raw ? JSON.parse(raw) : null } catch {}
+        const detail = errorDetailFromBody(raw, json)
+        const hinted = retryDelayMs(response, json, now(), detail)
+        const short = status === 401 || status === 403 ? `HTTP ${status} (clé refusée)`
+          : status === 402 ? 'HTTP 402 (crédit épuisé)' : status === 429 ? 'HTTP 429 (quota épuisé)'
+          : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
+        return {
+          ok: false, http: status || null, short, detail, retryHintMs: hinted || null,
+          cooldownMs: hinted && hinted > 0 ? Math.min(hinted, MAX_COOLDOWN_MS) : Math.min(MAX_COOLDOWN_MS, Math.round(compte.cooldownSeconds * 1000)),
+        }
+      }
+      let raw = ''
+      let data = null
+      try { raw = await response.text(); data = JSON.parse(raw) } catch {
+        if (!relance) {
+          relance = true
+          const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
+          maxTokens = Math.max(next, maxTokens + 1)
+          continue
+        }
+        const why = `réponse illisible après relance (max_tokens ${maxTokens})`
+        return { ok: false, http: response?.status || null, short: why, detail: '', cooldownMs: Math.min(MAX_COOLDOWN_MS, Math.round(compte.cooldownSeconds * 1000)) }
+      }
+      if (!readContent(data)) {
+        const reasoned = Boolean(readReasoning(data))
+        if (reasoned) aRaisonne = true
+        const truncated = finishReason(data) === 'length'
+        if (!relance && (truncated || reasoned)) {
+          relance = true
+          const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
+          maxTokens = Math.max(next, maxTokens + 1)
+          continue
+        }
+        const why = aRaisonne
+          ? `raisonnement sans contenu final${relance ? ' après relance' : ''} (max_tokens ${maxTokens})`
+          : truncated ? `sortie tronquée sans contenu final (max_tokens ${maxTokens})` : 'réponse vide'
+        return { ok: false, http: response?.status || null, short: why, detail: '', cooldownMs: Math.min(MAX_COOLDOWN_MS, Math.round(compte.cooldownSeconds * 1000)) }
+      }
+      return { ok: true, data, http: response.status || 200, modeleRepondu: String(data?.model || modelDir), usage: data?.usage || null }
+    }
   }
 
   async function appelerDirection(messages, options = {}) {
     const modelDir = String(options?.model || '').trim() || dir?.model || ''
-    const cle = dir ? String(dir.cle || env?.[dir.cleEnv] || '').trim() : ''
     let dirFail = null
     if (!dir) {
       dirFail = { short: 'Bassin direction non configuré.', http: null, detail: '', cleAbsente: true }
-    } else if (!cle) {
+    } else if (!dir.comptes.some(c => c.apiKey)) {
       dirFail = { short: `Bassin direction indisponible : clé payante absente (${dir.cleEnv}).`, http: null, detail: '', cleAbsente: true }
       infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: null, ok: false, erreur: 'clé payante absente', at: now() })
+      infCompteEnregistrer(db, { fournisseur: dir.name, compte: 'principal', bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: null, ok: false, erreur: 'clé payante absente', at: now() })
     } else {
-      const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + cle }
-      let maxTokens = Math.max(256, Number(options?.maxTokens ?? globalThis.process?.env?.IDLE_GATEWAY_MAX_TOKENS) || DEFAULT_MAX_TOKENS)
-      let relance = false
-      let aRaisonne = false
-      while (true) {
-        const body = { model: modelDir, messages, max_tokens: maxTokens }
-        if (typeof options?.session === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(options.session)) body.user = options.session
-        if (Array.isArray(options?.tools) && options.tools.length) { body.tools = options.tools; if (options.tool_choice) body.tool_choice = options.tool_choice }
-        let response
-        try {
-          response = await fetchImpl(completionsUrl(dir.baseUrl), {
-            method: 'POST', redirect: 'error', headers,
-            signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)),
-            body: JSON.stringify(body),
-          })
-        } catch (error) {
-          const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
-          const short = timedOut ? 'délai dépassé' : 'erreur réseau'
-          const at = now()
-          infEnregistrer(db, 'direction', { at, ok: false })
-          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: null, ok: false, erreur: short, at })
-          dirFail = { short, http: null, detail: '', cleAbsente: false }
-          break
-        }
-        if (!response || !response.ok) {
-          const status = Number(response?.status) || 0
-          let raw = ''
-          try { raw = await response.text() } catch {}
-          let json = null
-          try { json = raw ? JSON.parse(raw) : null } catch {}
-          const detail = errorDetailFromBody(raw, json)
-          const short = status === 401 || status === 403 ? `HTTP ${status} (clé refusée)`
-            : status === 402 ? 'HTTP 402 (crédit épuisé)' : status === 429 ? 'HTTP 429 (quota épuisé)'
-            : status >= 500 ? `HTTP ${status} (erreur serveur)` : `HTTP ${status || '?'}`
-          const at = now()
-          infEnregistrer(db, 'direction', { at, ok: false })
-          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: status || null, ok: false, erreur: `${short}${detail ? ' — ' + detail : ''}`, at })
-          dirFail = { short, http: status || null, detail, cleAbsente: false }
-          break
-        }
-        let raw = ''
-        let data = null
-        try { raw = await response.text(); data = JSON.parse(raw) } catch {
-          if (!relance) {
-            relance = true
-            const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
-            maxTokens = Math.max(next, maxTokens + 1)
-            continue
-          }
-          const at = now()
-          infEnregistrer(db, 'direction', { at, ok: false })
-          const why = `réponse illisible après relance (max_tokens ${maxTokens})`
-          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: response?.status || null, ok: false, erreur: why, at })
-          dirFail = { short: why, http: response?.status || null, detail: '', cleAbsente: false }
-          break
-        }
-        if (!readContent(data)) {
-          const reasoned = Boolean(readReasoning(data))
-          if (reasoned) aRaisonne = true
-          const truncated = finishReason(data) === 'length'
-          if (!relance && (truncated || reasoned)) {
-            relance = true
-            const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
-            maxTokens = Math.max(next, maxTokens + 1)
-            continue
-          }
-          const at = now()
-          infEnregistrer(db, 'direction', { at, ok: false })
-          const why = aRaisonne
-            ? `raisonnement sans contenu final${relance ? ' après relance' : ''} (max_tokens ${maxTokens})`
-            : truncated ? `sortie tronquée sans contenu final (max_tokens ${maxTokens})` : 'réponse vide'
-          infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: response?.status || null, ok: false, erreur: why, at })
-          dirFail = { short: why, http: response?.status || null, detail: '', cleAbsente: false }
-          break
-        }
+      const nowD = now()
+      const avecCle = dir.comptes.filter(c => c.apiKey)
+      const eligible = avecCle.filter(c => c.coolUntil <= nowD)
+      const enRepos = avecCle.filter(c => c.coolUntil > nowD)
+      const echecs = []
+      for (const compte of eligible) {
+        const result = await appelDirectionCompte(compte, modelDir, messages, options)
         const at = now()
-        const cout = coutDirectionUsd(data?.usage, dir.prix)
-        infEnregistrer(db, 'direction', { at, ok: true, cout })
-        infMesureEnregistrer(db, { fournisseur: dir.name, bassin: 'direction', baseUrl: dir.baseUrl, modele: modelDir, http: response.status || 200, ok: true, modeleRepondu: String(data?.model || modelDir), at })
-        infEffectifEnregistrer(db, 'direction', { fournisseur: dir.name, modele: modelDir, at })
-        return Response.json({ ...data, model: `${dir.name}/${modelDir}` })
+        if (result.ok) {
+          const cout = coutDirectionUsd(result.data?.usage, dir.prix)
+          infEnregistrer(db, 'direction', { at, ok: true, cout })
+          infConsoEnregistrer(db, { bassin: 'direction', fournisseur: dir.name, compte: compte.account, modele: modelDir, usage: result.data?.usage || null, ok: true, at })
+          await enregistrerResultatCompte(compte, { ...result, modeleRepondu: String(result.data?.model || modelDir) }, { bassin: 'direction', at, modele: modelDir })
+          compte.lastReason = null
+          dirActiveAccount = compte.account
+          infEffectifEnregistrer(db, 'direction', { fournisseur: dir.name, modele: modelDir, compte: compte.account, at })
+          if (echecs.length || enRepos.length) {
+            const details = [...echecs.map(f => `${f.nomCompte} : ${f.short}`), ...enRepos.map(c => `${nomCompte(c)} : en repos (${c.lastReason || 'quota'})`)]
+            await writeDecisionJournal(db, { at, action: 'bascule_fournisseur', de: echecs[0]?.nom || enRepos[0]?.name || dir.name, vers: dir.name, compte: compte.account, http: result.http ?? null, raison: details.join(' ; ') })
+          }
+          return Response.json({ ...result.data, model: `${dir.name}/${modelDir}` })
+        }
+        infEnregistrer(db, 'direction', { at, ok: false })
+        await enregistrerResultatCompte(compte, result, { bassin: 'direction', at, modele: modelDir })
+        echecs.push({ nom: nomCompte(compte), nomCompte: nomCompte(compte), short: result.short, detail: result.detail, http: result.http, compte: compte.account })
+      }
+      if (echecs.length) {
+        const dernier = echecs[0]
+        dirFail = { short: dernier.short, http: dernier.http ?? null, detail: dernier.detail || '', cleAbsente: false, compte: dernier.compte, echecs }
+      } else {
+        const premier = enRepos[0]
+        const prochain = enRepos.length ? Math.min(...enRepos.map(c => c.coolUntil)) : null
+        dirFail = { short: premier?.lastReason || 'en repos', http: premier?.lastHttp ?? null, detail: '', cleAbsente: false, enRepos: true, prochainEssaiAt: prochain }
       }
     }
     if (state.length) {
+      const motif = `${dirFail.short}${dirFail.detail ? ' — ' + dirFail.detail : ''}${dirFail.echecs && dirFail.echecs.length > 1 ? ' ; ' + dirFail.echecs.slice(1).map(f => `${f.nomCompte} : ${f.short}`).join(' ; ') : ''}`
       const repli = await executerMicro(messages, { ...options, model: undefined }, {
         de: dir?.name || 'direction',
-        motif: `${dirFail.short}${dirFail.detail ? ' — ' + dirFail.detail : ''}`,
+        motif,
         bassinEffectif: 'direction',
       })
       if (repli.ok) return Response.json({ ...repli.data, model: repli.model })
-      return Response.json({ error: { message: repli.message, type: 'providers_exhausted' } }, { status: 503 })
+      const prochain = repli.prochainEssaiAt || dirFail.prochainEssaiAt || null
+      return Response.json({ error: { message: repli.message, type: 'providers_exhausted', prochain_essai_at: prochain ? new Date(prochain).toISOString() : null } }, { status: 503, headers: prochain ? { 'x-next-attempt-at': String(prochain) } : {} })
     }
     if (dirFail.cleAbsente) {
       const msg = dir ? dirFail.short : 'Bassin direction non configuré.'
       return Response.json({ error: { message: msg, type: 'direction_indisponible' } }, { status: 503 })
     }
     const suffixe = dirFail.detail ? ' — ' + dirFail.detail : ''
-    return Response.json({ error: { message: `bassin direction (${modelDir}) : ${dirFail.short}${suffixe}`, type: 'direction_error' } }, { status: 502 })
+    const prochain = dirFail.prochainEssaiAt ? ` · prochain essai à ${heureMinute(dirFail.prochainEssaiAt)} (${new Date(dirFail.prochainEssaiAt).toISOString()})` : ''
+    return Response.json({ error: { message: `bassin direction (${modelDir}) : ${dirFail.short}${suffixe}${prochain}`, type: 'direction_error' } }, { status: 502 })
   }
 
   async function appelerMicro(messages, options = {}) {
     const res = await executerMicro(messages, options)
     if (res.ok) return Response.json({ ...res.data, model: res.model })
-    return Response.json({ error: { message: res.message, type: 'providers_exhausted' } }, { status: 503 })
+    const prochain = res.prochainEssaiAt || null
+    return Response.json(
+      { error: { message: res.message, type: 'providers_exhausted', prochain_essai_at: prochain ? new Date(prochain).toISOString() : null } },
+      { status: 503, headers: prochain ? { 'x-next-attempt-at': String(prochain) } : {} },
+    )
   }
 
   async function infosAgent(id) {
@@ -763,29 +1132,104 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     const nowMs = now()
     const couts = infLireBassins(db)
     const mesures = infMesuresLire(db)
+    const mesuresComptes = infComptesLire(db)
     const effectifs = infEffectifsLire(db)
     const vueMesure = nom => {
       const m = nom ? mesures[nom] : null
-      return m ? { ok: m.ok, http: m.http ?? null, at: m.at, modele: m.modele || null, modele_repondu: m.modele_repondu || null, erreur: m.erreur || '' } : null
+      return m ? { ok: m.ok, http: m.http ?? null, at: m.at, modele: m.modele || null, modele_repondu: m.modele_repondu || null, erreur: m.erreur || '', retry_until: m.retry_until ?? null, prochain_essai_at: m.prochain_essai_at ?? m.retry_until ?? null } : null
+    }
+    const vueCompte = p => {
+      const m = mesuresComptes[p.accountKey || `${p.name}::${p.account || 'principal'}`] || null
+      const cooling = p.coolUntil > nowMs
+      return {
+        name: p.name, nom: p.name, compte: p.account || 'principal', libelle: p.accountLabel || null, modele: p.model,
+        cooling, cooldownUntil: p.coolUntil || null, retry_until: p.coolUntil || null,
+        prochain_essai_at: cooling ? p.coolUntil : null, prochain_essai_iso: cooling ? new Date(p.coolUntil).toISOString() : null,
+        lastReason: p.lastReason || null, http: p.lastHttp ?? m?.http ?? null,
+        ok: m ? m.ok : null, at: m?.at ?? p.lastAt ?? null,
+        erreur: p.lastReason || m?.erreur || '',
+        mesure: m ? { ok: m.ok, http: m.http ?? null, at: m.at, modele: m.modele || null, modele_repondu: m.modele_repondu || null, erreur: m.erreur || '', retry_until: m.retry_until ?? null, prochain_essai_at: m.prochain_essai_at ?? m.retry_until ?? null } : vueMesure(p.name),
+      }
+    }
+    const providers = state.map(p => ({ ...vueCompte(p), model: p.model }))
+    const groupes = new Map()
+    for (const p of state) {
+      if (!groupes.has(p.name)) groupes.set(p.name, { nom: p.name, fournisseur: p.name, comptes: [] })
+      groupes.get(p.name).comptes.push(vueCompte(p))
+    }
+    const fournisseurs = [...groupes.values()].map(g => {
+      const enRepos = g.comptes.length > 0 && g.comptes.every(c => c.cooling)
+      const eligible = g.comptes.some(c => !c.cooling)
+      const prochain = enRepos ? Math.min(...g.comptes.map(c => c.cooldownUntil).filter(Boolean)) : null
+      const httpDernier = [...g.comptes].reverse().find(c => c.http != null)?.http ?? vueMesure(g.nom)?.http ?? null
+      return {
+        ...g, bassin: 'micro', disponible: eligible, en_repos: enRepos,
+        prochain_essai_at: prochain, prochain_essai_iso: prochain ? new Date(prochain).toISOString() : null,
+        http: httpDernier,
+        codes: g.comptes.map(c => ({ compte: c.compte, http: c.http, ok: c.ok, erreur: c.erreur || '', at: c.at, prochain_essai_at: c.prochain_essai_at })),
+        mesure: vueMesure(g.nom),
+      }
+    })
+    const dirComptes = dir ? dir.comptes.filter(c => c.apiKey).map(c => ({ ...vueCompte(c), cle_configuree: Boolean(c.apiKey) })) : []
+    const dirEnRepos = dirComptes.length > 0 && dirComptes.every(c => c.cooling)
+    const dirEligible = dirComptes.some(c => !c.cooling)
+    const dirProchain = dirEnRepos ? Math.min(...dirComptes.map(c => c.cooldownUntil).filter(Boolean)) : null
+    const dirMesure = vueMesure(dir?.name)
+    const dirHttp = [...dirComptes].reverse().find(c => c.http != null)?.http ?? dirMesure?.http ?? null
+    const directionVue = {
+      disponible: dirComptes.length > 0, fournisseur: dir?.name || null, modele: dir?.model || null,
+      modele_effectif: effectifs.direction?.modele || dir?.model || null, compte_effectif: effectifs.direction?.compte || dirActiveAccount || null,
+      libelle: dir?.libelle || null, base_url: dir?.baseUrl || null, prix: dir?.prix || null, modele_servi: dir?.modele_servi || null, source: dir?.source || null,
+      cle_env: dir?.cleEnv || 'DEEPSEEK_API_KEY', appels: Number(couts.direction?.appels) || 0, cout_usd: Number(couts.direction?.cout_usd) || 0,
+      mesure: dirMesure,
+      disponible_maintenant: dirEligible, en_repos: dirEnRepos, prochain_essai_at: dirProchain,
+      prochain_essai_iso: dirProchain ? new Date(dirProchain).toISOString() : null,
+      retry_until: dirProchain, http: dirHttp,
+      comptes: dirComptes.map(c => ({ compte: c.compte, libelle: c.libelle, cle_configuree: c.cle_configuree, cooling: c.cooling, http: c.http, ok: c.ok, lastReason: c.lastReason, prochain_essai_at: c.prochain_essai_at, prochain_essai_iso: c.prochain_essai_iso, retry_until: c.retry_until, at: c.at })),
+      codes: dirComptes.map(c => ({ compte: c.compte, http: c.http, ok: c.ok, erreur: c.lastReason || '', at: c.at, prochain_essai_at: c.prochain_essai_at })),
+    }
+    const microComptes = [...groupes.values()].flatMap(g => g.comptes)
+    const microEnAttente = !state.length || microComptes.every(c => c.cooling)
+    const microEnReposNoms = [...groupes.values()].filter(g => g.comptes.length && g.comptes.every(c => c.cooling)).map(g => g.nom)
+    const microProchain = microEnAttente && state.length ? Math.min(...state.map(p => p.coolUntil).filter(Boolean)) : null
+    const tousComptes = [...state.map(p => ({ ...vueCompte(p), bassin: 'micro', avec_cle: true })), ...dirComptes.map(c => ({ ...c, bassin: 'direction', avec_cle: true }))]
+    const aucunDisponible = tousComptes.length > 0 && tousComptes.every(c => c.cooling)
+    const prochainGlobal = aucunDisponible ? Math.min(...tousComptes.map(c => c.cooldownUntil).filter(Boolean)) : null
+    const prochainIso = prochainGlobal ? new Date(prochainGlobal).toISOString() : null
+    const heureMinute = ms => {
+      const d = new Date(ms)
+      return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0')
+    }
+    const disponibilite = {
+      disponible: tousComptes.length > 0 && !aucunDisponible,
+      aucun_disponible: aucunDisponible,
+      prochain_essai_at: prochainGlobal,
+      prochain_essai_iso: prochainIso,
+      prochain_essai_heure: prochainGlobal ? heureMinute(prochainGlobal) : null,
+      message: aucunDisponible
+        ? `aucun fournisseur disponible — prochain essai à ${heureMinute(prochainGlobal)} (${prochainIso})`
+        : tousComptes.length ? 'fournisseur disponible' : 'aucun fournisseur configuré',
+      codes: [...new Set(tousComptes.map(c => c.name))].map(nom => {
+        const cs = tousComptes.filter(c => c.name === nom)
+        return { fournisseur: nom, codes: cs.map(c => ({ compte: c.compte, http: c.http, erreur: c.lastReason || c.erreur || '', prochain_essai_at: c.prochain_essai_at })) }
+      }),
     }
     return {
-      active,
-      providers: state.map(p => ({ name: p.name, model: p.model, cooling: p.coolUntil > nowMs, cooldownUntil: p.coolUntil || null, lastReason: p.lastReason || null, mesure: vueMesure(p.name) })),
-      allCooling: state.length > 0 && state.every(p => p.coolUntil > nowMs),
+      active, activeAccount, providers, fournisseurs, disponibilite,
+      allCooling: (state.length > 0 && state.every(p => p.coolUntil > nowMs)) || (state.length === 0 && dirComptes.length > 0 && dirComptes.every(c => c.cooling)),
+      prochaineDisponibiliteAt: prochainGlobal,
       bassins: {
-        direction: {
-          disponible: Boolean(dir && String(dir.cle || env?.[dir.cleEnv] || '').trim()), fournisseur: dir?.name || null, modele: dir?.model || null,
-          modele_effectif: effectifs.direction?.modele || dir?.model || null,
-          libelle: dir?.libelle || null, base_url: dir?.baseUrl || null, prix: dir?.prix || null, modele_servi: dir?.modele_servi || null, source: dir?.source || null,
-          cle_env: dir?.cleEnv || 'DEEPSEEK_API_KEY', appels: Number(couts.direction?.appels) || 0, cout_usd: Number(couts.direction?.cout_usd) || 0,
-          mesure: vueMesure(dir?.name),
-        },
+        direction: directionVue,
         micro: {
-          fournisseurs: state.map(p => p.name), en_repos: state.filter(p => p.coolUntil > nowMs).map(p => p.name),
-          en_attente: !state.length || state.every(p => p.coolUntil > nowMs),
+          fournisseurs: providerNames(), en_repos: microEnReposNoms,
+          en_attente: microEnAttente, disponible_maintenant: !microEnAttente,
+          prochain_essai_at: microProchain, prochain_essai_iso: microProchain ? new Date(microProchain).toISOString() : null,
           modele_effectif: effectifs.micro?.modele || state[0]?.model || null,
+          compte_effectif: effectifs.micro?.compte || activeAccount || null,
           appels_gratuits: Number(couts.micro?.appels) || 0, attentes: Number(couts.micro?.attentes) || 0,
-          mesures: Object.fromEntries(state.map(p => [p.name, vueMesure(p.name)])),
+          mesures: Object.fromEntries(providerNames().map(nom => [nom, vueMesure(nom)])),
+          comptes: microComptes,
+          codes: microComptes.map(c => ({ fournisseur: c.name, compte: c.compte, http: c.http, ok: c.ok, erreur: c.lastReason || c.erreur || '', at: c.at, prochain_essai_at: c.prochain_essai_at })),
         },
       },
     }
@@ -809,8 +1253,11 @@ export function createGatewayRuntime(options = {}) {
   let snapshot = { direction: null, micro: [], fournisseurs: [] }
   let dernierDetail = ''
   let pourOpenClaw = { direction: null, micro: [] }
+  let clesPourProfil = { direction: [], micro: new Map() }
   let effectifs = {}
-  let ciblesSonde = { direction: null, micro: [] }
+  let ciblesSonde = { comptes: [] }
+  let mesureDemarrageCache = null
+  let mesureEnCours = false
   const notifier = async () => { if (typeof options.onChange === 'function') { try { await options.onChange(runtime) } catch {} } }
 
   const ctx = { db, env, cfg, fetchImpl, now, timeoutMs }
@@ -825,6 +1272,32 @@ export function createGatewayRuntime(options = {}) {
     if (!db) return []
     await infAssurerTablesConsole(db)
     return (await infAll(db, 'SELECT * FROM ville_gateway_journal ORDER BY id DESC LIMIT ?', limit)).map(r => ({ ...r, ok: Number(r.ok) === 1 }))
+  }
+
+  async function comptesDirection(slug, cleEnv, dirCfgBrut) {
+    const comptes = []
+    const vus = new Set()
+    const ajouter = (cle, libelle = null, id = null) => {
+      const v = String(cle ?? '').trim()
+      if (!v || vus.has(v)) return
+      vus.add(v)
+      comptes.push({ cle: v, libelle: libelle || null, account: id || null })
+    }
+    for (const sourceCles of [dirCfgBrut?.comptes, dirCfgBrut?.accounts, dirCfgBrut?.cles, dirCfgBrut?.apiKeys]) {
+      if (!Array.isArray(sourceCles)) continue
+      for (const c of sourceCles) {
+        if (c == null) continue
+        if (typeof c === 'string') ajouter(c)
+        else ajouter(c.cle ?? c.apiKey ?? c.api_key ?? c.key, c.libelle ?? c.label ?? c.nom ?? null, c.id ?? c.account ?? c.compte ?? null)
+      }
+    }
+    if (dirCfgBrut?.cle) ajouter(dirCfgBrut.cle)
+    if (db) for (const c of await infCoffreLireCles(db, slug)) ajouter(c.cle, c.libelle, null)
+    for (const c of clesEnvMultiples(env, cleEnv)) ajouter(c)
+    return comptes.map((c, i) => ({
+      ...c, account: c.account || (comptes.length === 1 ? 'principal' : `compte-${i + 1}`),
+      libelle: c.libelle || (comptes.length > 1 ? `compte-${i + 1}` : null),
+    }))
   }
 
   async function construire() {
@@ -847,21 +1320,24 @@ export function createGatewayRuntime(options = {}) {
     const slugDefaut = infSlugify(dirCfg?.nom || 'deepseek')
     const baseDeepseek = payants.find(r => r.slug === slugDefaut) || payants.find(r => /deepseek/i.test(r.slug + ' ' + r.nom)) || (payants.length === 1 ? payants[0] : null)
     if (selDirRow) {
-      const cle = await infCoffreLireCle(db, selDirRow.slug)
+      const comptes = await comptesDirection(selDirRow.slug, cleEnvDefaut, dirCfg)
+      const cle = comptes[0]?.cle || ''
       direction = {
         nom: selDirRow.slug, libelle: selDirRow.nom, baseUrl: selDirRow.base_url,
-        model: infTexte(selDir?.modele || selDirRow.modele, 120) || selDirRow.modele, cleEnv: cleEnvDefaut, cle,
-        source: 'base', modele_servi: dirCfg?.modele_servi || null,
+        model: infTexte(selDir?.modele || selDirRow.modele, 120) || selDirRow.modele, cleEnv: cleEnvDefaut, cle, comptes,
+        source: cle ? 'base' : 'aucune', modele_servi: dirCfg?.modele_servi || null,
         prix_usd_par_million_tokens: { entree: selDirRow.prix_entree ?? 0.15, sortie: selDirRow.prix_sortie ?? 0.60, cache_hit: selDirRow.prix_cache ?? 0.003 },
       }
     } else if (dirCfg || baseDeepseek) {
-      const cleBase = baseDeepseek ? await infCoffreLireCle(db, baseDeepseek.slug) : ''
-      const cleEnv = String(env?.[cleEnvDefaut] || '').trim()
+      const slugDir = baseDeepseek?.slug || slugDefaut
+      const comptes = await comptesDirection(slugDir, cleEnvDefaut, dirCfg)
+      const cle = comptes[0]?.cle || ''
+      const cleVault = db && baseDeepseek ? (await infCoffreLireCles(db, slugDir).catch(() => [])).length > 0 : false
       direction = {
-        nom: baseDeepseek?.slug || slugDefaut, libelle: baseDeepseek?.nom || dirCfg?.libelle || 'DeepSeek officiel',
+        nom: slugDir, libelle: baseDeepseek?.nom || dirCfg?.libelle || 'DeepSeek officiel',
         baseUrl: baseDeepseek?.base_url || dirCfg?.baseUrl || 'https://api.deepseek.com',
         model: baseDeepseek?.modele || dirCfg?.model || 'deepseek-flash',
-        cleEnv, cle: cleBase || cleEnv, source: cleBase ? 'base' : cleEnv ? 'environnement' : 'aucune',
+        cleEnv: cleEnvDefaut, cle, comptes, source: cleVault ? 'base' : (clesEnvMultiples(env, cleEnvDefaut).length ? 'environnement' : 'aucune'),
         modele_servi: dirCfg?.modele_servi || null,
         prix_usd_par_million_tokens: baseDeepseek
           ? { entree: baseDeepseek.prix_entree ?? 0.15, sortie: baseDeepseek.prix_sortie ?? 0.60, cache_hit: baseDeepseek.prix_cache ?? 0.003 }
@@ -869,6 +1345,8 @@ export function createGatewayRuntime(options = {}) {
       }
     }
     let micro = []
+    const envProviders = providersFromEnv(env)
+    const nomsBase = new Set()
     if (libres.length) {
       const ordonnees = [...libres]
       if (selMicro?.fournisseur_id) {
@@ -876,38 +1354,90 @@ export function createGatewayRuntime(options = {}) {
       }
       for (let i = 0; i < ordonnees.length; i++) {
         const r = ordonnees[i]
-        const cle = await infCoffreLireCle(db, r.slug)
+        nomsBase.add(String(r.slug).toLowerCase())
         const modele = (i === 0 && selMicro?.modele ? infTexte(selMicro.modele, 120) : '') || r.modele
-        micro.push({ name: r.slug, baseUrl: r.base_url, model: modele, apiKey: cle, cooldownSeconds: Number(r.cooldown_seconds) > 0 ? Number(r.cooldown_seconds) : DEFAULT_COOLDOWN_SECONDS })
+        const cd = Number(r.cooldown_seconds) > 0 ? Number(r.cooldown_seconds) : DEFAULT_COOLDOWN_SECONDS
+        const vaultCles = db ? await infCoffreLireCles(db, r.slug).catch(() => []) : []
+        const envMemes = envProviders.filter(p => p.name.toLowerCase() === String(r.slug).toLowerCase())
+        const entrees = []
+        const vus = new Set()
+        const ajouter = (cle, libelle = null, id = null) => {
+          const v = String(cle ?? '').trim()
+          if (vus.has(v)) return
+          vus.add(v)
+          entrees.push({ cle: v, libelle: libelle || null, id: id || null })
+        }
+        for (const c of vaultCles) ajouter(c.cle, c.libelle, null)
+        for (const e of envMemes) ajouter(e.apiKey, e.accountLabel, e.account === 'principal' ? null : e.account)
+        if (!entrees.length) ajouter('')
+        for (let j = 0; j < entrees.length; j++) {
+          const e = entrees[j]
+          micro.push({
+            name: r.slug, baseUrl: r.base_url, model: modele, apiKey: e.cle, cooldownSeconds: cd,
+            account: entrees.length === 1 ? 'principal' : (e.id || `compte-${j + 1}`),
+            accountLabel: e.libelle || (entrees.length === 1 ? null : `compte-${j + 1}`),
+          })
+        }
       }
-    } else {
-      // Aucun fournisseur gratuit en base : la rotation de l'environnement reste active,
-      // même quand un fournisseur payant (DeepSeek migré) est enregistré en base.
-      micro = providersFromEnv(env)
     }
-    source = rowsPourChoix.length ? 'base' : (providersFromEnv(env).length ? 'environnement' : 'aucun')
+    // Tous les comptes gratuits configurés dans l'environnement, y compris ceux absents de la base.
+    for (const p of envProviders) {
+      if (nomsBase.has(p.name.toLowerCase())) continue
+      micro.push({ ...p })
+      nomsBase.add(p.name.toLowerCase())
+    }
+    source = rowsPourChoix.length ? 'base' : (envProviders.length ? 'environnement' : 'aucun')
     if (source === 'aucun' && direction?.cle) source = 'environnement'
     routeInference = source !== 'aucun'
     actif = (micro.length || direction) ? createProviderGateway({ providers: micro, db, fetchImpl, now, timeoutMs, config: cfg, env: { ...env }, direction }) : null
     effectifs = infEffectifsLire(db)
-    ciblesSonde = {
-      direction: direction ? { nom: direction.nom, baseUrl: direction.baseUrl, modele: direction.model, cle: String(direction.cle || env?.[direction.cleEnv] || '').trim(), libelle: direction.libelle } : null,
-      micro: micro.map(p => ({ nom: p.name, baseUrl: p.baseUrl, modele: p.model, cle: p.apiKey || '' })),
+    const comptesSonde = []
+    if (direction) {
+      const liste = direction.comptes.length ? direction.comptes : [{ cle: '', account: 'principal' }]
+      for (const c of liste) comptesSonde.push({
+        nom: direction.nom, compte: c.account || 'principal', libelle: c.libelle || null, bassin: 'direction',
+        baseUrl: direction.baseUrl, modele: direction.model, cle: String(c.cle || '').trim(), accountKey: `${direction.nom}::${c.account || 'principal'}`,
+      })
     }
+    for (const p of micro) comptesSonde.push({
+      nom: p.name, compte: p.account || 'principal', libelle: p.accountLabel || null, bassin: 'micro',
+      baseUrl: p.baseUrl, modele: p.model, cle: String(p.apiKey || '').trim(), accountKey: p.accountKey || `${p.name}::${p.account || 'principal'}`,
+    })
+    ciblesSonde = { comptes: comptesSonde }
     snapshot = {
       direction,
-      micro: micro.map(p => ({ name: p.name, model: p.model, baseUrl: p.baseUrl, cooldownSeconds: p.cooldownSeconds, cle_configuree: Boolean(p.apiKey) })),
+      micro: micro.map(p => ({ name: p.name, account: p.account || 'principal', accountLabel: p.accountLabel || null, model: p.model, baseUrl: p.baseUrl, cooldownSeconds: p.cooldownSeconds, cle_configuree: Boolean(p.apiKey), apiKey: p.apiKey || '' })),
       fournisseurs: rows,
     }
-    // Fournisseurs réels transmis au profil OpenClaw : direction (payant) et rotation micro (gratuit).
+    // Fournisseurs réels transmis au profil OpenClaw : un fournisseur par nom, compte effectif choisi
+    // parmi ceux mesurés (le compte qui répond devient le primaire mesuré).
+    const vusPourProfil = new Set()
+    const microProfil = []
+    for (const p of micro) {
+      if (vusPourProfil.has(p.name) || !p.baseUrl || !p.model) continue
+      vusPourProfil.add(p.name)
+      const tousComptes = micro.filter(x => x.name === p.name)
+      const eff = effectifs?.micro?.fournisseur === p.name ? effectifs.micro.compte : null
+      const choisi = (eff && tousComptes.find(x => (x.account || 'principal') === eff)) || tousComptes[0]
+      microProfil.push({ nom: p.name, baseUrl: p.baseUrl, modele: p.model, cle: choisi?.apiKey || '', compte: choisi?.account || 'principal', comptes: tousComptes.length })
+    }
+    clesPourProfil = {
+      direction: direction ? direction.comptes.filter(c => c.cle).map(c => ({ compte: c.account || 'principal', cle: c.cle })) : [],
+      micro: new Map(microProfil.map(p => [p.nom, micro.filter(x => x.name === p.nom).map(x => ({ compte: x.account || 'principal', cle: x.apiKey || '' }))])),
+    }
     pourOpenClaw = {
-      direction: direction && direction.cle ? { nom: direction.nom, libelle: direction.libelle, baseUrl: direction.baseUrl, modele: direction.model, cle: direction.cle, source: direction.source || 'aucune' } : null,
-      micro: micro.filter(p => p.baseUrl && p.model).map(p => ({ nom: p.name, baseUrl: p.baseUrl, modele: p.model, cle: p.apiKey || '' })),
+      direction: direction && direction.comptes.some(c => c.cle) ? {
+        nom: direction.nom, libelle: direction.libelle, baseUrl: direction.baseUrl, modele: direction.model,
+        cle: (direction.comptes.find(c => (c.account || 'principal') === (effectifs?.direction?.compte || direction.comptes[0]?.account)) || direction.comptes[0]).cle,
+        source: direction.source || 'aucune', comptes: direction.comptes.length,
+      } : null,
+      micro: microProfil,
     }
     generation++
     dernierRechargement = now()
-    const dirTxt = direction ? `${direction.nom} / ${direction.model}${direction.cle ? '' : ' (clé absente)'}` : 'aucune'
-    const microTxt = micro.length ? micro.map(p => p.name).join(' → ') : 'aucun fournisseur gratuit'
+    const nbComptes = direction ? direction.comptes.filter(c => c.cle).length : 0
+    const dirTxt = direction ? `${direction.nom} / ${direction.model}${nbComptes ? ` (${nbComptes} compte${nbComptes > 1 ? 's' : ''})` : ' (clé absente)'}` : 'aucune'
+    const microTxt = micro.length ? `${[...new Set(micro.map(p => p.name))].join(' → ')}${micro.length > [...new Set(micro.map(p => p.name))].length ? ` (${micro.length} comptes)` : ''}` : 'aucun fournisseur gratuit'
     dernierDetail = `Direction : ${dirTxt} · Micro : ${microTxt} · Source : ${source}.`
   }
 
@@ -918,6 +1448,14 @@ export function createGatewayRuntime(options = {}) {
     return await etat()
   }
   async function restart(auteur = 'proprietaire') {
+    // Redémarrage manuel : les petits repos configuraux sont relâchés pour permettre un test
+    // immédiat ; les longs Retry-After datés restent respectés (jamais rejoués avant l'heure).
+    if (db && infMesuresTable(db)) {
+      try {
+        db.prepare('UPDATE ville_inference_comptes SET retry_until=NULL, prochain_essai_at=NULL WHERE COALESCE(retry_hint,0)=0').run()
+      } catch {}
+      mesureDemarrageCache = null
+    }
     await construire()
     await notifier()
     const detail = `Gateway redémarrée (génération ${generation}) · ${dernierDetail}`
@@ -931,15 +1469,42 @@ export function createGatewayRuntime(options = {}) {
     if (actif) return actif(profile, messages, opts)
     return Response.json({ error: { message: 'Aucun fournisseur configuré : ajoutez une clé dans Paramètres → Fournisseurs et clés.', type: 'aucun_fournisseur' } }, { status: 503 })
   }
+  function consommationEtat() {
+    const conso = { ...DEFAULT_CONSOMMATION, ...(cfg?.consommation && typeof cfg.consommation === 'object' ? cfg.consommation : {}) }
+    const fenetreMs = Math.max(1, Number(conso.fenetre_heures) || 24) * 3600000
+    const at = now()
+    const lu = infConsoLire(db, { depuis: at - fenetreMs, jusqu: at })
+    const budget = Math.max(0, Number(conso.budget_jetons) || 0)
+    const ratio = budget > 0 ? lu.jetons / budget : 0
+    const seuil = Number.isFinite(Number(conso.seuil_serre)) ? Number(conso.seuil_serre) : 0.8
+    const st = actif?.status?.() || { disponibilite: { disponible: false, aucun_disponible: false, prochain_essai_at: null } }
+    const aucun = st.disponibilite?.aucun_disponible === true
+    const disponible = st.disponibilite?.disponible !== false
+    const serre = Boolean(aucun || !disponible || ratio >= seuil)
+    const prochain = st.disponibilite?.prochain_essai_at || null
+    return {
+      ok: true, at, fenetre_heures: Number(conso.fenetre_heures) || 24, budget_jetons: budget,
+      jetons_utilises: lu.jetons, jetons_restants: Math.max(0, budget - lu.jetons), ratio,
+      appels: lu.appels, appels_avec_usage: lu.appels_avec_usage, par_bassin: lu.par_bassin,
+      seuil_serre: seuil, serre, source: 'mesure',
+      prochain_essai_at: prochain, prochain_essai_iso: prochain ? new Date(prochain).toISOString() : null,
+      disponibilite: st.disponibilite || null,
+      intervalle_base_ms: Math.max(1000, (Number(conso.intervalle_base_secondes) || 15) * 1000),
+      intervalle_max_ms: Math.max(1000, (Number(conso.intervalle_max_secondes) || 3600) * 1000),
+      cache_decisions_secondes: Math.max(0, Number(conso.cache_decisions_secondes) || 0),
+    }
+  }
+
   gateway.status = () => {
     const base = actif?.status?.() || {
       active: null, providers: [], allCooling: false,
+      disponibilite: { disponible: false, aucun_disponible: false, prochain_essai_at: null, message: 'aucun fournisseur configuré', codes: [] },
       bassins: {
         direction: { disponible: false, fournisseur: null, modele: null, libelle: null, base_url: null, prix: null, modele_servi: null, source: null, cle_env: 'DEEPSEEK_API_KEY', appels: 0, cout_usd: 0 },
         micro: { fournisseurs: [], en_repos: [], en_attente: true, appels_gratuits: 0, attentes: 0 },
       },
     }
-    return { ...base, runtime: { generation, source, actif: Boolean(actif) && routeInference, route_inference: routeInference, dernier_rechargement: dernierRechargement } }
+    return { ...base, consommation: consommationEtat(), runtime: { generation, source, actif: Boolean(actif) && routeInference, route_inference: routeInference, dernier_rechargement: dernierRechargement } }
   }
 
   async function etat() {
@@ -949,12 +1514,18 @@ export function createGatewayRuntime(options = {}) {
     return {
       ok: true, at: now(), generation, source, actif: Boolean(actif) && routeInference, route_inference: routeInference,
       mode: routeInference ? 'bassins' : (legacy ? 'secours' : 'aucun'), dernier_rechargement: dernierRechargement,
+      consommation: st.consommation || consommationEtat(),
+      disponibilite: st.disponibilite || null,
       resume: {
         direction: dir ? {
           nom: dir.libelle || dir.nom, slug: dir.nom, modele: dir.model, modele_effectif: st.bassins?.direction?.modele_effectif || dir.model, base_url: dir.baseUrl, disponible: Boolean(st.bassins?.direction?.disponible),
           source: dir.source || null, cle_env: dir.cleEnv || 'DEEPSEEK_API_KEY', modele_servi: dir.modele_servi || null,
           prix: dir.prix_usd_par_million_tokens || null, appels: Number(st.bassins?.direction?.appels) || 0, cout_usd: Number(st.bassins?.direction?.cout_usd) || 0,
           mesure: st.bassins?.direction?.mesure || null,
+          comptes: st.bassins?.direction?.comptes || [], codes: st.bassins?.direction?.codes || [],
+          disponible_maintenant: st.bassins?.direction?.disponible_maintenant ?? null,
+          prochain_essai_at: st.bassins?.direction?.prochain_essai_at ?? null, prochain_essai_iso: st.bassins?.direction?.prochain_essai_iso ?? null,
+          compte_effectif: st.bassins?.direction?.compte_effectif ?? null,
         } : null,
         micro: {
           fournisseurs: Array.isArray(st.bassins?.micro?.fournisseurs) ? st.bassins.micro.fournisseurs : [],
@@ -962,55 +1533,121 @@ export function createGatewayRuntime(options = {}) {
           en_attente: st.bassins?.micro?.en_attente !== false,
           modele_effectif: st.bassins?.micro?.modele_effectif || null,
           appels_gratuits: Number(st.bassins?.micro?.appels_gratuits) || 0, attentes: Number(st.bassins?.micro?.attentes) || 0,
+          compte_effectif: st.bassins?.micro?.compte_effectif ?? null,
+          prochain_essai_at: st.bassins?.micro?.prochain_essai_at ?? null,
+          comptes: st.bassins?.micro?.comptes || [], codes: st.bassins?.micro?.codes || [],
         },
       },
       gateway: st, journal,
     }
   }
 
-  // Sonde réelle de chaque fournisseur au moment du démarrage/redémarrage : enregistre le code HTTP
-  // et le modèle répondu, puis fixe le modèle effectif du bassin sur le premier qui répond.
-  async function mesurerFournisseurs({ auteur = 'sonde' } = {}) {
+  // Sonde réelle de chaque compte fournisseur au démarrage (une seule fois par démarrage) :
+  // enregistre le code HTTP, le modèle répondu et le prochain essai daté. Un compte déjà en
+  // repos (Retry-After long persisté) n'est PAS rappelé avant son échéance.
+  async function mesurerFournisseurs({ auteur = 'sonde', force = false } = {}) {
     await infAssurerTablesConsole(db)
-    const at = now()
-    const resultats = []
-    const sonder = async (cible, bassin) => {
-      if (!cible || !cible.baseUrl || !cible.modele) return null
-      if (bassin === 'direction' && !cible.cle) {
-        infMesureEnregistrer(db, { fournisseur: cible.nom, bassin, baseUrl: cible.baseUrl, modele: cible.modele, http: null, ok: false, erreur: 'clé payante absente', at })
-        const r = { fournisseur: cible.nom, bassin, ok: false, http: null, modele: cible.modele, erreur: 'clé payante absente' }
-        resultats.push(r)
-        return r
+    if (auteur === 'demarrage' && !force && mesureDemarrageCache) return { ...mesureDemarrageCache, deja_mesure: true }
+    if (mesureEnCours) return { ok: true, at: now(), mesures: [], effectifs: JSON.parse(JSON.stringify(effectifs)), en_cours: true }
+    mesureEnCours = true
+    try {
+      const at = now()
+      const cooldownDefaut = Math.max(1, Number(cfg?.bassins?.micro?.cooldown_seconds ?? DEFAULT_COOLDOWN_SECONDS) || DEFAULT_COOLDOWN_SECONDS)
+      const resultats = []
+      const sonder = async (cible) => {
+        if (!cible || !cible.baseUrl || !cible.modele) return null
+        const bassin = cible.bassin || 'micro'
+        const compte = cible.compte || 'principal'
+        const accountKey = cible.accountKey || `${cible.nom}::${compte}`
+        const label = compte !== 'principal' ? `${cible.nom} (${compte})` : cible.nom
+        if (bassin === 'direction' && !cible.cle) {
+          infMesureEnregistrer(db, { fournisseur: cible.nom, bassin, baseUrl: cible.baseUrl, modele: cible.modele, http: null, ok: false, erreur: 'clé payante absente', at })
+          infCompteEnregistrer(db, { fournisseur: cible.nom, compte, bassin, baseUrl: cible.baseUrl, modele: cible.modele, http: null, ok: false, erreur: 'clé payante absente', at })
+          const r = { fournisseur: cible.nom, compte, accountKey, bassin, ok: false, http: null, modele: cible.modele, erreur: 'clé payante absente' }
+          resultats.push(r)
+          return r
+        }
+        const existant = infComptesLire(db)[accountKey] || null
+        if (existant && Number(existant.retry_until) > at) {
+          const prochain = Number(existant.retry_until)
+          const r = {
+            fournisseur: cible.nom, compte, accountKey, bassin, ok: false, http: existant.http ?? null,
+            modele: cible.modele, modele_repondu: existant.modele_repondu || null,
+            erreur: existant.erreur || 'en repos', en_repos: true, sonde: false,
+            prochain_essai_at: prochain, prochain_essai_iso: new Date(prochain).toISOString(),
+          }
+          resultats.push(r)
+          return r
+        }
+        let r = await infAppelCourt({ baseUrl: cible.baseUrl, modele: cible.modele, cle: cible.cle, fetchImpl, timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000), maxTokens: 256 })
+        // Un modèle à raisonnement peut rendre HTTP 200 avec un contenu vide sur un budget court :
+        // on retente une fois plus large avant de conclure à un échec de réponse.
+        if (!r.ok && Number(r.http) === 200 && /vide|illisible/i.test(String(r.erreur || ''))) {
+          r = await infAppelCourt({ baseUrl: cible.baseUrl, modele: cible.modele, cle: cible.cle, fetchImpl, timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000), maxTokens: 2048 })
+        }
+        let retryUntil = null
+        let erreurShort = ''
+        if (!r.ok) {
+          const hinted = Number(r.retryDelayMs) > 0 ? Number(r.retryDelayMs) : null
+          const cooldownMs = Math.min(MAX_COOLDOWN_MS, hinted || Math.round(cooldownDefaut * 1000))
+          retryUntil = at + cooldownMs
+          const codeHttp = Number(r.http)
+          const base = r.erreur ? String(r.erreur).replace(/^HTTP (\d+)\s*—\s*/, '') : ''
+          erreurShort = Number.isFinite(codeHttp) && codeHttp > 0
+            ? (codeHttp === 401 || codeHttp === 403 ? `HTTP ${codeHttp} (clé refusée)`
+              : codeHttp === 402 ? 'HTTP 402 (crédit épuisé)'
+              : codeHttp === 429 ? 'HTTP 429 (quota épuisé)'
+              : codeHttp >= 500 ? `HTTP ${codeHttp} (erreur serveur)` : `HTTP ${codeHttp}`)
+              + (base ? ` — ${base.slice(0, 160)}` : '')
+            : (r.erreur || 'échec')
+        }
+        const mesure = {
+          fournisseur: cible.nom, compte, accountKey, bassin, ok: Boolean(r.ok), http: r.http ?? null,
+          modele: cible.modele, modele_repondu: r.modele || null, erreur: r.ok ? '' : erreurShort,
+          ...(retryUntil ? { prochain_essai_at: retryUntil, prochain_essai_iso: new Date(retryUntil).toISOString(), retry_after_ms: r.retryDelayMs || null } : {}),
+        }
+        infMesureEnregistrer(db, { fournisseur: cible.nom, bassin, baseUrl: cible.baseUrl, modele: cible.modele, http: r.http ?? null, ok: Boolean(r.ok), modeleRepondu: r.modele || null, erreur: mesure.erreur, retryUntil, prochainEssaiAt: retryUntil, at })
+        infCompteEnregistrer(db, { fournisseur: cible.nom, compte, bassin, baseUrl: cible.baseUrl, modele: cible.modele, http: r.http ?? null, ok: Boolean(r.ok), modeleRepondu: r.modele || null, erreur: mesure.erreur, retryUntil, prochainEssaiAt: retryUntil, retryHint: Boolean(r.retryDelayMs), at })
+        if (r.ok) infConsoEnregistrer(db, { bassin, fournisseur: cible.nom, compte, modele: cible.modele, usage: r.usage || null, ok: true, at })
+        else if (retryUntil) {
+          await writeDecisionJournal(db, {
+            at, action: 'repos_fournisseur', de: bassin === 'direction' ? cible.nom : null, vers: cible.nom,
+            compte, http: r.http ?? null, prochainEssaiAt: retryUntil,
+            raison: `mesure : ${r.erreur || 'échec'}${r.retryDelayMs ? `, Retry-After ${Math.round(Number(r.retryDelayMs) / 1000)} s` : ''}, prochain essai le ${new Date(retryUntil).toISOString()}`,
+          })
+        }
+        resultats.push(mesure)
+        return mesure
       }
-      let r = await infAppelCourt({ baseUrl: cible.baseUrl, modele: cible.modele, cle: cible.cle, fetchImpl, timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000), maxTokens: 256 })
-      // Un modèle à raisonnement peut rendre HTTP 200 avec un contenu vide sur un budget court :
-      // on retente une fois plus large avant de conclure à un échec de réponse.
-      if (!r.ok && Number(r.http) === 200 && /vide|illisible/i.test(String(r.erreur || ''))) {
-        r = await infAppelCourt({ baseUrl: cible.baseUrl, modele: cible.modele, cle: cible.cle, fetchImpl, timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000), maxTokens: 2048 })
+      const mesures = []
+      for (const cible of ciblesSonde.comptes || []) {
+        const m = await sonder(cible)
+        if (m) mesures.push(m)
       }
-      const mesure = { fournisseur: cible.nom, bassin, ok: Boolean(r.ok), http: r.http ?? null, modele: cible.modele, modele_repondu: r.modele || null, erreur: r.ok ? '' : (r.erreur || 'échec') }
-      infMesureEnregistrer(db, { ...mesure, baseUrl: cible.baseUrl, at })
-      resultats.push(mesure)
-      return mesure
-    }
-    const mesures = []
-    const dirMesure = await sonder(ciblesSonde.direction, 'direction')
-    if (dirMesure) mesures.push(dirMesure)
-    for (const cible of ciblesSonde.micro) {
-      const m = await sonder(cible, 'micro')
-      if (m) mesures.push(m)
-    }
-    const repond = m => Boolean(m && (m.ok || (Number(m.http) >= 200 && Number(m.http) < 300)))
-    const premierOk = (bassin) => mesures.find(m => m.bassin === bassin && repond(m)) || null
-    const dirOk = repond(dirMesure) ? dirMesure : (premierOk('direction') || premierOk('micro'))
-    if (dirOk) infEffectifEnregistrer(db, 'direction', { fournisseur: dirOk.fournisseur, modele: dirOk.modele, at })
-    const microOk = premierOk('micro')
-    if (microOk) infEffectifEnregistrer(db, 'micro', { fournisseur: microOk.fournisseur, modele: microOk.modele, at })
-    effectifs = infEffectifsLire(db)
-    const resume = mesures.map(m => `${m.fournisseur} : ${m.ok ? 'HTTP ' + (m.http || 200) : (m.http ? 'HTTP ' + m.http : (m.erreur || 'échec'))}`).join(' · ')
-    await journaliser('mesure_fournisseurs', resume || 'aucun fournisseur à mesurer', mesures.some(m => m.ok), auteur)
-    await notifier()
-    return { ok: true, at, mesures, effectifs: JSON.parse(JSON.stringify(effectifs)) }
+      const repond = m => Boolean(m && (m.ok || (Number(m.http) >= 200 && Number(m.http) < 300)))
+      const premierOk = (bassin) => mesures.find(m => m.bassin === bassin && repond(m)) || null
+      const dirOk = premierOk('direction') || premierOk('micro')
+      if (dirOk) infEffectifEnregistrer(db, 'direction', { fournisseur: dirOk.fournisseur, modele: dirOk.modele, compte: dirOk.compte || 'principal', at })
+      const microOk = premierOk('micro')
+      if (microOk) infEffectifEnregistrer(db, 'micro', { fournisseur: microOk.fournisseur, modele: microOk.modele, compte: microOk.compte || 'principal', at })
+      effectifs = infEffectifsLire(db)
+      // Recharger le gateway avec les cooldowns persistés : aucun compte en repos n'est cogné
+      // par un appel applicatif tant que son prochain essai daté n'est pas atteint.
+      await construire()
+      effectifs = infEffectifsLire(db)
+      const resume = mesures.map(m => {
+        const label = m.compte && m.compte !== 'principal' ? `${m.fournisseur} (${m.compte})` : m.fournisseur
+        const code = m.ok ? 'HTTP ' + (m.http || 200) : (m.http ? 'HTTP ' + m.http : (m.erreur || 'échec'))
+        if (m.en_repos && m.prochain_essai_iso) return `${label} : ${code} (en repos, prochain essai ${m.prochain_essai_iso})`
+        if (m.prochain_essai_iso && !m.ok) return `${label} : ${code} (prochain essai ${m.prochain_essai_iso})`
+        return `${label} : ${code}`
+      }).join(' · ')
+      await journaliser('mesure_fournisseurs', resume || 'aucun fournisseur à mesurer', mesures.some(m => m.ok), auteur)
+      await notifier()
+      const out = { ok: true, at, mesures, effectifs: JSON.parse(JSON.stringify(effectifs)), disponibilite: gateway.status().disponibilite }
+      if (auteur === 'demarrage') mesureDemarrageCache = out
+      return out
+    } finally { mesureEnCours = false }
   }
 
   function aDesFournisseurs() { return routeInference }
@@ -1031,18 +1668,47 @@ export function createGatewayRuntime(options = {}) {
       const nu = infModeleNu(brut)
       const b = bassin === 'direction' || bassin === 'micro' ? bassin : 'micro'
       if (!nu) return false
-      const fournisseur = effectifs?.[b]?.fournisseur || (b === 'direction' ? snapshot.direction?.nom : snapshot.micro?.[0]?.name) || 'modele'
-      infEffectifEnregistrer(db, b, { fournisseur, modele: nu, at: now() })
+      let fournisseur = effectifs?.[b]?.fournisseur || (b === 'direction' ? snapshot.direction?.nom : snapshot.micro?.[0]?.name) || 'modele'
+      let compte = effectifs?.[b]?.compte || null
+      const prefixe = String(brut).match(/^(?:micro_)?([a-z0-9-]+)\//i)?.[1] || null
+      if (prefixe) {
+        const noms = new Set([...(snapshot.micro || []).map(p => p.name), snapshot.direction?.nom].filter(Boolean).map(x => String(x).toLowerCase()))
+        if (noms.has(prefixe.toLowerCase())) fournisseur = prefixe
+      }
+      infEffectifEnregistrer(db, b, { fournisseur, modele: nu, compte, at: now() })
       effectifs = infEffectifsLire(db)
       return true
     },
     mesurerFournisseurs,
+    etatConsommation: consommationEtat,
+    consommationEtat,
+    enregistrerConsommation({ bassin = null, fournisseur = null, compte = null, modele = null, usage = null, ok = true, at = null } = {}) {
+      infConsoEnregistrer(db, { bassin, fournisseur, compte, modele, usage, ok, at: at ?? now() })
+      return consommationEtat()
+    },
     openclawConfig() {
       const out = JSON.parse(JSON.stringify(pourOpenClaw))
       const mesures = infMesuresLire(db)
-      const attacher = (p, nom) => { if (p) p.mesure = mesures[nom] ? { ok: mesures[nom].ok, http: mesures[nom].http, at: mesures[nom].at, modele: mesures[nom].modele || null, modele_repondu: mesures[nom].modele_repondu || null, erreur: mesures[nom].erreur || '' } : null }
-      if (out.direction) attacher(out.direction, out.direction.nom)
-      for (const p of out.micro || []) attacher(p, p.nom)
+      const eff = infEffectifsLire(db)
+      const attacher = (p, nom) => {
+        if (!p) return
+        const m = mesures[nom]
+        p.mesure = m ? { ok: m.ok, http: m.http, at: m.at, modele: m.modele || null, modele_repondu: m.modele_repondu || null, erreur: m.erreur || '', retry_until: m.retry_until ?? null, prochain_essai_at: m.prochain_essai_at ?? m.retry_until ?? null } : null
+      }
+      if (out.direction) {
+        const compte = eff.direction?.fournisseur === out.direction.nom ? eff.direction.compte : null
+        const choix = (compte && clesPourProfil.direction.find(c => c.compte === compte)) || clesPourProfil.direction[0]
+        if (choix?.cle) out.direction.cle = choix.cle
+        out.direction.compte = choix?.compte || null
+        attacher(out.direction, out.direction.nom)
+      }
+      for (const p of out.micro || []) {
+        const effMicro = eff.micro?.fournisseur === p.nom ? eff.micro.compte : null
+        const choix = (effMicro && clesPourProfil.micro.get(p.nom)?.find(c => c.compte === effMicro)) || clesPourProfil.micro.get(p.nom)?.[0]
+        if (choix?.cle) p.cle = choix.cle
+        p.compte = choix?.compte || null
+        attacher(p, p.nom)
+      }
       return out
     },
     fournisseursVue: () => infRuntimeFournisseursVue(ctx),

@@ -223,6 +223,9 @@ function gatewayView(data) {
   if (g.ok === false) return `<p class="errline">${esc(dash(g.error || 'Gateway indisponible.'))}</p>`
   const d = g.resume?.direction || null
   const m = g.resume?.micro || null
+  const dispoInf = g.disponibilite || null
+  const consoInf = g.consommation || null
+  const fmtJetons = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString('fr-FR') : DASH
   const journal = Array.isArray(g.journal) ? g.journal.slice(0, 20) : []
   const reel = g.openclaw_reel || null
   const etat = g.actif ? 'active' : (g.mode === 'secours' ? 'mode secours (modèle local)' : 'sans fournisseur actif')
@@ -248,6 +251,8 @@ function gatewayView(data) {
       <small>Source : ${esc(dash(g.source === 'base' ? 'base (écran Paramètres)' : g.source === 'environnement' ? 'environnement' : 'aucune'))} · dernier rechargement ${esc(g.dernier_rechargement ? whenDash(g.dernier_rechargement) : DASH)}</small>
       <small>Direction : ${d ? `${esc(d.nom)} / ${esc(d.modele)} · ${d.disponible ? 'clé prête' : 'clé absente'} · ${esc(countDash(d.appels))} appel(s) · ${esc(usdTxt(d.cout_usd))}` : DASH}</small>
       <small>Micro : ${m ? `${esc((m.fournisseurs || []).join(' → ') || 'aucun fournisseur')} · ${esc(countDash(m.appels_gratuits))} appel(s) gratuit(s) · ${esc(countDash(m.attentes))} attente(s)${(m.en_repos || []).length ? ' · en repos : ' + esc(m.en_repos.join(', ')) : ''}` : DASH}</small>
+      ${dispoInf ? `<small data-console-inference-etat="${dispoInf.aucun_disponible ? 'bloque' : 'ok'}">${dispoInf.aucun_disponible ? 'Aucun fournisseur disponible' : 'Inférence'} · ${esc(dash(dispoInf.message))}${dispoInf.prochain_essai_iso ? ` · prochain essai à ${esc(dispoInf.prochain_essai_heure || dispoInf.prochain_essai_iso.slice(11, 16) + ' UTC')} (${esc(dispoInf.prochain_essai_iso)})` : ''}${(dispoInf.codes || []).length ? ' · codes réels : ' + esc(dispoInf.codes.map(x => `${x.fournisseur} ${(x.codes || []).map(c => `${c.compte || 'principal'} ${c.http != null ? 'HTTP ' + c.http : (c.erreur || 'non mesuré')}`).join('/')}`).join(' · ')) : ''}</small>` : ''}
+      ${consoInf ? `<small data-console-inference-consommation>Jetons mesurés : ${esc(fmtJetons(consoInf.jetons_fenetre ?? consoInf.jetons_utilises ?? 0))} / ${esc(fmtJetons(consoInf.budget_jetons ?? 0))} (${esc(Math.round((Number(consoInf.ratio) || 0) * 100))} %) sur ${esc(countDash(consoInf.fenetre_heures ?? 24))} h · ${esc(countDash(consoInf.appels ?? 0))} appel(s)${consoInf.serre ? ' · quota serré (1 appel/cycle)' : ''}${consoInf.intervalle_ms ? ' · intervalle ' + Math.round(consoInf.intervalle_ms / 1000) + ' s' : ''}</small>` : ''}
       <div class="consoleBtns"><button type="button" class="consoleBtn primary" data-console-redemarrer-gateway>Redémarrer la gateway</button></div>
     </article>
     ${reelHtml}

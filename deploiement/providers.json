@@ -2,6 +2,14 @@
   "version": 2,
   "source": "Idle City · gateway d'inférence · deux bassins séparés",
   "regle": "Le classement se fait par rôle/agent (direction vs micro-worker), jamais par taille de prompt.",
+  "consommation": {
+    "fenetre_heures": 24,
+    "budget_jetons": 60000,
+    "seuil_serre": 0.8,
+    "intervalle_base_secondes": 15,
+    "intervalle_max_secondes": 3600,
+    "cache_decisions_secondes": 21600
+  },
   "bassins": {
     "direction": {
       "label": "Direction",
