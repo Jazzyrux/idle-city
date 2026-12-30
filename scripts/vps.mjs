@@ -129,14 +129,49 @@ if(migration.migre){
  console.log(`[inférence] clé DeepSeek migrée dans le coffre en base (empreinte ${migration.cle_empreinte||'—'}), fournisseurs gratuits conservés`)
 }else if(migration.ok===false)console.error('[inférence] migration clé DeepSeek impossible :',migration.error||migration.raison)
 await runtime.refresh('demarrage','serveur')
+// Mesure réelle de chaque fournisseur avant d'écrire le profil : le primaire OpenClaw est
+// choisi parmi ceux qui répondent (jamais un fournisseur mesuré 401/402), sans nom en dur.
+const mesureDemarrage=await runtime.mesurerFournisseurs({auteur:'demarrage'}).catch(e=>{console.error('[inférence] mesure des fournisseurs impossible :',e?.message||e);return null})
+if(mesureDemarrage)console.log(`[inférence] mesure fournisseurs au démarrage : ${mesureDemarrage.mesures.map(m=>`${m.fournisseur}=${m.ok?'HTTP '+(m.http||200):(m.http?'HTTP '+m.http:(m.erreur||'échec'))}`).join(' · ')||'aucun'}`)
 // Le profil OpenClaw réel est écrit (mode 0600) avant le démarrage du gateway : fournisseurs
 // direction/micro, agents, canal Telegram, serveur MCP local de la ville et consignes taizi.
 await syncProfile()
 console.log(`[openclaw] moteur réel ${openclawBin} · gateway ${openclawUrl} · profil ${configFile} (copie CLI ${cliConfigFile}) · auth token généré et conservé · ${agents.length} agent(s) · Telegram ${telegram.token?(telegram.chatId?'canal activé, allowlist chat '+telegram.chatId:'canal activé, allowlist vide (TELEGRAM_CHAT_ID absent)'):'jeton absent'} · ${nbBase} fournisseur(s) en base, ${providers.length} dans l'environnement`)
 
 const OPENCLAW_REEL=createOpenClawProbe({env:{...openclawEnv,OPENCLAW_CONFIG_PATH:configFile},bin:openclawBin,url:openclawUrl,token:gatewayToken,configPath:configFile,httpTimeoutMs:8000,cliTimeoutMs:25000,versionTimeoutMs:15000})
-const GATEWAY=openClaw({...openclawEnv,IDLE_OPENCLAW_URL:openclawUrl,OPENCLAW_AGENTS:agents.map(a=>a.id).join(','),ATLAS_MODEL:undefined})
-if(!GATEWAY)throw Error('Passerelle OpenClaw requise')
+const GATEWAY_OPENCLAW=openClaw({...openclawEnv,IDLE_OPENCLAW_URL:openclawUrl,OPENCLAW_AGENTS:agents.map(a=>a.id).join(','),ATLAS_MODEL:undefined})
+if(!GATEWAY_OPENCLAW)throw Error('Passerelle OpenClaw requise')
+// Enveloppe de trace : chaque réponse réelle du gateway met à jour le modèle effectif du bassin
+// affiché à l'écran (le modèle qui a réellement répondu, pas le premier déclaré). Si le gateway
+// OpenClaw échoue (fournisseur 402/429/401/503 en amont), la rotation mesurée de scripts/inference.mjs
+// prend le relais et bascule sur le fournisseur suivant qui répond.
+const tracerModele=async(options,modele)=>{
+ try{
+  if(!modele)return
+  const id=String(options?.agent||'').trim();let bassin='micro'
+  if(id){
+   try{const row=await DB.prepare('SELECT data FROM ville_personnages WHERE id=?').bind(id).first();const d=row?.data?JSON.parse(row.data):{};bassin=typeof runtime.classerAgent==='function'?runtime.classerAgent({id,role:d.role||'',chef:d.chef===true,kind:d.kind||''}):bassin}catch{}
+  }
+  await runtime.noterModeleEffectif?.(bassin,modele)
+ }catch{}
+}
+const GATEWAY=async(i,messages,options={})=>{
+ const r=await GATEWAY_OPENCLAW(i,messages,options)
+ if(r&&r.ok){
+  try{const data=await r.clone().json();await tracerModele(options,data?.model)}catch{}
+  return r
+ }
+ if(r&&[401,402,429,500,502,503,504].includes(Number(r.status))){
+  try{
+   const secours=await runtime.gateway(i,messages,options)
+   if(secours&&secours.ok){
+    try{const data=await secours.clone().json();await tracerModele(options,data?.model)}catch{}
+    return secours
+   }
+  }catch{}
+ }
+ return r
+}
 // Disponibilité HTTP réelle : /readyz JSON (ready booléen), sinon repli /ready puis /healthz
 // ou /startupz JSON. Une réponse vide ou non JSON n'est jamais comptée comme prête.
 async function readyHttp(path,timeout=3000){
@@ -182,6 +217,7 @@ runtime.etat=async()=>{
 }
 const restartOrigine=runtime.restart.bind(runtime)
 runtime.restart=async(auteur='proprietaire')=>{
+ await runtime.mesurerFournisseurs({auteur}).catch(()=>{})
  const res=await restartOrigine(auteur)
  // Profil régénéré par onChange, puis redémarrage réel du processus OpenClaw via le superviseur.
  await supervisor.restart('redémarrage manuel')
