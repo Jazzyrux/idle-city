@@ -43,10 +43,11 @@ Un agent créé ou configuré est immédiatement utilisable par le chat (`/api/v
 
 ## Outils de Taizi
 
-Taizi (et tout agent classé `direction`, ainsi que `main`) reçoit quatre outils supplémentaires dans sa boucle d’agent (`worker/agent-boucle.js`) :
+Taizi (et tout agent classé `direction`, ainsi que `main`) reçoit cinq outils supplémentaires dans sa boucle d’agent (`worker/agent-boucle.js`) :
 
 | Outil | Effet réel |
 | --- | --- |
+| `mission_router` | Crée une tâche réelle dans `ville_edict_taches` (auteur `taizi`), trace `reception` puis `routage`, et lance le circuit des ministères (zhongshu → menxia → shangshu). Pour une demande d’organisation comme « organise une fête de quartier demain », le chat de Taizi route aussi directement la mission vers ce circuit. |
 | `gateway_etat` | Lit `controle.etat()` : état, mode, source, génération, résumé direction/micro, dernier événement du journal. |
 | `gateway_redemarrer` | Appelle `controle.restart(ch.id)` : reconstruction depuis la base, génération + 1, journal `redemarrage` avec auteur = agent. |
 | `modele_changer` | Enregistre le fournisseur/modèle d’un bassin (`bassin` requis, `fournisseur` et `modele` facultatifs) via la même route interne que l’écran, recharge la gateway et journalise `modele_change`. |

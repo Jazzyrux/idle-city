@@ -23,7 +23,7 @@ function fixture(GATEWAY, envExtra = {}) {
   return { DB, env, post, get }
 }
 
-test('Mémoire OpenClaw · relue au début de chaque demande et citée explicitement dans la réponse', async () => {
+test('Mémoire OpenClaw · seuls les souvenirs durables et pertinents sont rappelés, sans obligation de citation', async () => {
   const prompts = []
   const GATEWAY = async (profile, messages) => {
     const prompt = String(messages[0]?.content || '')
@@ -48,18 +48,30 @@ test('Mémoire OpenClaw · relue au début de chaque demande et citée explicite
   assert.match(msg.body, new RegExp('souvenir ville-' + mem.id))
   assert.match(msg.body, /IDLE-77/)
   const p1 = prompts.find(p => /Quel est le code projet/.test(p))
-  assert.match(p1, /Mémoire relue au début de cette demande/)
-  assert.match(p1, /cite explicitement le souvenir pertinent/)
+  assert.match(p1, /Rappel facultatif/)
+  assert.doesNotMatch(p1, /cite explicitement le souvenir pertinent/)
   assert.match(p1, new RegExp('\\[souvenir ville-' + mem.id + '\\] Le code projet est IDLE-77\\.'))
 
-  // Une réponse qui ne cite pas le souvenir relu est marquée « non citée », sans invention.
+  // Une question sans rapport ne rappelle ni le souvenir durable ni l'échange banal précédent.
+  const heure = await f.post('/chat', { channel: 'person:taizi', text: 'Quelle heure est-il ?' })
+  assert.equal(heure.status, 200, JSON.stringify(heure.json).slice(0, 300))
+  assert.equal(heure.json.ok, true)
+  assert.deepEqual(heure.json.message.meta.memoire_lue, [])
+  const pH = prompts.find(p => /Quelle heure est-il/.test(p))
+  assert.ok(pH)
+  assert.doesNotMatch(pH, /\[souvenir /)
+  assert.doesNotMatch(pH, /Échange : Quel est le code projet/)
+
+  // Une réponse qui ne cite pas le souvenir pertinent reste « non citée », sans invention.
   const f2 = fixture(async () => reponse({ content: 'Réponse réelle sans citer le souvenir.' }))
   await f2.post('/chat', { channel: 'person:taizi', text: '/souviens Le mot secret est OR-99.' })
-  const b = await f2.post('/chat', { channel: 'person:taizi', text: 'Bonjour.' })
+  const b = await f2.post('/chat', { channel: 'person:taizi', text: 'Quel est le mot secret ?' })
   assert.equal(b.json.ok, true)
   assert.equal(b.json.message.meta.memoire_lue.length, 1)
   assert.match(b.json.message.meta.memoire_lue[0], /^ville-\d+$/)
   assert.deepEqual(b.json.message.meta.memoire_citee, [])
+  const bHeure = await f2.post('/chat', { channel: 'person:taizi', text: 'Quelle heure est-il ?' })
+  assert.deepEqual(bHeure.json.message.meta.memoire_lue, [])
 
   // Un souvenir écrit par l'outil réel memoire_ecrire (table OpenClaw) est relu aussi.
   let n3 = 0
@@ -95,8 +107,8 @@ test('Compétences et workflows OpenClaw · compétence du catalogue et workflow
     const aOutil = messages.some(m => m.role === 'tool')
     const q = questionDe(messages)
     if (q.startsWith('second')) {
-      if (!aOutil) return reponse({ content: '{"outil":"competence_web","arguments":{}}' })
-      return reponse({ content: 'Compétence web invoquée par directive JSON réelle.' })
+      if (!aOutil) return reponse({ content: '', tool_calls: [appel('k3', 'competence', { code: 'web' })] })
+      return reponse({ content: 'Compétence web invoquée par appel natif réel.' })
     }
     if (!aOutil) return reponse({ content: '', tool_calls: [appel('k1', 'competence', { code: 'fichiers' }), appel('k2', 'workflow', { code: 'etat_projet' })] })
     return reponse({ content: 'Compétence et workflow réels terminés.' })
@@ -137,16 +149,17 @@ test('Compétences et workflows OpenClaw · compétence du catalogue et workflow
   assert.match(vus[0][0].content, /Compétences du catalogue \(outil competence, code obligatoire\)/)
   assert.match(vus[0][0].content, /Workflows réels \(outil workflow, code obligatoire\)/)
 
-  // Alias competence_<code> par directive JSON (modèles sans tool_calls natifs).
+  // Compétence web invoquée par appel natif (plus de directive JSON texte).
   const b = await f.post('/chat', { channel: 'person:taizi', text: 'second: invoque la compétence web.' })
   assert.equal(b.status, 200, JSON.stringify(b.json).slice(0, 400))
   assert.equal(b.json.ok, true)
-  assert.equal(b.json.message.meta.tools[0].outil, 'competence_web')
+  assert.equal(b.json.message.meta.tools[0].outil, 'competence')
   assert.match(b.json.message.meta.tools[0].resume, /compétence web « Recherche web et pages » invoquée/)
-  const dernier = vus.at(-1).find(m => m.role === 'tool' && m.name === 'competence_web')
+  const dernier = vus.at(-1).find(m => m.role === 'tool' && m.name === 'competence')
   assert.ok(dernier)
   assert.match(dernier.content, /Outils associés : recherche_web, lire_page/)
-  assert.match(b.json.message.body, /Compétence web invoquée par directive JSON réelle/)
+  assert.match(b.json.message.body, /Compétence web invoquée par appel natif réel/)
+  assert.doesNotMatch(vus[0][0].content, /réponds uniquement par un objet JSON/)
 
   // Catalogue exposé dans la vue OpenClaw.
   const vue = await f.get('/openclaw')

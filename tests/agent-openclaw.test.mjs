@@ -71,7 +71,7 @@ test('Agent OpenClaw · la demande exécute de vrais outils (fichier, commande),
   } finally { rmSync(rel, { force: true }) }
 })
 
-test('Agent OpenClaw · sans appels natifs, le modèle pilote les outils par JSON (recherche web et page réelles simulées)', async () => {
+test('Agent OpenClaw · appels natifs uniquement : recherche web et page réelles simulées', async () => {
   const DB = openDB(':memory:')
   const vraiFetch = globalThis.fetch
   let tours = 0
@@ -83,8 +83,8 @@ test('Agent OpenClaw · sans appels natifs, le modèle pilote les outils par JSO
   }
   const GATEWAY = async () => {
     tours++
-    if (tours === 1) return reponse({ content: JSON.stringify({ outil: 'recherche_web', arguments: { requete: 'horaires musee test' } }) })
-    if (tours === 2) return reponse({ content: JSON.stringify({ outil: 'lire_page', arguments: { url: 'https://exemple.test/page' } }) })
+    if (tours === 1) return reponse({ content: '', tool_calls: [appel('w1', 'recherche_web', { requete: 'horaires musee test' })] })
+    if (tours === 2) return reponse({ content: '', tool_calls: [appel('w2', 'lire_page', { url: 'https://exemple.test/page' })] })
     return reponse({ content: 'La page réelle indique : ouvert de 9 h à 18 h.' })
   }
   try {

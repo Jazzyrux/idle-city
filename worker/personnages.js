@@ -171,8 +171,6 @@ async function villeContext(db, env, ch) {
   } catch (error) {
     facts.push(`Lecture partielle des outils : ${String(error?.message || error).slice(0, 120)}.`)
   }
-  const memory = await villeMemory(db, ch.id, 6)
-  if (memory.length) facts.push('Mémoire longue : ' + memory.map(m => m.body).join(' | ').slice(0, 900))
   return facts.join('\n')
 }
 
@@ -464,20 +462,26 @@ async function villeChat(db, env, body) {
     const id = channel.slice(7)
     const ch = chars.find(c => c.id === id)
     if (!ch) return { status: 404, body: { error: 'Personnage inconnu' } }
-    const userMsg = await villeAddMessage(db, { channel, personnage: ch.id, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
     // Routines OpenClaw : créer, voir, mettre en pause, reprendre, lancer ou supprimer depuis le chat.
     const routineAction = typeof villeRoutineDepuisTexte === 'function' ? villeRoutineDepuisTexte(text) : null
+    const souviens = /^\/souviens\s+/i.test(text)
+    const command = /^!(?:mission|m)\s+(\w+)(?:\s+([\s\S]*))?$/i.exec(text)
+    // Mission d'organisation adressée à Taizi : tâche réelle routée aux ministères, jamais une conversation simple.
+    if (!routineAction && !souviens && !command && ch.id === 'taizi' && typeof villeEdictOrderReply === 'function' && /\b(organise[rz]?|planifie[rz]?|pr[ée]pare[rz]?|coordonne[rz]?|mets? en place|mettre en place)\b/i.test(text)) {
+      const rr = await villeEdictOrderReply(db, env, text)
+      return { status: rr.status || 200, body: rr.body }
+    }
+    const userMsg = await villeAddMessage(db, { channel, personnage: ch.id, sender: 'proprietaire', role: 'user', body: text, kind: 'chat' })
     if (routineAction) {
       const rr = await villeRoutineChat(db, env, ch, channel, text, routineAction)
       return { status: rr.status || 200, body: rr.body }
     }
-    if (/^\/souviens\s+/i.test(text)) {
+    if (souviens) {
       const note = text.replace(/^\/souviens\s+/i, '').trim()
       await villeRemember(db, ch.id, note, 'longue', 'proprietaire')
       const reply = await villeAddMessage(db, { channel, personnage: ch.id, sender: ch.id, role: 'assistant', body: `Mémorisé : ${note}`, kind: 'memoire' })
       return { status: 200, body: { ok: true, messages: [userMsg, reply] } }
     }
-    const command = /^!(?:mission|m)\s+(\w+)(?:\s+([\s\S]*))?$/i.exec(text)
     if (command) {
       const connector = command[1].toLowerCase()
       const query = (command[2] || '').trim()

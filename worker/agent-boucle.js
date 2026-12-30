@@ -85,14 +85,16 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'sous_agent', description: 'Confier une mission à un autre agent (sous-agent réel) et recevoir sa réponse.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant d’un agent de la ville (facultatif).' }, mission: { type: 'string', description: 'Demande précise confiée au sous-agent.' } }, required: ['mission'] } } },
     { type: 'function', function: { name: 'competence', description: 'Invoquer une compétence réelle du catalogue OpenClaw et recevoir son instruction réelle avant d’agir.', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code de la compétence : ' + (typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue().map(c => c.code).join(', ') : 'fichiers, code, web, memoire') } }, required: ['code'] } } },
     { type: 'function', function: { name: 'workflow', description: 'Exécuter un workflow réel de plusieurs outils tracés (ex. etat_projet : lit package.json et liste la racine).', parameters: { type: 'object', properties: { code: { type: 'string', description: 'Code du workflow : ' + (typeof villeOcWorkflowsDef === 'function' ? villeOcWorkflowsDef().map(w => w.code).join(', ') : 'etat_projet') } }, required: ['code'] } } },
+    { type: 'function', function: { name: 'mission_router', description: 'Créer une vraie tâche de mission dans la ville et la router aux ministères (zhongshu planifie, menxia contrôle, shangshu distribue). À utiliser pour toute demande d’organisation ou de projet, par exemple « organise une fête de quartier demain ».', parameters: { type: 'object', properties: { mission: { type: 'string', description: 'Demande complète et précise du propriétaire.' }, titre: { type: 'string', description: 'Titre court facultatif de la tâche.' } }, required: ['mission'] } } },
     { type: 'function', function: { name: 'gateway_etat', description: 'Consulter l’état réel de la gateway : fournisseurs, bassins direction et micro, modèle actif et journal récent.', parameters: { type: 'object', properties: {} } } },
     { type: 'function', function: { name: 'gateway_redemarrer', description: 'Redémarrer réellement la gateway : elle est reconstruite depuis la base et le redémarrage est inscrit au journal.', parameters: { type: 'object', properties: {} } } },
     { type: 'function', function: { name: 'modele_changer', description: 'Changer le fournisseur ou le modèle d’un bassin (direction payant ou micro gratuit) ; le choix est enregistré en base et la gateway rechargée.', parameters: { type: 'object', properties: { bassin: { type: 'string', enum: ['direction', 'micro'], description: 'Bassin à modifier.' }, modele: { type: 'string', description: 'Nom du modèle (facultatif : modèle actuel du fournisseur).' }, fournisseur: { type: 'string', description: 'Nom ou slug du fournisseur (facultatif : fournisseur actuel du bassin).' } }, required: ['bassin'] } } },
     { type: 'function', function: { name: 'cle_ajouter', description: 'Ajouter une clé de fournisseur compatible OpenAI dans le coffre en base (jamais réaffichée) et recharger la gateway à chaud.', parameters: { type: 'object', properties: { nom: { type: 'string', description: 'Nom du fournisseur, ex. DeepSeek ou sandbase.' }, base_url: { type: 'string', description: 'Base URL compatible OpenAI, ex. https://api.deepseek.com.' }, modele: { type: 'string', description: 'Modèle par défaut du fournisseur.' }, cle: { type: 'string', description: 'Clé secrète ; rangée chiffrée au coffre, jamais réaffichée.' }, type: { type: 'string', enum: ['payant', 'gratuit'], description: 'payant pour la direction, gratuit pour le micro (déduit du nom si absent).' } }, required: ['nom', 'base_url', 'modele', 'cle'] } } },
   ]
 }
-const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
+const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'mission_router', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
 const VILLE_OC_OUTILS_PILOTAGE = ['gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
+const VILLE_OC_OUTILS_DIRECTION = [...VILLE_OC_OUTILS_PILOTAGE, 'mission_router']
 
 // File d'attente par agent : deux demandes rapprochées passent l'une après l'autre, aucune n'est perdue.
 // Chaque résultat porte `file = { cle, rang, attente_ms, fin }` pour la trace visible.
@@ -238,6 +240,19 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     if (!r.ok) throw Error(r.error || 'Le sous-agent a échoué.')
     return { ok: true, resume: `sous-agent ${cible.name || cible.id} · ${r.tools?.length || 0} outil(s) · ${(r.text || '').slice(0, 120)}`, sortie: `Réponse de ${cible.name || cible.id} : ${r.text || ''}` }
   }
+  if (nom === 'mission_router') {
+    const mission = String(args?.mission || '').trim().slice(0, 2000)
+    if (!mission) throw Error('Mission vide.')
+    if (typeof villeEdictCreateTask !== 'function') throw Error('Circuit des tâches de la ville indisponible.')
+    const titre = String(args?.titre || '').trim().slice(0, 120)
+    const texte = titre ? `${titre}\n${mission}` : mission
+    const tacheId = await villeEdictCreateTask(db, texte, 'taizi')
+    if (typeof villeEdictTrace === 'function') {
+      try { await villeEdictTrace(db, tacheId, 'taizi', 'routage', `Mission de ${ch.name || ch.id} transmise au circuit des ministères : ${mission.slice(0, 240)}`, 1) } catch {}
+    }
+    if (typeof villeEdictRunSafe === 'function') setTimeout(() => { villeEdictRunSafe(db, env, tacheId, texte).catch(() => {}) }, 0)
+    return { ok: true, resume: `tâche réelle n°${tacheId} créée et routée aux ministères (zhongshu → menxia → shangshu)`, sortie: `Tâche réelle n°${tacheId} enregistrée dans la ville : « ${mission.slice(0, 200)} ». Elle est routée aux ministères : zhongshu planifie, menxia contrôle, shangshu distribue.` }
+  }
   if (VILLE_OC_OUTILS_PILOTAGE.includes(nom)) {
     const controle = env?.GATEWAY_CONTROL
     if (!controle) throw Error('Contrôle de la gateway indisponible sur ce serveur.')
@@ -322,24 +337,69 @@ async function villeOcAgentOutil(db, env, ch, nom, args, ctx = {}) {
   return { ok, sortie, resume: resume.slice(0, 400), ms, execution_id: executionId, etape_id: etapeId, ...(sousOutils ? { sous_outils: sousOutils } : {}) }
 }
 
-// Extrait une demande d'outil écrite en JSON quand le fournisseur ne fait pas de tool_calls natifs.
-function villeOcDirective(raw) {
-  const texte = String(raw || '').trim()
-  if (!texte) return null
-  const candidats = [texte]
-  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(texte)
-  if (fenced) candidats.push(fenced[1].trim())
-  const a = texte.indexOf('{'), b = texte.lastIndexOf('}')
-  if (a >= 0 && b > a) candidats.push(texte.slice(a, b + 1))
-  for (const c of candidats) {
-    try {
-      const o = JSON.parse(c)
-      if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.outil === 'string' && (VILLE_OC_OUTILS_NOMS.includes(o.outil) || /^competence_[a-z0-9_-]+$/i.test(o.outil))) {
-        return [{ id: 'txt-' + Date.now(), type: 'function', function: { name: o.outil, arguments: JSON.stringify(o.arguments || o.args || {}) } }]
-      }
-    } catch {}
+// Mémoire : seuls les souvenirs durables et réellement liés à la question sont rappelés.
+const VILLE_OC_MOTS_VIDES = new Set(['quelle', 'quel', 'quels', 'quelles', 'comment', 'pourquoi', 'quand', 'combien', 'est', 'sont', 'avec', 'pour', 'dans', 'cette', 'plus', 'mais', 'comme', 'faire', 'fait', 'faut', 'veux', 'peux', 'suis', 'tout', 'tous', 'toute', 'toutes', 'bien', 'merci', 'bonjour', 'salut', 'hello', 'quoi', 'votre', 'nous', 'vous', 'elle', 'ils', 'elles', 'avez', 'etait', 'etre', 'avoir', 'aussi', 'alors', 'donc', 'dont', 'sans', 'sous', 'entre', 'apres', 'avant', 'demain', 'aujourd', 'maintenant', 'celui', 'celle', 'cela', 'ceci', 'leur', 'leurs', 'mes', 'tes', 'ses', 'nos', 'vos', 'mon', 'ton', 'son', 'une', 'des', 'les', 'aux', 'par', 'sur', 'que', 'qui', 'ne', 'pas', 'ici', 'alors'])
+function villeOcSansAccent(texte) {
+  return String(texte || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+}
+function villeOcMotsCles(texte) {
+  return [...new Set(villeOcSansAccent(texte).match(/[a-z0-9]{4,}/g) || [])].filter(m => !VILLE_OC_MOTS_VIDES.has(m))
+}
+function villeOcMemoireScore(question, contenu) {
+  const mots = villeOcMotsCles(question)
+  if (!mots.length) return 0
+  const cible = villeOcSansAccent(contenu)
+  return mots.filter(m => cible.includes(m)).length
+}
+async function villeOcMemoirePertinente(db, ch, question) {
+  let oc = [], ville = []
+  try { oc = (await sql(db, "SELECT id,contenu,at FROM ville_openclaw_memoire WHERE agent=? AND COALESCE(provenance,'') NOT LIKE 'session:%' AND COALESCE(provenance,'') NOT LIKE 'hook:%' ORDER BY id DESC LIMIT 40", ch.id).all()).results || [] } catch {}
+  try { ville = (await sql(db, "SELECT id,body,at FROM ville_memoire WHERE personnage=? AND (kind IN ('longue','openclaw') OR source='proprietaire' OR source LIKE 'outil:memoire%') AND COALESCE(source,'') NOT LIKE 'chat:%' AND COALESCE(source,'') NOT LIKE 'webchat:%' ORDER BY id DESC LIMIT 40", ch.id).all()).results || [] } catch {}
+  const vus = new Set(), candidats = []
+  const ajouter = (m, ref, source, texte, at) => {
+    const t = String(texte || '').trim()
+    const cle = villeOcSansAccent(t).slice(0, 120)
+    if (!t || vus.has(cle)) return
+    vus.add(cle)
+    candidats.push({ ref, id: m.id, source, contenu: t, at: Number(at) || 0 })
   }
-  return null
+  for (const m of oc) ajouter(m, 'oc-' + m.id, 'openclaw', m.contenu, m.at)
+  for (const m of ville) ajouter(m, 'ville-' + m.id, 'ville', m.body, m.at)
+  return candidats.map(m => ({ ...m, score: villeOcMemoireScore(question, m.contenu) }))
+    .filter(m => m.score > 0)
+    .sort((a, b) => b.score - a.score || b.at - a.at)
+    .slice(0, 2)
+}
+
+// Validation avant exécution : une erreur explicite est renvoyée au modèle, sans compter d'action.
+function villeOcValiderAppel(nom, args, schemas) {
+  const schema = (schemas || []).find(s => s.function?.name === nom)
+  if (!schema) return `Outil inconnu : ${nom || '—'}. Outils disponibles : ${(schemas || []).map(s => s.function.name).join(', ')}.`
+  const params = schema.function.parameters || {}
+  const requis = Array.isArray(params.required) ? params.required : []
+  const manquants = requis.filter(k => {
+    const v = args?.[k]
+    return v === undefined || v === null || (typeof v === 'string' && !v.trim())
+  })
+  if (manquants.length) return `Paramètre${manquants.length > 1 ? 's' : ''} manquant${manquants.length > 1 ? 's' : ''} : ${manquants.join(', ')} pour l’outil ${nom}. Corrige l’appel avec une valeur non vide.`
+  for (const [k, def] of Object.entries(params.properties || {})) {
+    const v = args?.[k]
+    if (v === undefined || v === null) continue
+    if (def.type === 'string' && typeof v !== 'string') return `Paramètre ${k} invalide pour l’outil ${nom} : texte attendu.`
+    if (def.type === 'integer' && !Number.isFinite(Number(v))) return `Paramètre ${k} invalide pour l’outil ${nom} : entier attendu.`
+    if (def.type === 'string' && Array.isArray(def.enum) && v && !def.enum.includes(v)) return `Paramètre ${k} invalide pour l’outil ${nom} : valeurs permises ${def.enum.join(', ')}.`
+  }
+  return ''
+}
+
+// Une demande qui demande d'agir est une mission, pas une conversation simple.
+function villeOcEstMission(question) {
+  const brut = String(question || '')
+  const q = villeOcSansAccent(brut).trim()
+  const interrogation = /^(que |qu'|quelle? |comment |pourquoi |quand |ou |qui |est-ce|tu es |sais-tu )/.test(q)
+  const actionInterrogative = /\b(organise[rz]?|planifie[rz]?|prepare[rz]?|cree[rz]?|ecris|redige|cherche[rz]?|trouve[rz]?|verifie[rz]?|ajoute[rz]?|change[rz]?|modifie[rz]?|supprime[rz]?|installe[rz]?|enregistre[rz]?|lance[rz]?|fais (?:un|une|le|la|les|des|ce|cette))\b/.test(q)
+  if (interrogation && !actionInterrogative) return false
+  return /\b(organise[rz]?|planifie[rz]?|pr[ée]pare[rz]?|cr[ée]e[rz]?|fabrique[rz]?|produi[rs]|livre[rz]?|lance[rz]?|fais|faites|écris|ecris|rédige|redige|cherche[rz]?|trouve[rz]?|v[ée]rifie[rz]?|analyse[rz]?|mesure[rz]?|distribue[rz]?|g[èe]re[rz]?|audite[rz]?|d[ée]ploie[rz]?|construi[rs]|surveille[rz]?|collecte[rz]?|enregistre[rz]?|nomme[rz]?|ajoute[rz]?|recrute[rz]?|compile[rz]?|contr[ôo]le[rz]?|red[ée]marre[rz]?|change[rz]?|modifie[rz]?|supprime[rz]?|installe[rz]?|mets? en place|mettre en place|coordonne[rz]?)\b/i.test(brut)
 }
 
 // Modèle alternatif utilisé en dernier recours quand un fournisseur tombe (réessai puis bascule).
@@ -424,7 +484,7 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   const competences = villeOcCompetences(q)
   const schemas = villeOcAgentSchemas().filter(s => {
     const nom = s.function?.name || ''
-    if (VILLE_OC_OUTILS_PILOTAGE.includes(nom)) {
+    if (VILLE_OC_OUTILS_DIRECTION.includes(nom)) {
       let bassin = ch.bassin === 'direction' || ch.bassin === 'micro' ? ch.bassin : null
       if (!bassin) {
         try {
@@ -454,21 +514,14 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
     }
   } catch {}
   const baseContext = await villeContext(db, env, ch).catch(() => '')
-  let memoireOc = []
-  try {
-    const oc = (await sql(db, 'SELECT id,contenu,at FROM ville_openclaw_memoire WHERE agent=? ORDER BY id DESC LIMIT 5', ch.id).all()).results || []
-    const ville = (await sql(db, 'SELECT id,body,at FROM ville_memoire WHERE personnage=? ORDER BY id DESC LIMIT 5', ch.id).all()).results || []
-    memoireOc = [
-      ...oc.map(m => ({ ref: 'oc-' + m.id, id: m.id, source: 'openclaw', contenu: m.contenu, at: Number(m.at) || 0 })),
-      ...ville.map(m => ({ ref: 'ville-' + m.id, id: m.id, source: 'ville', contenu: m.body, at: Number(m.at) || 0 })),
-    ].sort((a, b) => b.at - a.at || b.id - a.id).slice(0, 5)
-  } catch {}
+  const memoireOc = await villeOcMemoirePertinente(db, ch, q)
   const lignes = []
   lignes.push(`Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament || '—'} Façon de parler : ${ch.speech || '—'} Consigne : ${ch.instruction || '—'}`)
   lignes.push(`Date : ${new Date().toISOString()}. Dossier de travail de l’agent : ${dossier}. Racine du projet : ${villeOcRacine()}.`)
-  lignes.push('Tu es un agent réel de type OpenClaw : la demande du propriétaire doit être EXÉCUTÉE avec de vrais outils, pas seulement commentée. Appelle les outils nécessaires (fichiers, commandes, recherche web, lecture de page, mémoire, sous-agent), lis chaque résultat réel, puis rends une réponse finale en français, simple, courte et vérifiable. Ne prétends jamais avoir exécuté une action sans résultat d’outil réel. Cite les valeurs réelles renvoyées par les outils.')
+  lignes.push('Tu es un agent réel de type OpenClaw : la demande du propriétaire doit être EXÉCUTÉE avec de vrais outils, pas seulement commentée. Appelle les outils nécessaires (fichiers, commandes, recherche web, lecture de page, mémoire, sous-agent, mission_router), lis chaque résultat réel, puis rends une réponse finale en français, simple, courte et vérifiable. Ne prétends jamais avoir exécuté une action sans résultat d’outil réel. Cite les valeurs réelles renvoyées par les outils.')
+  lignes.push('Toute demande qui demande d’agir (organiser, préparer, créer, écrire, chercher, vérifier, redémarrer, changer, ajouter, etc.) est une mission : appelle au moins un outil réel adapté (mission_router pour organiser une mission de la ville, écrire_fichier pour un livrable, etc.) ou refuse explicitement avec un motif clair. Ne réponds jamais que c’est une simple conversation quand ce n’est pas une conversation simple.')
   lignes.push('Outils disponibles : ' + schemas.map(s => `${s.function.name}(${Object.keys(s.function.parameters.properties || {}).join(', ')})`).join(' ; '))
-  lignes.push('Appelle les outils avec les appels de fonctions natifs. Si les appels natifs ne sont pas disponibles, réponds uniquement par un objet JSON {"outil":"nom","arguments":{...}} pour appeler un outil.')
+  lignes.push('Appelle les outils uniquement avec les appels de fonctions natifs. N’écris jamais un appel d’outil en JSON dans le texte : un texte sans appel natif est ta réponse finale au propriétaire.')
   if (competences.length) lignes.push('Compétences actives : ' + competences.map(c => `${c.label} — ${c.instruction}`).join(' | '))
   const catComp = typeof villeOcCompetencesCatalogue === 'function' ? villeOcCompetencesCatalogue() : []
   if (catComp.length) lignes.push('Compétences du catalogue (outil competence, code obligatoire) : ' + catComp.map(c => `${c.code} — ${c.label}`).join(' | '))
@@ -476,16 +529,18 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
   if (wfDefs.length) lignes.push('Workflows réels (outil workflow, code obligatoire) : ' + wfDefs.map(w => `${w.code} — ${w.label} (${w.etapes.map(e => e.outil).join(' → ')})`).join(' | '))
   if (baseContext) lignes.push('Faits réels disponibles :', baseContext)
   if (engine.compaction?.resume) lignes.push('Résumé compacté de la session (étapes anciennes compactées automatiquement, le détail reste tracé) : ' + engine.compaction.resume)
-  if (memoireOc.length) lignes.push('Mémoire relue au début de cette demande (souvenirs réels de l’agent ; cite explicitement le souvenir pertinent dans ta réponse, par exemple « souvenir oc-12 : … ») : ' + memoireOc.map(m => `[souvenir ${m.ref}] ${String(m.contenu || '').slice(0, 300)}`).join(' | '))
+  if (memoireOc.length) lignes.push('Rappel facultatif (uniquement si ce souvenir change vraiment ta réponse ; ne cite pas de numéro de souvenir et ne le répète pas sans raison) : ' + memoireOc.map(m => `[souvenir ${m.ref}] ${String(m.contenu || '').slice(0, 300)}`).join(' | '))
   if (history.length) lignes.push('Historique récent de la conversation :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.sender || 'Agent')} : ${String(m.body || '').slice(0, 500)}`))
   lignes.push('Message du propriétaire : ' + q)
   const messages = [{ role: 'user', content: lignes.join('\n').slice(-9000) }]
   const trace = []
   let model = ch.model || 'auto', reasoning = '', premierModeleRendu = null
   let texteFinal = ''
+  let finalSansOutils = null
   const started = Date.now()
+  const max = Math.max(1, maxEtapes)
   try {
-    for (let etape = 0; etape < Math.max(1, maxEtapes); etape++) {
+    for (let etape = 0; etape < max; etape++) {
       const rep = await villeOcModele(env, ch, messages, { session: sess, tools: schemas, engine })
       if (rep.essais > engine.essais) engine.essais = rep.essais
       if (rep.bascule) engine.bascule = rep.bascule
@@ -493,14 +548,40 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
       if (rep.model) premierModeleRendu = premierModeleRendu || rep.model
       model = rep.model || model
       if (rep.reasoning) reasoning = reasoning ? reasoning + '\n' + rep.reasoning : rep.reasoning
-      let calls = rep.tool_calls
-      if (!calls.length && rep.text) calls = villeOcDirective(rep.raw) || []
-      if (!calls.length) { texteFinal = rep.text; break }
-      messages.push({ role: 'assistant', content: rep.text && !villeOcDirective(rep.raw) ? rep.text : '', tool_calls: calls })
+      const calls = rep.tool_calls
+      if (!calls.length) {
+        // Une mission ne doit jamais se terminer par « conversation simple » sans action ni refus motivé.
+        if (!trace.length && !engine.appels_invalides && !engine.relance_mission && villeOcEstMission(q)) {
+          engine.relance_mission = true
+          messages.push({ role: 'assistant', content: rep.text || '' })
+          messages.push({ role: 'user', content: 'Cette demande est une mission réelle, pas une conversation simple. Appelle maintenant un outil réel adapté (mission_router pour organiser une mission de la ville, écrire_fichier pour un livrable, etc.). Si tu refuses, donne un motif précis en une phrase.' })
+          continue
+        }
+        if (!trace.length && villeOcEstMission(q) && /conversation simple|aucune t[âa]che/i.test(String(rep.text || ''))) {
+          texteFinal = "Je n’ai pas pu exécuter cette mission : aucun outil réel n’a été appelé. Le modèle n’a pas rendu de plan d’action."
+          engine.mission_sans_action = true
+          break
+        }
+        texteFinal = rep.text
+        break
+      }
+      messages.push({ role: 'assistant', content: rep.text || '', tool_calls: calls })
       for (const call of calls) {
         const nom = String(call.function?.name || call.name || '').trim()
-        let args = {}
-        try { const a = call.function?.arguments ?? call.arguments; args = typeof a === 'string' ? JSON.parse(a || '{}') : (a || {}) } catch {}
+        const brut = call.function?.arguments ?? call.arguments
+        let args = {}, erreurArgs = ''
+        if (typeof brut === 'string' && brut.trim()) {
+          try { args = JSON.parse(brut) } catch (e) { erreurArgs = `Arguments JSON invalides pour ${nom || 'outil'} : ${String(e?.message || e).slice(0, 120)}` }
+        } else if (brut && typeof brut === 'object') args = brut
+        if (!erreurArgs && (!args || typeof args !== 'object' || Array.isArray(args))) { args = {}; erreurArgs = `Arguments invalides pour ${nom || 'outil'} : un objet JSON est attendu.` }
+        if (!erreurArgs) erreurArgs = villeOcValiderAppel(nom, args, schemas)
+        if (erreurArgs) {
+          engine.appels_invalides = (Number(engine.appels_invalides) || 0) + 1
+          if (!Array.isArray(engine.invalides)) engine.invalides = []
+          if (engine.invalides.length < 8) engine.invalides.push({ outil: nom || '—', erreur: String(erreurArgs).slice(0, 180) })
+          messages.push({ role: 'tool', tool_call_id: String(call.id || ('appel-invalide-' + etape)), name: nom || 'outil', content: 'Erreur de validation (aucune action exécutée) : ' + erreurArgs })
+          continue
+        }
         const res = await villeOcAgentOutil(db, env, ch, nom, args, { session: sess, channel, profondeur, question: q })
         trace.push({ outil: nom, args: villeOcArgsTrace(args), ok: res.ok, resume: res.resume, ms: res.ms, execution_id: res.execution_id, etape_id: res.etape_id })
         if (Array.isArray(res.sous_outils)) {
@@ -531,9 +612,23 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
           engine.compaction = { ...(engine.compaction || {}), declenchee: true, en_vol: true, avant_vol: avant, apres_vol: messages.length, outils_compactes: compactes.length, resume: resumeCtx }
         }
       }
-      if (etape === Math.max(1, maxEtapes) - 1) {
-        texteFinal = `J'ai exécuté ${trace.length} outil(s) réel(s) (${trace.map(t => t.outil).join(', ')}) ; le modèle n'a pas rendu de réponse finale. Voici les résultats : ` + trace.slice(-3).map(t => t.resume).join(' | ')
+    }
+    // Dernière étape sans outils : le modèle conclut en une ou deux phrases, jamais par un dump d'outils.
+    if (!texteFinal && (trace.length || engine.appels_invalides)) {
+      const messagesFinal = messages.concat([{ role: 'user', content: 'Tu as fini. Réponds maintenant au propriétaire en une ou deux phrases, sans appeler d’outil.' }])
+      try {
+        const repFinal = await villeOcModele(env, ch, messagesFinal, { session: sess, tools: null, engine })
+        if (repFinal.essais > engine.essais) engine.essais = repFinal.essais
+        if (repFinal.bascule) engine.bascule = repFinal.bascule
+        if (repFinal.model) model = repFinal.model || model
+        if (repFinal.reasoning) reasoning = reasoning ? reasoning + '\n' + repFinal.reasoning : repFinal.reasoning
+        finalSansOutils = { ok: Boolean(repFinal.text), texte: String(repFinal.text || '').slice(0, 800) }
+        if (repFinal.text) texteFinal = repFinal.text
+      } catch (e) {
+        finalSansOutils = { ok: false, erreur: villeMessageText(e?.message || e, 200) }
       }
+      engine.final_sans_outils = finalSansOutils
+      if (!texteFinal) texteFinal = "Je n’ai pas réussi à terminer cette demande : le modèle n’a pas produit de réponse finale après les outils."
     }
   } catch (error) {
     const message = villeMessageText(error?.message || error, 240)
