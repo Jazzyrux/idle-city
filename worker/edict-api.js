@@ -1,20 +1,30 @@
 // Idle City · Edict — API de l'écran Ordonner (Taizi, tâches, créations) et fil de Taizi.
 // Une tâche rejetée car le plan n'a pas été produit (réponse vide d'un modèle à raisonnement)
 // est reprise au même identifiant quand le même ordre est relancé, au lieu de créer un doublon.
+function villeEdictOrdreNorm(text) {
+  return String(text || '')
+    .replace(/^\/(?:ordre|edict)\s+/i, '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
 async function villeEdictTacheRejouable(db, ordre) {
-  const cible = String(ordre || '').trim()
+  const cible = villeEdictOrdreNorm(ordre)
   if (!cible) return null
-  const rows = (await sql(db, "SELECT id,ordre,etat,plan FROM ville_edict_taches WHERE etat='rejetee' ORDER BY id DESC LIMIT 50").all()).results || []
+  const rows = (await sql(db, "SELECT id,ordre,titre,etat,plan FROM ville_edict_taches WHERE etat IN ('rejetee','bloquee') ORDER BY id DESC LIMIT 500").all()).results || []
   for (const row of rows) {
-    if (String(row.ordre || '').trim() !== cible) continue
+    const nOrdre = villeEdictOrdreNorm(row.ordre)
+    const nTitre = villeEdictOrdreNorm(row.titre)
+    const memeOrdre = nOrdre === cible || nTitre === cible || (cible.length >= 12 && ((nOrdre && (nOrdre.includes(cible) || cible.includes(nOrdre))) || (nTitre && (nTitre.includes(cible) || cible.includes(nTitre)))))
+    if (!memeOrdre) continue
     let plan = []
     try { plan = JSON.parse(row.plan || '[]') } catch { plan = [] }
     if (Array.isArray(plan) && plan.length) continue
-    const trace = (await sql(db, "SELECT role,action,detail FROM ville_edict_trace WHERE tache=? AND action IN ('echec','rejet') ORDER BY id DESC LIMIT 30", row.id).all()).results || []
-    const planVide = trace.some(x =>
-      (x.role === 'zhongshu' && x.action === 'echec' && /plan non produit|réponse vide|raisonnement|sortie tronquée|modèle/i.test(String(x.detail || ''))) ||
-      (x.role === 'menxia' && x.action === 'rejet' && /^Plan vide/i.test(String(x.detail || ''))))
-    if (planVide) return row
+    // Un plan vide sur une tâche rejetée ou bloquée vient d'un échec de planification :
+    // le même ordre relancé reprend cette tâche, quel que soit le libellé exact de la trace.
+    return row
   }
   return null
 }

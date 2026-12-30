@@ -103,14 +103,70 @@ function villeEdictIsOrder(text) {
   return true
 }
 
-function villeEdictJson(text) {
+function villeEdictJsonFermer(s) {
+  const stack = []
+  let inStr = false, esc = false
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') { inStr = true; continue }
+    if (c === '{') stack.push('}')
+    else if (c === '[') stack.push(']')
+    else if (c === '}' || c === ']') { if (stack.pop() !== c) return null }
+  }
+  let out = s.replace(/[\s,]+$/, '')
+  if (inStr) out += '"'
+  out += stack.reverse().join('')
+  return out
+}
+
+function villeEdictJsonReparer(text) {
+  const raw = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
+  const start = raw.search(/[\[{]/)
+  if (start < 0) return null
+  const s = raw.slice(start)
+  const candidats = []
+  // D'abord garder les objets/tableaux complets avant un dernier fragment coupé.
+  for (let i = s.length - 1; i >= 0; i--) {
+    if (s[i] === '}' || s[i] === ']') {
+      const c = villeEdictJsonFermer(s.slice(0, i + 1))
+      if (c) candidats.push(c)
+      break
+    }
+  }
+  const ferme = villeEdictJsonFermer(s)
+  if (ferme) candidats.push(ferme)
+  for (const c of candidats) {
+    try { const d = JSON.parse(c); if (d !== null && typeof d === 'object') return c } catch {}
+  }
+  return null
+}
+
+function villeEdictJsonStrict(text) {
   const raw = String(text || '').trim()
-  const tries = [raw]
+  if (!raw) return null
+  const tries = []
+  const fence = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(raw)
+  if (fence) tries.push(fence[1].trim())
+  tries.push(raw)
   const f = raw.indexOf('{'), l = raw.lastIndexOf('}')
   if (f >= 0 && l > f) tries.push(raw.slice(f, l + 1))
   const af = raw.indexOf('['), al = raw.lastIndexOf(']')
   if (af >= 0 && al > af) tries.push(raw.slice(af, al + 1))
-  for (const s of tries) { try { return JSON.parse(s) } catch {} }
+  for (const s of tries) { try { const d = JSON.parse(s); if (d !== null && typeof d === 'object') return d } catch {} }
+  return null
+}
+
+function villeEdictJson(text) {
+  const strict = villeEdictJsonStrict(text)
+  if (strict !== null) return strict
+  const repare = villeEdictJsonReparer(text)
+  if (repare) { try { const d = JSON.parse(repare); if (d !== null && typeof d === 'object') return d } catch {} }
   return null
 }
 
@@ -638,29 +694,66 @@ async function villeEdictRunSafe(db, env, tacheId, texte) {
 
 async function villeEdictJsonModel(env, ch, question, context, opts = {}) {
   const sys = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
-  const maxTokens = Math.max(256, Number(opts.maxTokens ?? EDICT_PLAN_MAX_TOKENS) || EDICT_PLAN_MAX_TOKENS)
-  if (env?.VILLE_MODEL) {
-    const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history: [], question, context, maxTokens })
-    if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
-    return { text: String(r.text).trim(), model: r.model || ch.model || 'auto' }
-  }
-  if (env?.GATEWAY) {
-    const lines = []
-    if (context) lines.push('Faits réels disponibles :', context)
-    lines.push('Message du propriétaire : ' + question)
-    const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds uniquement en JSON valide, sans texte autour et sans balises Markdown.\n\n` + lines.join('\n')
-    const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id, maxTokens })
-    if (!r?.ok) {
-      let detail = ''
-      try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
-      throw Object.assign(Error(detail || 'Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
+  let maxTokens = Math.max(256, Number(opts.maxTokens ?? EDICT_PLAN_MAX_TOKENS) || EDICT_PLAN_MAX_TOKENS)
+  const attendreJson = opts.json !== false
+  const appel = async budget => {
+    if (env?.VILLE_MODEL) {
+      const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history: [], question, context, maxTokens: budget })
+      const text = String(r?.text || '').trim()
+      if (!text) return { text: '', empty: true, model: r?.model || ch.model || 'auto' }
+      return { text, model: r?.model || ch.model || 'auto' }
     }
-    const data = await r.json()
-    const text = String(data?.choices?.[0]?.message?.content || '').trim()
-    if (!text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
-    return { text, model: data?.model || ch.model || 'auto' }
+    if (env?.GATEWAY) {
+      const lines = []
+      if (context) lines.push('Faits réels disponibles :', context)
+      lines.push('Message du propriétaire : ' + question)
+      const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds uniquement en JSON valide, sans texte autour et sans balises Markdown.\n\n` + lines.join('\n')
+      const r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id, maxTokens: budget })
+      if (!r?.ok) {
+        let detail = ''
+        try { const e = await r.json(); detail = String(e?.error?.message || (typeof e?.error === 'string' ? e.error : '')).trim().slice(0, 240) } catch {}
+        throw Object.assign(Error(detail || 'Modèle HTTP ' + (r?.status ?? '?')), { status: 502 })
+      }
+      const data = await r.json()
+      const text = String(data?.choices?.[0]?.message?.content || '').trim()
+      if (!text) return { text: '', empty: true, model: data?.model || ch.model || 'auto' }
+      return { text, model: data?.model || ch.model || 'auto' }
+    }
+    const r = await villeModel(env, ch, [], question, context, { raw: true, maxTokens: budget })
+    return { text: String(r?.text || '').trim(), model: r?.model || ch.model || 'auto' }
   }
-  return villeModel(env, ch, [], question, context)
+  let relance = false
+  while (true) {
+    const res = await appel(maxTokens)
+    let text = String(res?.text || '').trim()
+    if (!text) {
+      if (!relance) {
+        relance = true
+        const next = Math.min(64000, Math.max(8000, maxTokens * 2))
+        maxTokens = Math.max(next, maxTokens + 1)
+        continue
+      }
+      throw Object.assign(Error(`Réponse vide du modèle après relance (max_tokens ${maxTokens})`), { status: 502 })
+    }
+    if (attendreJson && villeEdictJsonStrict(text) === null) {
+      if (!relance) {
+        relance = true
+        const next = Math.min(64000, Math.max(8000, maxTokens * 2))
+        maxTokens = Math.max(next, maxTokens + 1)
+        continue
+      }
+      const repare = villeEdictJsonReparer(text)
+      if (repare) {
+        let valide = false
+        try { const d = JSON.parse(repare); valide = d !== null && typeof d === 'object' } catch {}
+        if (valide) text = repare
+      }
+      if (villeEdictJsonStrict(text) === null) {
+        throw Object.assign(Error(`Réponse JSON tronquée ou illisible du modèle après relance (max_tokens ${maxTokens})`), { status: 502 })
+      }
+    }
+    return { text, model: res?.model || ch.model || 'auto' }
+  }
 }
 
 async function villeEdictModel(db, env, tache, roleId, question, context, kind = 'edict', opts = {}) {
@@ -685,8 +778,8 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
       return { ok: false, text: droit.motif, error: droit.motif, ch, execution: null }
     }
     const res = ['zhongshu', 'menxia'].includes(role)
-      ? await villeEdictJsonModel(env, ch, question, context, { maxTokens: opts.maxTokens ?? EDICT_PLAN_MAX_TOKENS })
-      : await villeModel(env, ch, [], question, context, { raw: Boolean(opts.raw) })
+      ? await villeEdictJsonModel(env, ch, question, context, { maxTokens: opts.maxTokens ?? EDICT_PLAN_MAX_TOKENS, json: opts.json !== false && (kind === 'planification' || kind === 'revue' || role === 'menxia') })
+      : await villeModel(env, ch, [], question, context, { raw: Boolean(opts.raw), ...(opts.maxTokens != null ? { maxTokens: Number(opts.maxTokens) } : {}) })
     const modelUsed = res.model || ch.model || 'auto'
     const ex = await villeBudgetEnregistrerExecution(db, {
       personnage: ch.id, kind, tool, input: { ...inputBase, modele: modelUsed }, output: String(res.text).slice(0, 900), ok: true,
@@ -912,16 +1005,109 @@ async function villeEdictReportFacts(db, tacheId, resultats, plan) {
   const traceRows = (await sql(db, 'SELECT role,action,detail,ok FROM ville_edict_trace WHERE tache=?', tacheId).all()).results
     .filter(x => ['livraison', 'distribution', 'rapport', 'refus'].includes(x.action) || String(x.action || '').startsWith('creer_'))
   const reussies = resultats.filter(r => r.ok).length
+  const bloquees = resultats.length - reussies
+  const livrees = resultats.filter(r => Array.isArray(r.livraisons) && r.livraisons.length > 0).length
   return {
     livraisons,
     trace: traceRows,
-    counts: [tacheId, resultats.length, reussies, plan.length],
+    counts: [tacheId, resultats.length, reussies, plan.length, bloquees, livrees],
+  }
+}
+
+async function villeEdictMissionDeposer(db, { tacheId, index = 0, item, role, ch = null, equipeRoles = null, taskId = null, contenu, kind = 'livrable-mission', modele = null, executionModele = null, coutModele = null, executionLivraison = null, coutLivraison = null, outils = [], extrait = '' } = {}) {
+  const eq = (equipeRoles?.get ? equipeRoles.get(role) : null) || {}
+  const bureau = eq.bureau || ch?.office || 'mairie'
+  const org = villeOrg()
+  const bureauLabel = org.bureaux.find(b => b.id === bureau)?.label || bureau
+  const nom = ch?.name || role
+  const titre = String(item?.titre || role).trim().slice(0, 160)
+  const code = `${tacheId}-${index + 1}`
+  const zone = { key: `ZZ:mission:${code}`, type: 'mission', scope: 'mission', code, label: titre || ('Mission ' + code), title: titre || ('Mission ' + code) }
+  const nomFichier = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}.md`
+  const fichierAttendu = `${villeDroitsSlug(bureau)}/${nomFichier}`
+  const deliveryId = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}`
+  const at = Date.now()
+  const iso = new Date(at).toISOString()
+  const sourceObj = {
+    name: `Livrable mission n°${tacheId} · ${titre}`.slice(0, 200), dataset: 'livrable de mission (OUTBOX)',
+    file: fichierAttendu, releve: iso.slice(0, 10),
+  }
+  const texte = String(contenu || '').replace(/\s+$/, '')
+  const outbox = await villeOutboxDeposer(db, {
+    bureau, nom: nomFichier, contenu: (texte || '# Livrable vide') + '\n', type: 'text/markdown; charset=utf-8',
+    agent: role, agentNom: nom, tache: tacheId, zone,
+    mesure: { unite: EDICT_MISSION_UNITE, modele, execution_id: executionModele },
+    source: sourceObj, sourceId: `mission:${taskId || code}`, livraisonId: deliveryId, at,
+  })
+  sourceObj.file = outbox.fichier
+  sourceObj.url = outbox.url
+  const coutTotal = (Number(coutModele) || 0) + (Number(coutLivraison) || 0)
+  const contenuJson = {
+    kind, ordre: tacheId, tache_agent: taskId, titre,
+    consigne: item?.consigne || '', objectif: item?.objectif || '', livrable_attendu: item?.livrable || '',
+    agent: role, bureau, modele: modele || null,
+    execution_modele: executionModele, cout_modele: coutModele,
+    execution_livraison: executionLivraison, cout_livraison: coutLivraison, cout_total: coutTotal,
+    outils: Array.isArray(outils) ? outils : [],
+    outbox_id: outbox.id, fichier: outbox.fichier, url_outbox: outbox.url,
+    extrait: String(extrait || '').slice(0, 2000),
+  }
+  await sql(db, `INSERT OR REPLACE INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,tache_agent,fichier,at,contenu)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    deliveryId, 'mission', JSON.stringify(zone), 1, EDICT_MISSION_UNITE, iso,
+    JSON.stringify(sourceObj), bureau, role, tacheId, taskId, outbox.fichier, at, JSON.stringify(contenuJson)).run()
+  return {
+    outbox, deliveryId, fichier: outbox.fichier, zone, sourceObj, bureau, bureauLabel, nom, titre, at, iso, coutTotal,
+    liv: { id: deliveryId, value: 1, unit: EDICT_MISSION_UNITE, zone, source: sourceObj, agent: role, bureau, measuredAt: iso, fichier: outbox.fichier },
+  }
+}
+
+function villeEdictMissionDocBlocage({ tacheId, index = 0, titre, role, nom, bureauLabel, taskId, motifDate, dateIso, outilsTexte = 'aucun', facts = [], consigne = '', item = null, blocage = null }) {
+  const lignes = [
+    `# Livrable de mission · ${titre}`,
+    '',
+    `- Ordre : n°${tacheId} · sous-tâche ${index + 1}`,
+    `- Ministère : ${nom} (${role}, ${bureauLabel})`,
+    `- Tâche agent : ${taskId ? 'n°' + taskId : 'non créée'}`,
+    `- Date : ${dateIso}`,
+    `- Statut : bloqué — livrable de traçabilité, aucun texte du modèle inventé`,
+    '',
+    '## Ce qui manque',
+    '',
+    `- ${motifDate}`,
+  ]
+  if (blocage?.etat === 'bloquee' && blocage?.motif) lignes.push(`- Blocage déjà enregistré en base : ${String(blocage.motif).slice(0, 500)}${blocage.fin ? ' (depuis le ' + new Date(Number(blocage.fin)).toISOString() + ')' : ''}`)
+  lignes.push('', '## Ce qui a été vérifié', '', `- Outils réellement appelés : ${outilsTexte}`, `- Consigne : ${consigne || titre}`, `- Livrable attendu : ${item?.livrable || titre}`)
+  if (facts.length) lignes.push('', 'Faits réels retournés par les outils :', ...facts.slice(0, 12).map(f => `- ${String(f).slice(0, 800)}`))
+  lignes.push('', "Aucune donnée absente n'a été inventée.")
+  return lignes.join('\n')
+}
+
+async function villeEdictMissionDeposerBlocage(db, { tacheId, index = 0, item, role, ch = null, equipeRoles = null, taskId = null, motif, at = Date.now(), outils = [], outilsTexte = 'aucun', facts = [], consigne = '', blocage = null } = {}) {
+  const eq = (equipeRoles?.get ? equipeRoles.get(role) : null) || {}
+  const bureau = eq.bureau || ch?.office || 'mairie'
+  const org = villeOrg()
+  const bureauLabel = org.bureaux.find(b => b.id === bureau)?.label || bureau
+  const nom = ch?.name || role
+  const titre = String(item?.titre || role).trim().slice(0, 160)
+  const iso = new Date(at).toISOString()
+  const motifDate = /^Échec daté/.test(String(motif || '')) ? String(motif) : `Échec daté ${iso} : ${String(motif || 'échec inconnu')}`
+  const doc = villeEdictMissionDocBlocage({ tacheId, index, titre, role, nom, bureauLabel, taskId, motifDate, dateIso: iso, outilsTexte, facts, consigne, item, blocage })
+  try {
+    const dep = await villeEdictMissionDeposer(db, {
+      tacheId, index, item: { ...(item || {}), titre }, role, ch, equipeRoles, taskId,
+      contenu: doc, kind: 'livrable-mission-blocage', outils, extrait: doc.slice(0, 2000),
+    })
+    return { dep, motifDate, iso }
+  } catch (error) {
+    return { dep: null, motifDate: `${motifDate} · dépôt OUTBOX impossible : ${String(error?.message || error).slice(0, 160)}`, iso }
   }
 }
 
 // Une sous-tâche de mission non ATLAS produit un vrai livrable : tâche d'agent réelle,
 // outils réels, appel du modèle du ministère, fichier OUTBOX et livraison liée.
-// Aucun texte de remplacement : le fichier contient uniquement la réponse du modèle.
+// En cas d'échec (modèle vide/illisible/JSON coupé, tâche bloquée, création impossible),
+// un fichier OUTBOX daté dit ce qui manque et ce qui a été vérifié : aucun ministère sans livrable.
 async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, role, ch, consigne, texte, equipeRoles, now = Date.now() } = {}) {
   const t0 = now
   const eq = (equipeRoles?.get ? equipeRoles.get(role) : null) || {}
@@ -936,8 +1122,26 @@ async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, ro
   const fichierAttendu = `${villeDroitsSlug(bureau)}/${nomFichier}`
   const deliveryId = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}`
   let taskId = null
-  let deliveryInseree = false
-  let outbox = null
+  let toolRun = { facts: [], tools: [], refusals: [] }
+  const outilsMeta = () => (toolRun.tools || []).map(t => ({ connector: t.connector, ok: Boolean(t.ok), rows: t.rows ?? null, summary: t.summary || '' }))
+  const outilsTexte = () => (toolRun.tools || []).map(t => `${t.connector} (${t.ok ? 'ok' : 'échec'})`).join(', ') || 'aucun'
+  const fail = async (motif, { at = Date.now(), taskId: tid = taskId, blocage = null, markBlocked = false } = {}) => {
+    const iso = new Date(at).toISOString()
+    const motifDate = /^Échec daté/.test(String(motif || '')) ? String(motif) : `Échec daté ${iso} : ${String(motif || 'échec inconnu')}`
+    if (markBlocked && tid) await villeTacheAgentMarquerBloquee(db, tid, motifDate.slice(0, 500), { now: at }).catch(() => {})
+    const fb = await villeEdictMissionDeposerBlocage(db, {
+      tacheId, index, item, role, ch, equipeRoles, taskId: tid || null, motif: motifDate, at,
+      outils: outilsMeta(), outilsTexte: outilsTexte(), facts: toolRun.facts || [], consigne, blocage,
+    })
+    const dep = fb.dep
+    if (dep) await villeEdictTrace(db, tacheId, role, 'livraison', `${titre} — livrable de traçabilité (bloqué le ${iso}) : OUTBOX ${dep.fichier} · livraison ${dep.deliveryId}${tid ? ' · tâche agent n°' + tid : ''} · ${motifDate}`.slice(0, 900), 0).catch(() => {})
+    await villeEdictTrace(db, tacheId, role, 'blocage', `${titre} — bloqué le ${iso}${tid ? ' (tâche agent n°' + tid + ')' : ''} : ${motifDate}`.slice(0, 900), 0).catch(() => {})
+    await villeMarkActivity(db, role, { status: 'blocked', action: `Blocage · ${titre}`.slice(0, 180), detail: motifDate.slice(0, 300), ok: false, kind: 'ordre', extra: { tache: tacheId, tache_agent: tid || null, ok: false, ...(dep ? { outbox: dep.outbox.id, livraison: dep.deliveryId } : {}) } }).catch(() => {})
+    return {
+      ok: false, tacheId: tid || null, livraisons: dep ? [dep.liv] : [],
+      ...(dep ? { fichier: dep.fichier, outbox_id: dep.outbox.id, outbox: dep.outbox } : {}), texte: fb.motifDate,
+    }
+  }
   try {
     const created = await villeTacheAgentCreer(db, {
       ordre: tacheId, titre, agent: role,
@@ -945,7 +1149,7 @@ async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, ro
       zone, sourceKeys: [fichierAttendu], mesures: [EDICT_MISSION_UNITE],
       livrable: item?.livrable || titre, outil: 'edict', now: t0,
     })
-    if (!created.ok) throw Error(created.raison || 'création de la tâche impossible')
+    if (!created.ok) return await fail(`Tâche agent impossible : ${created.raison || 'création impossible'}`)
     taskId = created.tache.id
     await villeTacheAgentDistribuer(db, taskId, { par: 'shangshu', now: Date.now() })
     await sql(db, "UPDATE ville_taches_agents SET etat='en_cours',debut=COALESCE(debut,?),maj=? WHERE id=?", Date.now(), Date.now(), taskId).run()
@@ -953,7 +1157,7 @@ async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, ro
     await villeMarkActivity(db, role, { status: 'working', action: `${titre} · ordre n°${tacheId}`, detail: consigne || titre, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, zone: zone.key } }).catch(() => {})
 
     // Outils réels du ministère, exécutés et journalisés pour cette tâche d'agent.
-    let toolRun = await villeRunTools(db, env, ch, consigne, 'mission-' + taskId, { tacheAgent: taskId }).catch(() => ({ facts: [], tools: [], refusals: [] }))
+    toolRun = await villeRunTools(db, env, ch, consigne, 'mission-' + taskId, { tacheAgent: taskId }).catch(() => ({ facts: [], tools: [], refusals: [] }))
     if (!(toolRun.tools || []).some(t => t.ok)) {
       // Aucun outil déclenché par la consigne : le ministère utilise son propre outil local
       // (observations, ISTAT, registre des notices, baie des connecteurs) avant de rédiger.
@@ -973,7 +1177,6 @@ async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, ro
         if ((extra.tools || []).some(t => t.ok)) break
       }
     }
-    const outilsTexte = (toolRun.tools || []).map(t => `${t.connector} (${t.ok ? 'ok' : 'échec'})`).join(', ') || 'aucun'
     const contexte = [
       `Directive de ton rôle : ${ch?.instruction || ''}`,
       `Ordre du propriétaire : ${texte}`,
@@ -982,68 +1185,71 @@ async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, ro
       item?.objectif ? `Objectif fixé par le plan : ${item.objectif}` : '',
       item?.livrable ? `Livrable attendu : ${item.livrable}` : '',
       toolRun.facts?.length ? `Faits réels obtenus par tes outils :\n${toolRun.facts.join('\n')}` : '',
-      `Outils réellement appelés : ${outilsTexte}.`,
+      `Outils réellement appelés : ${outilsTexte()}.`,
     ].filter(Boolean).join('\n\n')
     const question = `Rédige maintenant le livrable complet de cette sous-tâche, prêt à être lu et utilisé, en Markdown. Ce texte sera écrit tel quel dans l'OUTBOX comme livrable réel : ne recopie pas la consigne, ne commente pas ton travail, n'invente aucun fait ni chiffre absent du contexte.`
-    const out = await villeEdictModel(db, env, tacheId, role, question, contexte, 'execution', { tacheAgent: taskId, zone: zone.key, bureau, raw: true, detail: 'appel modèle pour livrable mission' })
-    if (!out.ok) throw Error(out.error || 'modèle indisponible')
+    const optsModele = { tacheAgent: taskId, zone: zone.key, bureau, raw: true, detail: 'appel modèle pour livrable mission' }
+    let out = await villeEdictModel(db, env, tacheId, role, question, contexte, 'execution', optsModele)
+    if (!out.ok && !/droit|budget|plafond|refus|interdit|autoris/i.test(String(out.error || ''))) {
+      // Relance de la sous-tâche avec un budget de sortie plus grand avant tout abandon.
+      out = await villeEdictModel(db, env, tacheId, role, question, contexte, 'execution', { ...optsModele, maxTokens: 8192, detail: 'relance modèle pour livrable mission (budget augmenté)' })
+    }
+    if (!out.ok) {
+      let row = null
+      try { row = await sql(db, 'SELECT etat,motif,fin FROM ville_taches_agents WHERE id=?', taskId).first() } catch {}
+      const atB = Date.now()
+      const motif = /^Échec daté/.test(String(out.error || '')) ? String(out.error) : `Échec daté ${new Date(atB).toISOString()} : ${String(out.error || 'modèle indisponible')}`
+      return await fail(motif, { at: atB, blocage: row, markBlocked: true })
+    }
     const texteLivrable = String(out.text || '').trim()
-    if (!texteLivrable) throw Error('réponse vide du modèle : aucun livrable inventé')
+    if (!texteLivrable) return await fail('réponse vide du modèle après relance : aucun livrable inventé', { markBlocked: true })
+
+    // Si une reprise concurrente a marqué la tâche bloquée pendant l'appel, la rouvrir pour
+    // clôturer avec la vraie livraison au lieu de perdre le fichier déjà produit.
+    let avantCloture = null
+    try { avantCloture = await sql(db, 'SELECT etat,motif FROM ville_taches_agents WHERE id=?', taskId).first() } catch {}
+    if (avantCloture?.etat === 'bloquee') {
+      await sql(db, "UPDATE ville_taches_agents SET etat='en_cours',motif=NULL,fin=NULL,maj=? WHERE id=? AND etat='bloquee'", Date.now(), taskId).run()
+      await villeEdictTrace(db, tacheId, role, 'execution', `${titre} — tâche agent n°${taskId} rouverte pour livraison réelle (blocage antérieur : ${String(avantCloture.motif || '—').slice(0, 200)}).`, 1).catch(() => {})
+    }
     const at = Date.now()
     const iso = new Date(at).toISOString()
-    const sourceObj = {
-      name: `Livrable mission n°${tacheId} · ${titre}`.slice(0, 200), dataset: 'livrable de mission (OUTBOX)',
-      file: fichierAttendu, releve: iso.slice(0, 10),
-    }
-    outbox = await villeOutboxDeposer(db, {
-      bureau, nom: nomFichier, contenu: texteLivrable + '\n', type: 'text/markdown; charset=utf-8',
-      agent: role, agentNom: nom, tache: tacheId, zone,
-      mesure: { unite: EDICT_MISSION_UNITE, modele: out.model, execution_id: out.execution?.id ?? null },
-      source: sourceObj, sourceId: `mission:${taskId}`, livraisonId: deliveryId, at,
-    })
-    sourceObj.file = outbox.fichier
-    sourceObj.url = outbox.url
     const exMission = await villeBudgetEnregistrerExecution(db, {
       personnage: role, kind: 'mission', tool: 'edict',
-      input: { tache: tacheId, tache_agent: taskId, zone: zone.key, source: outbox.fichier, livraison: deliveryId, execution_modele: out.execution?.id ?? null },
-      output: `${titre} → OUTBOX ${outbox.fichier} (${deliveryId}) · modèle ${out.model} · ${texteLivrable.length} caractères`,
+      input: { tache: tacheId, tache_agent: taskId, zone: zone.key, source: fichierAttendu, livraison: deliveryId, execution_modele: out.execution?.id ?? null },
+      output: `${titre} → OUTBOX ${fichierAttendu} (${deliveryId}) · modèle ${out.model} · ${texteLivrable.length} caractères`,
       ok: true, at: t0, ms: Math.max(0, Date.now() - t0), bureau, facturer: true, detail: 'livrable mission écrit dans OUTBOX',
     }).catch(() => null)
-    const coutTotal = (Number(out.execution?.cout) || 0) + (Number(exMission?.cout) || 0)
-    const contenu = {
-      kind: 'livrable-mission', ordre: tacheId, tache_agent: taskId, titre: titre,
-      consigne: consigne || '', objectif: item?.objectif || '', livrable_attendu: item?.livrable || '',
-      agent: role, bureau, modele: out.model,
-      execution_modele: out.execution?.id ?? null, cout_modele: out.execution?.cout ?? null,
-      execution_livraison: exMission?.id ?? null, cout_livraison: exMission?.cout ?? null, cout_total: coutTotal,
-      outils: (toolRun.tools || []).map(t => ({ connector: t.connector, ok: Boolean(t.ok), rows: t.rows ?? null, summary: t.summary || '' })),
-      outbox_id: outbox.id, fichier: outbox.fichier, url_outbox: outbox.url,
-      extrait: texteLivrable.slice(0, 2000),
+    const dep = await villeEdictMissionDeposer(db, {
+      tacheId, index, item, role, ch, equipeRoles, taskId, contenu: texteLivrable, kind: 'livrable-mission',
+      modele: out.model, executionModele: out.execution?.id ?? null, coutModele: out.execution?.cout ?? null,
+      executionLivraison: exMission?.id ?? null, coutLivraison: exMission?.cout ?? null,
+      outils: outilsMeta(), extrait: texteLivrable.slice(0, 2000),
+    })
+    const outbox = dep.outbox
+    let fin = await villeTacheAgentTerminer(db, taskId, [dep.deliveryId], { now: at })
+    if (!fin.ok && /déjà bloquee/i.test(String(fin.raison || ''))) {
+      await sql(db, "UPDATE ville_taches_agents SET etat='en_cours',motif=NULL,fin=NULL,maj=? WHERE id=? AND etat='bloquee'", Date.now(), taskId).run()
+      fin = await villeTacheAgentTerminer(db, taskId, [dep.deliveryId], { now: Date.now() })
     }
-    await sql(db, `INSERT OR REPLACE INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,tache_agent,fichier,at,contenu)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      deliveryId, 'mission', JSON.stringify(zone), 1, EDICT_MISSION_UNITE, iso,
-      JSON.stringify(sourceObj), bureau, role, tacheId, taskId, outbox.fichier, at, JSON.stringify(contenu)).run()
-    deliveryInseree = true
-    const fin = await villeTacheAgentTerminer(db, taskId, [deliveryId], { now: at })
-    if (!fin.ok) throw Error(fin.raison || 'clôture de la tâche impossible')
-    await villeEdictTrace(db, tacheId, role, 'livraison', `${titre} — livré par ${nom} (${role}, ${bureauLabel}) : OUTBOX ${outbox.fichier} · livraison ${deliveryId} · tâche agent n°${taskId} · modèle ${out.model} · coût ${out.execution?.cout ?? 0} + ${exMission?.cout ?? 0} = ${coutTotal} ₳ · outils ${outilsTexte}.`, 1)
-    await villeMarkActivity(db, role, { status: 'done', action: `Livraison · ${titre}`.slice(0, 180), detail: `${outbox.fichier} · ${deliveryId} · ${coutTotal} ₳`, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, livraison: deliveryId, outbox: outbox.id, cout: coutTotal } }).catch(() => {})
-    const liv = { id: deliveryId, value: 1, unit: EDICT_MISSION_UNITE, zone, source: sourceObj, agent: role, bureau, measuredAt: iso, fichier: outbox.fichier }
+    if (!fin.ok) {
+      const motif = `Échec daté ${iso} : clôture de la tâche agent n°${taskId} impossible — ${fin.raison || 'refus de clôture'}`
+      await villeTacheAgentMarquerBloquee(db, taskId, motif.slice(0, 500), { now: Date.now() }).catch(() => {})
+      await villeEdictTrace(db, tacheId, role, 'blocage', `${titre} — ${motif} · livrable conservé : OUTBOX ${dep.fichier} · livraison ${dep.deliveryId}.`.slice(0, 900), 0).catch(() => {})
+      await villeMarkActivity(db, role, { status: 'blocked', action: `Blocage · ${titre}`.slice(0, 180), detail: motif.slice(0, 300), ok: false, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, ok: false, outbox: dep.outbox.id, livraison: dep.deliveryId } }).catch(() => {})
+      return { ok: false, tacheId, livraisons: [dep.liv], fichier: dep.fichier, outbox_id: dep.outbox.id, outbox, texte: motif }
+    }
+    await villeEdictTrace(db, tacheId, role, 'livraison', `${titre} — livré par ${nom} (${role}, ${bureauLabel}) : OUTBOX ${dep.fichier} · livraison ${dep.deliveryId} · tâche agent n°${taskId} · modèle ${out.model} · coût ${out.execution?.cout ?? 0} + ${exMission?.cout ?? 0} = ${dep.coutTotal} ₳ · outils ${outilsTexte()}.`, 1)
+    await villeMarkActivity(db, role, { status: 'done', action: `Livraison · ${titre}`.slice(0, 180), detail: `${dep.fichier} · ${dep.deliveryId} · ${dep.coutTotal} ₳`, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, livraison: dep.deliveryId, outbox: dep.outbox.id, cout: dep.coutTotal } }).catch(() => {})
     return {
-      ok: true, tacheId, livraisons: [liv], fichier: outbox.fichier, outbox_id: outbox.id, outbox,
-      cout: coutTotal, execution_modele: out.execution?.id ?? null, execution_livraison: exMission?.id ?? null,
-      texte: `Livrable ${outbox.fichier} (${deliveryId}) — modèle ${out.model} · coût ${coutTotal} ₳.`,
+      ok: true, tacheId, livraisons: [dep.liv], fichier: dep.fichier, outbox_id: dep.outbox.id, outbox,
+      cout: dep.coutTotal, execution_modele: out.execution?.id ?? null, execution_livraison: exMission?.id ?? null,
+      texte: `Livrable ${dep.fichier} (${dep.deliveryId}) — modèle ${out.model} · coût ${dep.coutTotal} ₳.`,
     }
   } catch (error) {
-    const motif = String(error?.message || error).slice(0, 300) || 'échec inconnu'
-    const atB = Date.now()
-    if (taskId) await villeTacheAgentMarquerBloquee(db, taskId, motif, { now: atB }).catch(() => {})
-    if (deliveryInseree) { try { await sql(db, 'DELETE FROM ville_livraisons WHERE id=?', deliveryId).run() } catch {} }
-    if (outbox?.id) { try { await sql(db, 'DELETE FROM ville_outbox WHERE id=?', outbox.id).run() } catch {} }
-    await villeEdictTrace(db, tacheId, role, 'blocage', `${titre} — bloqué le ${new Date(atB).toISOString()}${taskId ? ' (tâche agent n°' + taskId + ')' : ''} : ${motif}`.slice(0, 900), 0).catch(() => {})
-    await villeMarkActivity(db, role, { status: 'blocked', action: `Blocage · ${titre}`.slice(0, 180), detail: motif, ok: false, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId || null, ok: false } }).catch(() => {})
-    return { ok: false, tacheId: taskId || null, livraisons: [], texte: motif }
+    let row = null
+    if (taskId) { try { row = await sql(db, 'SELECT etat,motif,fin FROM ville_taches_agents WHERE id=?', taskId).first() } catch {} }
+    return await fail(String(error?.message || error).slice(0, 300) || 'échec inconnu', { markBlocked: Boolean(taskId) && row?.etat !== 'bloquee', blocage: row })
   }
 }
 
@@ -1142,33 +1348,72 @@ async function villeEdictRun(db, env, tacheId, texte) {
         const item = plan[itemIndex]
         await villeEdictSetState(db, tacheId, 'en_cours')
         const role = EDICT_ALIAS(item.role)
+        const mCh = await getPersonnage(db, role).catch(() => null)
+        const consigne = item.consigne || item.titre || texte
         if (!canTalk.has(role)) {
           const motif = `shangshu ne peut pas parler à « ${item.role} » (hors matrice de permissions).`
           await villeEdictTrace(db, tacheId, 'shangshu', 'refus', motif, 0)
-          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: motif })
+          const fb = await villeEdictMissionDeposerBlocage(db, { tacheId, index: itemIndex, item, role, ch: mCh, equipeRoles, motif, consigne })
+          if (fb.dep) await villeEdictTrace(db, tacheId, role, 'livraison', `${item.titre} — hors matrice de permissions, livrable de traçabilité : OUTBOX ${fb.dep.fichier} · livraison ${fb.dep.deliveryId} · ${fb.motifDate}`.slice(0, 900), 0).catch(() => {})
+          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: fb.motifDate, livraisons: fb.dep ? [fb.dep.liv] : [], ...(fb.dep ? { fichier: fb.dep.fichier, outbox_id: fb.dep.outbox.id } : {}) })
           continue
         }
         if (['creer_agent', 'creer_sous_agent', 'creer_robot'].includes(item.action)) {
           const cr = await villeEdictExecuteCreation(db, env, { item, tacheId, par: role, texte })
           if (cr.ok) await villeEdictTrace(db, tacheId, role, item.action, cr.message, 1)
-          resultats.push({ role, titre: item.titre, action: item.action, ok: cr.ok, texte: cr.message, cible: cr.cible || null })
+          const isoCr = new Date().toISOString()
+          const docCr = [
+            `# Livrable de mission · ${item.titre || role}`,
+            '',
+            `- Ordre : n°${tacheId} · sous-tâche ${itemIndex + 1}`,
+            `- Ministère : ${mCh?.name || role} (${role})`,
+            `- Date : ${isoCr}`,
+            `- Statut : ${cr.ok ? 'création réalisée' : 'création refusée — livrable de traçabilité'}`,
+            '',
+            '## Ce qui a été vérifié',
+            '',
+            `- ${cr.message || (cr.ok ? 'création enregistrée' : 'création refusée')}`,
+            ...(cr.cible ? [`- Cible réelle en base : ${cr.cible}`] : []),
+            ...(cr.cout != null ? [`- Coût enregistré : ${cr.cout} ₳`] : []),
+            ...(cr.ok ? [] : ['', '## Ce qui manque', '', `- ${cr.message || 'création non réalisée'}`, "- Aucun agent, robot ou sous-agent supplémentaire n'a été inventé."]),
+            '',
+            "Aucune donnée absente n'a été inventée.",
+          ].join('\n')
+          let dep = null
+          try {
+            dep = await villeEdictMissionDeposer(db, {
+              tacheId, index: itemIndex, item, role, ch: mCh, equipeRoles, contenu: docCr,
+              kind: cr.ok ? 'livrable-mission-creation' : 'livrable-mission-blocage',
+              outils: [{ connector: item.action, ok: Boolean(cr.ok), rows: null, summary: String(cr.message || '').slice(0, 400) }],
+              extrait: docCr.slice(0, 2000),
+            })
+            await villeEdictTrace(db, tacheId, role, 'livraison', `${item.titre} — ${cr.ok ? 'création livrée' : 'refus de création tracé'} : OUTBOX ${dep.fichier} · livraison ${dep.deliveryId}${cr.cible ? ' · cible ' + cr.cible : ''}.`, cr.ok ? 1 : 0)
+          } catch (error) {
+            await villeEdictTrace(db, tacheId, role, 'blocage', `Échec daté ${isoCr} : dépôt OUTBOX impossible pour ${item.titre} — ${String(error?.message || error).slice(0, 200)}`, 0).catch(() => {})
+          }
+          resultats.push({
+            role, titre: item.titre, action: item.action, ok: cr.ok, texte: cr.message, cible: cr.cible || null,
+            livraisons: dep ? [dep.liv] : [], ...(dep ? { fichier: dep.fichier, outbox_id: dep.outbox.id } : {}),
+          })
           continue
         }
-        const mCh = await getPersonnage(db, role)
         if (!mCh) {
           const motif = `Rôle inconnu : ${role}.`
           await villeEdictTrace(db, tacheId, 'shangshu', 'refus', motif, 0)
-          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: motif })
+          const fb = await villeEdictMissionDeposerBlocage(db, { tacheId, index: itemIndex, item, role, ch: null, equipeRoles, motif, consigne })
+          if (fb.dep) await villeEdictTrace(db, tacheId, role, 'livraison', `${item.titre} — rôle inconnu, livrable de traçabilité : OUTBOX ${fb.dep.fichier} · livraison ${fb.dep.deliveryId} · ${fb.motifDate}`.slice(0, 900), 0).catch(() => {})
+          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: fb.motifDate, livraisons: fb.dep ? [fb.dep.liv] : [], ...(fb.dep ? { fichier: fb.dep.fichier, outbox_id: fb.dep.outbox.id } : {}) })
           continue
         }
         if (equipeRoles.get(role)?.statut !== 'actif') {
           const motif = `Agent ${role} retiré de l'équipe après la revue des agents : aucune tâche distribuée.`
           await villeEdictTrace(db, tacheId, 'shangshu', 'refus', motif, 0)
-          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: motif, livraisons: [] })
+          const fb = await villeEdictMissionDeposerBlocage(db, { tacheId, index: itemIndex, item, role, ch: mCh, equipeRoles, motif, consigne })
+          if (fb.dep) await villeEdictTrace(db, tacheId, role, 'livraison', `${item.titre} — agent retiré, livrable de traçabilité : OUTBOX ${fb.dep.fichier} · livraison ${fb.dep.deliveryId} · ${fb.motifDate}`.slice(0, 900), 0).catch(() => {})
+          resultats.push({ role: item.role, titre: item.titre, action: item.action, ok: false, texte: fb.motifDate, livraisons: fb.dep ? [fb.dep.liv] : [], ...(fb.dep ? { fichier: fb.dep.fichier, outbox_id: fb.dep.outbox.id } : {}) })
           continue
         }
-        const consigne = item.consigne || item.titre || texte
-        const mesureItem = ATLAS_DELIVERY_ROLES.includes(role) && (atlasOrder || Boolean(zoneChoice?.matched) || /\b(istat|atlas|pharmac\w*|donn[ée]es?|mesures?|relev[ée]s?)\b/i.test(`${item.titre || ''} ${consigne}`))
+        const mesureItem = Boolean(atlasOrder || zoneChoice?.matched)
         if (!mesureItem) {
           const mr = await villeEdictMissionExecuter(db, env, { tacheId, item, index: itemIndex, role, ch: mCh, consigne, texte, equipeRoles })
           resultats.push({
@@ -1191,7 +1436,15 @@ async function villeEdictRun(db, env, tacheId, texte) {
           const motif = String(orchRes.texte || 'échec').slice(0, 400)
           await villeEdictTrace(db, tacheId, role, 'refus', `${item.titre} — ${motif}`, 0).catch(() => {})
           await villeEdictTrace(db, tacheId, role, 'execution', `${item.titre} — ${motif}`.slice(0, 900), 0).catch(() => {})
-          resultats.push({ role, titre: item.titre, action: item.action, ok: false, texte: motif, tacheId: orchRes.tacheId || null, livraisons: [] })
+          const fb = await villeEdictMissionDeposerBlocage(db, {
+            tacheId, index: itemIndex, item, role, ch: mCh, equipeRoles, taskId: orchRes.tacheId || null, motif, consigne,
+            outilsTexte: facts.length ? 'outils du ministère (faits réels ci-dessous)' : 'aucun', facts,
+          })
+          if (fb.dep) await villeEdictTrace(db, tacheId, role, 'livraison', `${item.titre} — livrable de traçabilité (bloqué) : OUTBOX ${fb.dep.fichier} · livraison ${fb.dep.deliveryId} · ${fb.motifDate}`.slice(0, 900), 0).catch(() => {})
+          resultats.push({
+            role, titre: item.titre, action: item.action, ok: false, texte: fb.motifDate, tacheId: orchRes.tacheId || null,
+            livraisons: fb.dep ? [fb.dep.liv] : [], ...(fb.dep ? { fichier: fb.dep.fichier, outbox_id: fb.dep.outbox.id } : {}),
+          })
           continue
         }
         for (const d of livraisons) {
@@ -1208,10 +1461,12 @@ async function villeEdictRun(db, env, tacheId, texte) {
 
       const total = resultats.length
       const reussies = resultats.filter(r => r.ok).length
+      const bloquees = total - reussies
+      const livrees = resultats.filter(r => Array.isArray(r.livraisons) && r.livraisons.length > 0).length
       const lignes = resultats.map((r, i) => `${i + 1}. ${r.role} · ${r.titre} : ${r.ok ? 'réussi' : 'échec'} — ${String(r.texte).slice(0, 200)}`).join('\n')
-      const compPrompt = `Résultats réels des ministères (${reussies}/${total} sous-tâches réussies) :\n${lignes}\n\nCompile le rapport final pour le propriétaire. Commence par le compte exact ${reussies}/${total}. N'invente rien.`
+      const compPrompt = `Résultats réels des ministères (${reussies}/${total} sous-tâches réussies, ${bloquees} bloquée(s), ${livrees} fichier(s) OUTBOX) :\n${lignes}\n\nCompile le rapport final pour le propriétaire. Commence par le compte exact ${reussies}/${total}. N'invente rien.`
       const compOut = await villeEdictModel(db, env, tacheId, 'shangshu', compPrompt, `Directive de shangshu : ${sRole?.directive || ''}`, 'rapport')
-      const entete = `Bilan shangshu : ${reussies}/${total} sous-tâche(s) réussie(s).`
+      const entete = `Bilan shangshu : ${reussies}/${total} sous-tâche(s) réussie(s), ${bloquees} bloquée(s), ${livrees}/${total} fichier(s) OUTBOX livré(s).`
       const compText = compOut.ok ? String(compOut.text || '').trim() : ''
       const noteLine = zoneNote ? `${zoneNote}\n` : ''
       let rapportEchec = false

@@ -329,13 +329,25 @@ async function villeRunTools(db, env, ch, text, channel, meta = {}) {
   return { facts, tools, refusals }
 }
 
+function villeModeleJsonCoupe(text) {
+  const raw = String(text || '').trim()
+  if (!/^[\[{]/.test(raw)) return false
+  try {
+    const parsed = JSON.parse(raw)
+    return !(parsed && typeof parsed === 'object')
+  } catch { return true }
+}
+
 async function villeModel(env, ch, history, question, context, opts = {}) {
   const sys = `Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament} Façon de parler : ${ch.speech} Consigne : ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
   if (env?.VILLE_MODEL) {
-    const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history, question, context })
+    const modelInput = { personnage: ch, system: sys, history, question, context }
+    if (Number.isFinite(Number(opts.maxTokens)) && Number(opts.maxTokens) > 0) modelInput.maxTokens = Number(opts.maxTokens)
+    const r = await env.VILLE_MODEL(modelInput)
     if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
     const parsed = villeModelContent(r.text, { reasoning: r.reasoning ?? r.reasoning_content }, { raw: Boolean(opts.raw) })
     if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
+    if (opts.raw && villeModeleJsonCoupe(parsed.text)) throw Object.assign(Error('Réponse JSON tronquée ou illisible du modèle'), { status: 502 })
     return { text: parsed.text, model: r.model || ch.model || 'auto', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }
   if (env?.GATEWAY) {
@@ -347,8 +359,10 @@ async function villeModel(env, ch, history, question, context, opts = {}) {
       ? 'Réponds en Markdown structuré et complet, sans JSON, sans inventer de fait ni de chiffre.'
       : 'Réponds en français, brièvement, en texte simple, sans JSON et sans balises Markdown, sans inventer de chiffre.'
     const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} ${format} Tiens compte de l'historique et cite les résultats réels des outils fournis.\n\n` + lines.join('\n')
+    const gwOpts = { session: 'ville-' + ch.id, agent: ch.id }
+    if (Number.isFinite(Number(opts.maxTokens)) && Number(opts.maxTokens) > 0) gwOpts.maxTokens = Number(opts.maxTokens)
     let r
-    try { r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id }) }
+    try { r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], gwOpts) }
     catch (error) { throw Object.assign(Error('Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160)), { status: 503 }) }
     if (!r?.ok) {
       let detail = ''
@@ -368,6 +382,7 @@ async function villeModel(env, ch, history, question, context, opts = {}) {
       const reason = parsed.reasoning ? 'Le modèle a rendu un raisonnement sans réponse finale' : 'Réponse vide du modèle'
       throw Object.assign(Error(reason), { status: 502 })
     }
+    if (opts.raw && villeModeleJsonCoupe(parsed.text)) throw Object.assign(Error('Réponse JSON tronquée ou illisible du modèle'), { status: 502 })
     return { text: parsed.text, model: data?.model || ch.model || 'auto', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }
   if (env?.DESK_CHAT) {

@@ -536,8 +536,15 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       let raw = ''
       let data = null
       try { raw = await response.text(); data = JSON.parse(raw) } catch {
+        if (!relance) {
+          relance = true
+          const next = Math.min(64000, Math.max(DIRECTION_MIN_RETRY_TOKENS, maxTokens * 2))
+          maxTokens = Math.max(next, maxTokens + 1)
+          continue
+        }
         infEnregistrer(db, 'direction', { at: now(), ok: false })
-        return Response.json({ error: { message: `bassin direction (${modelDir}) : réponse illisible — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
+        const why = `réponse illisible après relance (max_tokens ${maxTokens})`
+        return Response.json({ error: { message: `bassin direction (${modelDir}) : ${why} — aucun repli sur les fournisseurs gratuits`, type: 'direction_error' } }, { status: 502 })
       }
       if (!readContent(data)) {
         const reasoned = Boolean(readReasoning(data))

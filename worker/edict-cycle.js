@@ -65,9 +65,18 @@ function villeEdictCycleOrdreLabel(livraisons) {
   return `${livraisons.length} livraison(s) ATLAS neuve(s) : ${livraisons.map(l => `${l.zone?.label || l.zone?.region || 'zone'} ${l.value} ${l.unit}`).join(' ; ')}.`
 }
 
+// Une tâche d'agent de mission (zone ZZ:mission) est pilotée par shangshu et son ministère :
+// le cycle autonome ne doit ni l'exécuter comme une mesure ATLAS ni écraser le bilan de l'ordre.
+function villeEdictCycleEstMission(row) {
+  const z = villeOrchZoneDeTache(row) || {}
+  const zone = z.zone || {}
+  return zone.type === 'mission' || zone.scope === 'mission' || /^ZZ:mission:/.test(String(z.key || zone.key || row?.zone || ''))
+}
+
 // Exécute une tâche d'agent ouverte (reprise par le cycle) et rend ses résultats réels.
 async function villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, now) {
   const rows = (await sql(db, "SELECT * FROM ville_taches_agents WHERE etat IN ('planifiee','distribuee','en_cours') ORDER BY id").all()).results
+    .filter(row => !villeEdictCycleEstMission(row))
   const resultats = [], livraisons = []
   for (const row of rows) {
     const dec = await villeAutonomieLog(db, {
@@ -257,26 +266,40 @@ async function villeEdictAutonomousCycle(db, env = {}) {
     }
 
     // 2. Une tâche d'agent ouverte est reprise avant toute nouvelle planification.
-    if (needs.tachesOuvertes.length) {
-      const ordreId = needs.tachesOuvertes[0].ordre ?? null
-      const zoneT = villeOrchZoneDeTache(needs.tachesOuvertes[0])
+    const tachesOuvertesCycle = (needs.tachesOuvertes || []).filter(t => !villeEdictCycleEstMission(t))
+    if (tachesOuvertesCycle.length) {
+      const ordreId = tachesOuvertesCycle[0].ordre ?? null
+      const zoneT = villeOrchZoneDeTache(tachesOuvertesCycle[0])
       const entry = zoneT.key ? (plan.catalog.find(e => e.key === zoneT.key) || null) : null
       await villeAutonomieLog(db, {
         cycle: autoCycleId, at: Date.now(), acteur: 'zhongshu', categorie: 'evolution', action: 'choisir_zone',
         cible: zoneT.key, cible_label: entry ? villeAtlasZoneTitle(entry) : (zoneT.key || 'tâche ouverte'),
         ref_zone: zoneT.key, ref_tache: ordreId,
-        motif: `Reprise prioritaire : ${needs.tachesOuvertes.length} tâche(s) d'agent ouverte(s) sur ${zoneT.key || 'zone en cours'} · ${needs.tachesOuvertes.map(t => `n°${t.id} ${t.agent}`).join(', ')}.`,
-        declencheur: { zone: zoneT.key, tachesOuvertes: needs.tachesOuvertes.length, taches: needs.tachesOuvertes.map(t => ({ id: t.id, agent: t.agent, etat: t.etat })), source: plan.source?.file || null, releve: plan.source?.releve || null, tache: ordreId },
-        avant: { tachesOuvertes: needs.tachesOuvertes.length }, apres: { zoneReprise: zoneT.key || null },
-        effet: { zone: zoneT.key || null, tachesOuvertes: needs.tachesOuvertes.length, reprise: true },
+        motif: `Reprise prioritaire : ${tachesOuvertesCycle.length} tâche(s) d'agent ouverte(s) sur ${zoneT.key || 'zone en cours'} · ${tachesOuvertesCycle.map(t => `n°${t.id} ${t.agent}`).join(', ')}.`,
+        declencheur: { zone: zoneT.key, tachesOuvertes: tachesOuvertesCycle.length, taches: tachesOuvertesCycle.map(t => ({ id: t.id, agent: t.agent, etat: t.etat })), source: plan.source?.file || null, releve: plan.source?.releve || null, tache: ordreId },
+        avant: { tachesOuvertes: tachesOuvertesCycle.length }, apres: { zoneReprise: zoneT.key || null },
+        effet: { zone: zoneT.key || null, tachesOuvertes: tachesOuvertesCycle.length, reprise: true },
       }).catch(() => {})
       const rep = await villeEdictCycleTacheOuverte(db, env, ordreId, autoCycleId, Date.now())
       const livraisons = rep.livraisons
       const resultats = rep.resultats
-      const reussies = resultats.filter(r => r.ok).length
-      const rapport = `Bilan autonome (reprise) : ${reussies}/${resultats.length} tâche(s) d'agent réussie(s). ${villeEdictCycleOrdreLabel(livraisons)}`
+      let resultatsBilan = resultats
       if (ordreId) {
-        await villeEdictSetState(db, ordreId, livraisons.length ? 'terminee' : 'bloquee', { resultats: [...resultats], rapport })
+        let rowB = null
+        try { rowB = await sql(db, 'SELECT plan,resultats FROM ville_edict_taches WHERE id=?', ordreId).first() } catch {}
+        let planB = [], stockesB = []
+        try { planB = JSON.parse(rowB?.plan || '[]') } catch {}
+        try { stockesB = JSON.parse(rowB?.resultats || '[]') } catch {}
+        if (Array.isArray(stockesB) && stockesB.length > resultatsBilan.length) resultatsBilan = stockesB
+        if (Array.isArray(planB) && planB.length > resultatsBilan.length) {
+          resultatsBilan = [...resultatsBilan, ...planB.slice(resultatsBilan.length).map(p => ({ role: p.role, titre: p.titre || '', action: p.action || 'lecture', ok: false, texte: 'non exécutée', livraisons: [] }))]
+        }
+      }
+      const reussies = resultatsBilan.filter(r => r.ok).length
+      const bloquees = resultatsBilan.length - reussies
+      const rapport = `Bilan autonome (reprise) : ${reussies}/${resultatsBilan.length} tâche(s) d'agent réussie(s), ${bloquees} bloquée(s). ${villeEdictCycleOrdreLabel(livraisons)}`
+      if (ordreId) {
+        await villeEdictSetState(db, ordreId, livraisons.length ? 'terminee' : 'bloquee', { resultats: [...resultatsBilan], rapport })
         await villeEdictTrace(db, ordreId, 'shangshu', 'rapport', rapport, reussies > 0 ? 1 : 0).catch(() => {})
       }
       await villeEdictCycleExec(db, 'shangshu', 'rapport', { tache: ordreId, reprise: true, livraisons: livraisons.length }, rapport, reussies > 0, Date.now()).catch(() => {})

@@ -356,3 +356,47 @@ test('Inférence · direction : un raisonnement sans contenu final après relanc
   assert.match(data.error.message, /raisonnement sans contenu final après relance \(max_tokens 8000\)/)
   assert.doesNotMatch(data.error.message, /réponse vide/)
 })
+
+test('Inférence · direction : une réponse HTTP illisible est relancée avec un budget plus grand', async () => {
+  const DB = openDB(':memory:')
+  const calls = []
+  const rt = createGatewayRuntime({
+    db: DB,
+    env: { DEEPSEEK_API_KEY: 'sk-test-illisible' },
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}')
+      calls.push(body)
+      if (calls.length === 1) return new Response('<html>réponse non JSON du fournisseur</html>', { status: 200, headers: { 'content-type': 'text/html' } })
+      return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '{"taches":[]}' } }] })
+    },
+  })
+  await rt.refresh('test', 'test')
+  const r = await rt.gateway(0, [{ role: 'user', content: 'Planifie la ville.' }], { agent: 'zhongshu', maxTokens: 1600 })
+  assert.equal(r.status, 200, 'la relance illisible réussit')
+  const data = await r.json()
+  assert.equal(calls.length, 2, 'un seul nouveau tir')
+  assert.equal(calls[0].max_tokens, 1600)
+  assert.ok(calls[1].max_tokens >= 8000, 'budget de relance : ' + calls[1].max_tokens)
+  assert.ok(calls[1].max_tokens > calls[0].max_tokens)
+  assert.equal(data.choices[0].message.content, '{"taches":[]}')
+})
+
+test('Inférence · direction : une réponse illisible après relance échoue avec une erreur datée explicite', async () => {
+  const DB = openDB(':memory:')
+  const calls = []
+  const rt = createGatewayRuntime({
+    db: DB,
+    env: { DEEPSEEK_API_KEY: 'sk-test-illisible' },
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}')
+      calls.push(body)
+      return new Response('{"choices":[', { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+  })
+  await rt.refresh('test', 'test')
+  const r = await rt.gateway(0, [{ role: 'user', content: 'Planifie la ville.' }], { agent: 'zhongshu', maxTokens: 1600 })
+  assert.equal(r.status, 502)
+  const data = await r.json()
+  assert.equal(calls.length, 2, 'une seule relance, pas de boucle')
+  assert.match(data.error.message, /réponse illisible après relance \(max_tokens 8000\)/)
+})
