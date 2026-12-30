@@ -30,8 +30,8 @@ function villeOrchZoneDeTache(row) {
   const z = villeOrchParse(row.zone, null)
   if (!z || typeof z !== 'object') return { key: null, zone: null }
   if (!z.country && z.key) {
-    // Zone de lot du cahier : identifiant propre, hors catalogue ATLAS, sans charger le relevé.
-    if (z.type === 'lot' || z.scope === 'lot') return { key: String(z.key), zone: z }
+    // Zone de lot du cahier ou de mission : identifiant propre, hors catalogue ATLAS, sans charger le relevé.
+    if (['lot', 'mission'].includes(z.type) || ['lot', 'mission'].includes(z.scope)) return { key: String(z.key), zone: z }
     try {
       const entry = villeAtlasZoneCatalog().find(e => e.key === z.key)
       if (entry) return { key: entry.key, zone: entry.zone }
@@ -665,13 +665,24 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
   for (const r of taskAgentRows) { const k = Number(r.ordre); if (!Number.isFinite(k)) continue; if (!taskAgentByOrder.has(k)) taskAgentByOrder.set(k, []); taskAgentByOrder.get(k).push(r) }
   const rawLivRows = await safe('SELECT id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,tache_agent,fichier,at FROM ville_livraisons ORDER BY at DESC, id DESC LIMIT 500')
   const livRows = rawLivRows.filter(r => !villeAtlasEstCompteurInterne({ id: r.id, unite: r.unite }).compteur && villeAtlasProvenanceOk(villeOrchParse(r.source, {})))
-  const outboxRows = await safe('SELECT id,bureau,nom,agent,agent_nom,tache,zone,mesure,source,at FROM ville_outbox ORDER BY id DESC LIMIT 100')
+  const outboxRows = await safe('SELECT id,bureau,nom,agent,agent_nom,tache,zone,mesure,source,livraison_id,at FROM ville_outbox ORDER BY id DESC LIMIT 100')
   const routineRows = await safe('SELECT * FROM ville_taches ORDER BY id DESC LIMIT 40')
   const cycleRows = await safe('SELECT * FROM ville_autonomie_cycles ORDER BY id DESC LIMIT 16')
   const decisionRows = await safe('SELECT * FROM ville_autonomie_decisions ORDER BY id DESC LIMIT 120')
   const execRows = await safe("SELECT id,personnage,kind,tool,input,output,ok,at,ms FROM ville_executions WHERE kind IN ('modele','chat') ORDER BY id DESC LIMIT 40")
   const deliveredByAgentTask = new Map()
   for (const l of livRows) { const k = l.tache_agent != null ? Number(l.tache_agent) : null; if (k == null) continue; if (!deliveredByAgentTask.has(k)) deliveredByAgentTask.set(k, []); deliveredByAgentTask.get(k).push(l) }
+  const coutRows = await safe("SELECT input,cout FROM ville_executions WHERE kind IN ('modele','outil','mission','execution','planification','revue') ORDER BY id DESC LIMIT 500")
+  const coutByAgentTask = new Map()
+  for (const e of coutRows) {
+    const inp = villeOrchParse(e.input, {})
+    const k = inp?.tache_agent != null ? Number(inp.tache_agent) : null
+    if (k == null) continue
+    const cur = coutByAgentTask.get(k) || { cout: 0, executions: 0 }
+    cur.cout += Number(e.cout) || 0
+    cur.executions += 1
+    coutByAgentTask.set(k, cur)
+  }
 
   const agentInfo = id => {
     const c = ctx.chars.find(x => x.id === id)
@@ -703,8 +714,10 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
       fichier: l.fichier || null, at: l.at, agent: l.agent || null, tache: l.tache ?? null, tache_agent: l.tache_agent ?? null,
     }
   }
-  const fileView = o => ({ kind: 'fichier', id: 'outbox:' + o.id, outbox_id: o.id, label: o.nom || 'Fichier OUTBOX', fichier: o.nom || null, at: o.at, agent: o.agent || null, bureau: o.bureau || null })
+  const fileView = o => ({ kind: 'fichier', id: 'outbox:' + o.id, outbox_id: o.id, label: o.nom || 'Fichier OUTBOX', fichier: o.nom || null, at: o.at, agent: o.agent || null, bureau: o.bureau || null, livraison_id: o.livraison_id || null })
   const orderFiles = oid => outboxRows.filter(o => Number(o.tache) === Number(oid)).map(fileView)
+  const outboxByDeliveryId = new Map()
+  for (const o of outboxRows) if (o.livraison_id) outboxByDeliveryId.set(String(o.livraison_id), o)
   const agentTitle = id => (ctx.chars.find(c => c.id === id)?.name || id || null)
   const items = []
 
@@ -757,7 +770,9 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
     const equipe = executing.length > 1 ? 'equipe' : 'solo'
     const agents = agentsFor([r.agent])
     const zOne = (() => { try { const z = JSON.parse(r.zone || '{}'); return zoneLabel(z) } catch { return null } })()
-    const prod = (deliveredByAgentTask.get(Number(r.id)) || []).map(livView)
+    const livsTask = deliveredByAgentTask.get(Number(r.id)) || []
+    const prod = [...livsTask.map(livView), ...livsTask.map(l => outboxByDeliveryId.get(String(l.id))).filter(Boolean).map(fileView)]
+    const coutTask = coutByAgentTask.get(Number(r.id)) || { cout: 0, executions: 0 }
     const etatLabel = ACTIVITE_ETATS[r.etat] || r.etat || '—'
     items.push({
       id: 'tache_agent:' + r.id, ref: { kind: 'tache_agent', id: r.id, ordre: r.ordre ?? null }, source: parent?.auteur === 'autonome' ? 'cycle' : (r.ordre != null ? 'ordre' : 'agent'),
@@ -768,6 +783,7 @@ async function villeActiviteVue(db, { now = Date.now() } = {}) {
       depuis: r.cree, depuis_ms: r.cree, maj: r.maj, ou: etatLabel, etape: etatLabel, zone: zOne,
       etat: r.etat, etat_label: etatLabel, objectif: r.objectif || null, source_cible: r.source || null, mesures: villeOrchMesuresArray({ mesures: r.mesures, mesure: r.mesure }),
       production: prod, production_count: prod.length,
+      cout: coutTask.cout, cout_executions: coutTask.executions,
       en_cours: r.etat === 'en_cours', en_attente: ['planifiee', 'distribuee'].includes(r.etat), bloque: r.etat === 'bloquee',
       reference: `tâche agent n°${r.id}` + (r.ordre != null ? ` · ordre n°${r.ordre}` : ''), detail: r.livrable || r.motif || '',
     })

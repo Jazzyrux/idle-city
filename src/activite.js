@@ -140,6 +140,24 @@ function lotInfoHtml(p) {
   </div>`
 }
 
+function missionTaskRow(ordreId, it) {
+  const etat = it?.etat || 'inconnue'
+  const agents = Array.isArray(it?.agents) ? it.agents : []
+  const qui = it?.qui || agents.map(a => a.name).filter(Boolean).join(', ') || DASH
+  return `<article class="ecranRow actPart actPart-${esc(etat)}" data-tache-agent="${esc(it?.ref?.id ?? '')}" data-tache-etat="${esc(etat)}">
+    <div class="actPartHead">
+      <span class="ecranNum"><b>Tâche n°${esc(dash(it?.ref?.id))}</b><small>${esc(dash(it?.etat_label || it?.ou))}</small></span>
+      <span class="ecranTxt"><b>${esc(dash(it?.quoi))}</b><small>${esc(dash(qui))}${it?.zone ? ' · ' + esc(dash(it.zone)) : ''}</small><small>${esc(dash(it?.detail))}</small></span>
+    </div>
+    <div class="actPartInfo">
+      <span class="actLotEtat actLotEtat-${esc(etat)}">${esc(dash(it?.etat_label || it?.ou))}</span>
+      <small>Source cible : ${esc(dash(it?.source_cible))} · mesures : ${esc((it?.mesures || []).join(', ') || DASH)} · coût réel : ${esc(countDash(it?.cout))} ₳${it?.cout_executions ? ' (' + esc(countDash(it.cout_executions)) + ' exécution(s))' : ''}</small>
+      <div class="actPartActions">${agents.map(a => `<button type="button" class="ecranChip" data-fiche="agent:${esc(a.id)}">Agent ${esc(dash(a.name))}</button>`).join('')}${it?.ref?.id != null ? `<button type="button" class="ecranChip" data-fiche="task:${esc(ordreId)}">Tâche dans la hiérarchie</button>` : ''}</div>
+      <div class="actProd"><span class="actProdLabel">Production liée · ${esc(countDash(it?.production_count))}</span>${productionChips(it)}</div>
+    </div>
+  </article>`
+}
+
 function partRow(id, p) {
   const etat = p?.etat || 'attribue'
   const qui = p?.agent_nom || p?.role || DASH
@@ -163,12 +181,14 @@ function ordreDetailHtml(d, opts) {
   const cahier = act.cahier && String(act.cahier.id) === String(id) ? act.cahier : null
   const work = Array.isArray(act.travail) ? act.travail.find(i => i.ref?.kind === 'ordre' && String(i.ref.id) === String(id)) : null
   const plan = cahier?.parts || (Array.isArray(task?.plan) ? task.plan : [])
+  const isCahier = Boolean(cahier || task?.cahier || work?.cahier || plan.some(p => p?.cahier))
+  const ministerTasks = Array.isArray(act.travail) ? act.travail.filter(i => i.ref?.kind === 'tache_agent' && String(i.ref.ordre) === String(id)) : []
   const titre = cahier?.titre || task?.titre || work?.quoi || ('Ordre n°' + id)
   const etatLabel = cahier?.etat_label || task?.etat_label || work?.etat_label || DASH
   const texte = cahier?.texte || task?.ordre || ''
   const trace = Array.isArray(cahier?.trace) ? cahier.trace : (Array.isArray(task?.trace) ? task.trace : [])
-  const part = selectedPart != null ? plan.find(p => String(p.lot ?? p.titre) === selectedPart) : null
-  const selected = part || (selectedPart != null ? plan[Number(selectedPart)] : null)
+  const part = isCahier && selectedPart != null ? plan.find(p => String(p.lot ?? p.titre) === selectedPart) : null
+  const selected = part || (isCahier && selectedPart != null ? plan[Number(selectedPart)] : null)
   const fullTrace = trace.length ? `<details class="ecranDetails"><summary>Trace réelle · ${esc(countDash(trace.length))} étape(s)</summary>
     <ol class="actTrace">${trace.map(x => `<li class="${x.ok ? '' : 'ko'}"><b>${esc(dash(x.role_nom || x.role))}</b> · ${esc(ACTION_LABELS[x.action] || x.action)} — ${esc(dash(x.detail))} <small>${timeTag(x.at, x.at_iso)}</small></li>`).join('')}</ol>
   </details>` : ''
@@ -190,8 +210,12 @@ function ordreDetailHtml(d, opts) {
         ${Array.isArray(selected.points) && selected.points.length ? `<ul class="actPoints">${selected.points.map(pt => `<li>${esc(pt)}</li>`).join('')}</ul>` : ''}
         ${selected.texte ? `<details class="ecranDetails" open><summary>Texte du lot</summary><pre class="actTexte">${esc(selected.texte)}</pre></details>` : ''}
       </section>` : ''}
-      <h3>Part des ministères · ${esc(countDash(plan.length))} lot(s)</h3>
-      <div class="ecranList">${plan.length ? plan.map(p => partRow(id, p)).join('') : `<p class="ecranEmpty">Aucun lot attribué pour le moment : ${DASH}</p>`}</div>
+      ${isCahier ? `<h3>Part des ministères · ${esc(countDash(plan.length))} lot(s)</h3>
+      <div class="ecranList">${plan.length ? plan.map(p => partRow(id, p)).join('') : `<p class="ecranEmpty">Aucun lot attribué pour le moment : ${DASH}</p>`}</div>` : `<h3>Plan des ministères · ${esc(countDash(plan.length))} sous-tâche(s)</h3>
+      <div class="ecranList">${plan.length ? plan.map(p => `<article class="ecranRow actPart"><div class="actPartHead"><span class="ecranNum"><b>${esc(dash(p.role))}</b><small>${esc(dash(p.action || 'lecture'))}</small></span><span class="ecranTxt"><b>${esc(dash(p.titre))}</b><small>${esc(dash(p.consigne))}</small>${p.livrable ? `<small>Livrable attendu : ${esc(dash(p.livrable))}</small>` : ''}</span></div></article>`).join('') : `<p class="ecranEmpty">Aucun plan de ministère pour le moment : ${DASH}</p>`}</div>
+      <h3>Tâches des ministères · ${esc(countDash(ministerTasks.length))}</h3>
+      <div class="ecranList">${ministerTasks.length ? ministerTasks.map(it => missionTaskRow(id, it)).join('') : `<p class="ecranEmpty">Aucune tâche d’agent créée pour le moment : ${DASH}</p>`}</div>
+      ${work && Array.isArray(work.production) && work.production.length ? `<h3>Livrables et fichiers de la mission · ${esc(countDash(work.production_count))}</h3><div class="ecranTags">${productionChips(work)}</div>` : ''}`}
       ${texte ? `<details class="ecranDetails"><summary>Lire l’ordre entier · ${esc(countDash(String(texte).length))} caractères</summary><pre class="actTexte">${esc(texte)}</pre></details>` : ''}
       ${fullTrace}
       <div class="ecranTags">

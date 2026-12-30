@@ -134,6 +134,8 @@ function villeEdictParsePlan(text, roles) {
     if (!role && !titre && !consigne) continue
     out.push({
       role: role || 'libu', titre: titre || role || 'Sous-tâche', action, consigne,
+      objectif: item.objectif ? String(item.objectif).slice(0, 400) : '',
+      livrable: item.livrable ? String(item.livrable).slice(0, 200) : '',
       nom: item.nom ? String(item.nom).slice(0, 60) : '',
       directive: item.directive ? String(item.directive).slice(0, 400) : '',
       bureau: item.bureau ? String(item.bureau).slice(0, 40) : '',
@@ -258,6 +260,7 @@ async function villeEdictCreateTask(db, ordre, auteur = 'proprietaire') {
 // attribué : aucun cycle, aucun réveil périodique, aucune tâche créée sans lot.
 const EDICT_LOT_SEUIL_MS = 15 * 60 * 1000
 const EDICT_LOT_UNITE = 'dossier de lot (OUTBOX)'
+const EDICT_MISSION_UNITE = 'livrable (OUTBOX)'
 const villeEdictLotsRunning = globalThis.__villeEdictLotsEnCours ||= new Set()
 const villeEdictLotsReprise = globalThis.__villeEdictLotsReprises ||= new Set()
 // Les verrous sont propres à chaque base : deux bases ouvertes en parallèle (tests, workers)
@@ -662,32 +665,42 @@ async function villeEdictModel(db, env, tache, roleId, question, context, kind =
   if (!ch) return { ok: false, error: 'Rôle inconnu : ' + roleId, text: '' }
   const started = Date.now()
   const actionLabel = `${villeEdictActionLabels[kind] || kind}${tache ? ' · tâche n°' + tache : ''}`
-  await villeMarkActivity(db, ch.id, { status: 'working', action: actionLabel, detail: String(question).slice(0, 200), kind: 'edict', extra: { tache: tache ?? null } }).catch(() => {})
+  const bureau = opts.bureau || ch.office || null
+  const tool = tache ? `tache-${tache}` : 'edict'
+  const inputBase = { role, tache: tache ?? null, question: String(question).slice(0, 300), ...(opts.tacheAgent != null ? { tache_agent: Number(opts.tacheAgent) } : {}), ...(opts.zone ? { zone: String(opts.zone) } : {}) }
+  await villeMarkActivity(db, ch.id, { status: 'working', action: actionLabel, detail: String(question).slice(0, 200), kind: 'edict', extra: { tache: tache ?? null, ...(opts.tacheAgent != null ? { tache_agent: Number(opts.tacheAgent) } : {}) } }).catch(() => {})
   try {
     const droit = await villeDroitsVerifier(db, ch.id, 'edict', { contexte: `Édict ${kind}${tache ? ' · tâche n°' + tache : ''}`, par: ch.id, sansBudget: Boolean(opts.sansBudget) })
     if (!droit.ok) {
-      await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-        ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300) }), droit.motif, 0, started, Date.now() - started).run()
+      await villeBudgetEnregistrerExecution(db, {
+        personnage: ch.id, kind, tool, input: inputBase, output: droit.motif, ok: false,
+        at: started, ms: Date.now() - started, bureau, cout: 0, facturer: false, detail: 'droit vérifié',
+      }).catch(() => null)
       if (tache) await villeEdictTrace(db, tache, ch.id, 'refus', droit.motif, 0).catch(() => {})
       await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: droit.motif, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false } }).catch(() => {})
-      return { ok: false, text: droit.motif, error: droit.motif, ch }
+      return { ok: false, text: droit.motif, error: droit.motif, ch, execution: null }
     }
     const res = ['zhongshu', 'menxia'].includes(role)
       ? await villeEdictJsonModel(env, ch, question, context)
-      : await villeModel(env, ch, [], question, context)
+      : await villeModel(env, ch, [], question, context, { raw: Boolean(opts.raw) })
     const modelUsed = res.model || ch.model || 'auto'
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300), modele: modelUsed }), String(res.text).slice(0, 900), 1, started, Date.now() - started).run()
+    const ex = await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind, tool, input: { ...inputBase, modele: modelUsed }, output: String(res.text).slice(0, 900), ok: true,
+      at: started, ms: Date.now() - started, bureau, cout: opts.sansBudget ? 0 : null, facturer: !opts.sansBudget,
+      detail: opts.detail || (opts.tacheAgent != null ? 'appel modèle pour livrable' : 'appel modèle Édict'),
+    }).catch(() => null)
     await villeMarkActivity(db, ch.id, { status: 'done', action: actionLabel, detail: res.text, kind: 'edict', extra: { tache: tache ?? null, ok: true, modele: modelUsed } }).catch(() => {})
-    return { ok: true, text: res.text, model: modelUsed, ch }
+    return { ok: true, text: res.text, model: modelUsed, ch, execution: ex ? { id: ex.id, cout: ex.cout, bureau: ex.bureau } : null }
   } catch (error) {
     const iso = new Date(started).toISOString()
     const message = `Échec daté ${iso} : ${String(error?.message || error).slice(0, 200)}`
-    await sql(db, 'INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms) VALUES(?,?,?,?,?,?,?,?)',
-      ch.id, kind, tache ? `tache-${tache}` : 'edict', JSON.stringify({ role, tache: tache ?? null, question: String(question).slice(0, 300), modele: ch.model || 'auto' }), message, 0, started, Date.now() - started).run()
+    const ex = await villeBudgetEnregistrerExecution(db, {
+      personnage: ch.id, kind, tool, input: { ...inputBase, modele: ch.model || 'auto' }, output: message, ok: false,
+      at: started, ms: Date.now() - started, bureau, cout: opts.sansBudget ? 0 : null, facturer: !opts.sansBudget, detail: 'appel modèle Édict en échec',
+    }).catch(() => null)
     if (tache) await villeEdictTrace(db, tache, ch.id, 'echec', message, 0).catch(() => {})
     await villeMarkActivity(db, ch.id, { status: 'blocked', action: actionLabel, detail: message, ok: false, kind: 'edict', extra: { tache: tache ?? null, ok: false } }).catch(() => {})
-    return { ok: false, text: message, error: message, ch }
+    return { ok: false, text: message, error: message, ch, execution: ex ? { id: ex.id, cout: ex.cout, bureau: ex.bureau } : null }
   }
 }
 
@@ -902,6 +915,134 @@ async function villeEdictReportFacts(db, tacheId, resultats, plan) {
   }
 }
 
+// Une sous-tâche de mission non ATLAS produit un vrai livrable : tâche d'agent réelle,
+// outils réels, appel du modèle du ministère, fichier OUTBOX et livraison liée.
+// Aucun texte de remplacement : le fichier contient uniquement la réponse du modèle.
+async function villeEdictMissionExecuter(db, env, { tacheId, item, index = 0, role, ch, consigne, texte, equipeRoles, now = Date.now() } = {}) {
+  const t0 = now
+  const eq = (equipeRoles?.get ? equipeRoles.get(role) : null) || {}
+  const bureau = eq.bureau || ch?.office || 'mairie'
+  const org = villeOrg()
+  const bureauLabel = org.bureaux.find(b => b.id === bureau)?.label || bureau
+  const nom = ch?.name || role
+  const titre = String(item?.titre || role).trim().slice(0, 160)
+  const code = `${tacheId}-${index + 1}`
+  const zone = { key: `ZZ:mission:${code}`, type: 'mission', scope: 'mission', code, label: titre || ('Mission ' + code), title: titre || ('Mission ' + code) }
+  const nomFichier = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}.md`
+  const fichierAttendu = `${villeDroitsSlug(bureau)}/${nomFichier}`
+  const deliveryId = `mission-${tacheId}-${index + 1}-${villeEdictSlug(role)}`
+  let taskId = null
+  let deliveryInseree = false
+  let outbox = null
+  try {
+    const created = await villeTacheAgentCreer(db, {
+      ordre: tacheId, titre, agent: role,
+      objectif: [item?.objectif || titre, consigne ? `Consigne : ${consigne}` : '', `Ordre : ${String(texte || '').slice(0, 1800)}`].filter(Boolean).join('\n').slice(0, 4000),
+      zone, sourceKeys: [fichierAttendu], mesures: [EDICT_MISSION_UNITE],
+      livrable: item?.livrable || titre, outil: 'edict', now: t0,
+    })
+    if (!created.ok) throw Error(created.raison || 'création de la tâche impossible')
+    taskId = created.tache.id
+    await villeTacheAgentDistribuer(db, taskId, { par: 'shangshu', now: Date.now() })
+    await sql(db, "UPDATE ville_taches_agents SET etat='en_cours',debut=COALESCE(debut,?),maj=? WHERE id=?", Date.now(), Date.now(), taskId).run()
+    await villeEdictTrace(db, tacheId, role, 'execution', `${titre} — pris en charge par ${nom} (${role}, ${bureauLabel}) · tâche agent n°${taskId}.`, 1)
+    await villeMarkActivity(db, role, { status: 'working', action: `${titre} · ordre n°${tacheId}`, detail: consigne || titre, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, zone: zone.key } }).catch(() => {})
+
+    // Outils réels du ministère, exécutés et journalisés pour cette tâche d'agent.
+    let toolRun = await villeRunTools(db, env, ch, consigne, 'mission-' + taskId, { tacheAgent: taskId }).catch(() => ({ facts: [], tools: [], refusals: [] }))
+    if (!(toolRun.tools || []).some(t => t.ok)) {
+      // Aucun outil déclenché par la consigne : le ministère utilise son propre outil local
+      // (observations, ISTAT, registre des notices, baie des connecteurs) avant de rédiger.
+      const possibles = []
+      for (const c of ['observations', 'istat', 'documents', 'connecteurs']) {
+        const ok = (ch.connectors || []).includes(c) || (['documents', 'connecteurs'].includes(c) && (ch.tools || []).includes(c))
+        if (ok) possibles.push(c)
+      }
+      for (const c of (ch.connectors || [])) if (!possibles.includes(c) && ['ckan', 'annuaire'].includes(c)) possibles.push(c)
+      for (const connector of possibles) {
+        const extra = await villeRunTools(db, env, ch, `/outil ${connector}`, 'mission-' + taskId, { tacheAgent: taskId }).catch(() => ({ facts: [], tools: [], refusals: [] }))
+        toolRun = {
+          facts: [...(toolRun.facts || []), ...(extra.facts || [])],
+          tools: [...(toolRun.tools || []), ...(extra.tools || [])],
+          refusals: [...(toolRun.refusals || []), ...(extra.refusals || [])],
+        }
+        if ((extra.tools || []).some(t => t.ok)) break
+      }
+    }
+    const outilsTexte = (toolRun.tools || []).map(t => `${t.connector} (${t.ok ? 'ok' : 'échec'})`).join(', ') || 'aucun'
+    const contexte = [
+      `Directive de ton rôle : ${ch?.instruction || ''}`,
+      `Ordre du propriétaire : ${texte}`,
+      `Sous-tâche ${index + 1} du plan validé par menxia, tâche agent n°${taskId} de l'ordre n°${tacheId} : ${titre}`,
+      `Consigne : ${consigne}`,
+      item?.objectif ? `Objectif fixé par le plan : ${item.objectif}` : '',
+      item?.livrable ? `Livrable attendu : ${item.livrable}` : '',
+      toolRun.facts?.length ? `Faits réels obtenus par tes outils :\n${toolRun.facts.join('\n')}` : '',
+      `Outils réellement appelés : ${outilsTexte}.`,
+    ].filter(Boolean).join('\n\n')
+    const question = `Rédige maintenant le livrable complet de cette sous-tâche, prêt à être lu et utilisé, en Markdown. Ce texte sera écrit tel quel dans l'OUTBOX comme livrable réel : ne recopie pas la consigne, ne commente pas ton travail, n'invente aucun fait ni chiffre absent du contexte.`
+    const out = await villeEdictModel(db, env, tacheId, role, question, contexte, 'execution', { tacheAgent: taskId, zone: zone.key, bureau, raw: true, detail: 'appel modèle pour livrable mission' })
+    if (!out.ok) throw Error(out.error || 'modèle indisponible')
+    const texteLivrable = String(out.text || '').trim()
+    if (!texteLivrable) throw Error('réponse vide du modèle : aucun livrable inventé')
+    const at = Date.now()
+    const iso = new Date(at).toISOString()
+    const sourceObj = {
+      name: `Livrable mission n°${tacheId} · ${titre}`.slice(0, 200), dataset: 'livrable de mission (OUTBOX)',
+      file: fichierAttendu, releve: iso.slice(0, 10),
+    }
+    outbox = await villeOutboxDeposer(db, {
+      bureau, nom: nomFichier, contenu: texteLivrable + '\n', type: 'text/markdown; charset=utf-8',
+      agent: role, agentNom: nom, tache: tacheId, zone,
+      mesure: { unite: EDICT_MISSION_UNITE, modele: out.model, execution_id: out.execution?.id ?? null },
+      source: sourceObj, sourceId: `mission:${taskId}`, livraisonId: deliveryId, at,
+    })
+    sourceObj.file = outbox.fichier
+    sourceObj.url = outbox.url
+    const exMission = await villeBudgetEnregistrerExecution(db, {
+      personnage: role, kind: 'mission', tool: 'edict',
+      input: { tache: tacheId, tache_agent: taskId, zone: zone.key, source: outbox.fichier, livraison: deliveryId, execution_modele: out.execution?.id ?? null },
+      output: `${titre} → OUTBOX ${outbox.fichier} (${deliveryId}) · modèle ${out.model} · ${texteLivrable.length} caractères`,
+      ok: true, at: t0, ms: Math.max(0, Date.now() - t0), bureau, facturer: true, detail: 'livrable mission écrit dans OUTBOX',
+    }).catch(() => null)
+    const coutTotal = (Number(out.execution?.cout) || 0) + (Number(exMission?.cout) || 0)
+    const contenu = {
+      kind: 'livrable-mission', ordre: tacheId, tache_agent: taskId, titre: titre,
+      consigne: consigne || '', objectif: item?.objectif || '', livrable_attendu: item?.livrable || '',
+      agent: role, bureau, modele: out.model,
+      execution_modele: out.execution?.id ?? null, cout_modele: out.execution?.cout ?? null,
+      execution_livraison: exMission?.id ?? null, cout_livraison: exMission?.cout ?? null, cout_total: coutTotal,
+      outils: (toolRun.tools || []).map(t => ({ connector: t.connector, ok: Boolean(t.ok), rows: t.rows ?? null, summary: t.summary || '' })),
+      outbox_id: outbox.id, fichier: outbox.fichier, url_outbox: outbox.url,
+      extrait: texteLivrable.slice(0, 2000),
+    }
+    await sql(db, `INSERT OR REPLACE INTO ville_livraisons(id,theme,zone,valeur,unite,mesure_le,source,bureau,agent,tache,tache_agent,fichier,at,contenu)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      deliveryId, 'mission', JSON.stringify(zone), 1, EDICT_MISSION_UNITE, iso,
+      JSON.stringify(sourceObj), bureau, role, tacheId, taskId, outbox.fichier, at, JSON.stringify(contenu)).run()
+    deliveryInseree = true
+    const fin = await villeTacheAgentTerminer(db, taskId, [deliveryId], { now: at })
+    if (!fin.ok) throw Error(fin.raison || 'clôture de la tâche impossible')
+    await villeEdictTrace(db, tacheId, role, 'livraison', `${titre} — livré par ${nom} (${role}, ${bureauLabel}) : OUTBOX ${outbox.fichier} · livraison ${deliveryId} · tâche agent n°${taskId} · modèle ${out.model} · coût ${out.execution?.cout ?? 0} + ${exMission?.cout ?? 0} = ${coutTotal} ₳ · outils ${outilsTexte}.`, 1)
+    await villeMarkActivity(db, role, { status: 'done', action: `Livraison · ${titre}`.slice(0, 180), detail: `${outbox.fichier} · ${deliveryId} · ${coutTotal} ₳`, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId, livraison: deliveryId, outbox: outbox.id, cout: coutTotal } }).catch(() => {})
+    const liv = { id: deliveryId, value: 1, unit: EDICT_MISSION_UNITE, zone, source: sourceObj, agent: role, bureau, measuredAt: iso, fichier: outbox.fichier }
+    return {
+      ok: true, tacheId, livraisons: [liv], fichier: outbox.fichier, outbox_id: outbox.id, outbox,
+      cout: coutTotal, execution_modele: out.execution?.id ?? null, execution_livraison: exMission?.id ?? null,
+      texte: `Livrable ${outbox.fichier} (${deliveryId}) — modèle ${out.model} · coût ${coutTotal} ₳.`,
+    }
+  } catch (error) {
+    const motif = String(error?.message || error).slice(0, 300) || 'échec inconnu'
+    const atB = Date.now()
+    if (taskId) await villeTacheAgentMarquerBloquee(db, taskId, motif, { now: atB }).catch(() => {})
+    if (deliveryInseree) { try { await sql(db, 'DELETE FROM ville_livraisons WHERE id=?', deliveryId).run() } catch {} }
+    if (outbox?.id) { try { await sql(db, 'DELETE FROM ville_outbox WHERE id=?', outbox.id).run() } catch {} }
+    await villeEdictTrace(db, tacheId, role, 'blocage', `${titre} — bloqué le ${new Date(atB).toISOString()}${taskId ? ' (tâche agent n°' + taskId + ')' : ''} : ${motif}`.slice(0, 900), 0).catch(() => {})
+    await villeMarkActivity(db, role, { status: 'blocked', action: `Blocage · ${titre}`.slice(0, 180), detail: motif, ok: false, kind: 'ordre', extra: { tache: tacheId, tache_agent: taskId || null, ok: false } }).catch(() => {})
+    return { ok: false, tacheId: taskId || null, livraisons: [], texte: motif }
+  }
+}
+
 async function villeEdictRun(db, env, tacheId, texte) {
   if (villeEdictEstCahier(texte)) return villeEdictRunCahier(db, env, tacheId, texte)
   const rules = await villeEdictRules(db)
@@ -918,7 +1059,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
       const zRole = await villeEdictRole(db, 'zhongshu')
       const ministeres = rolesActifs.filter(r => !['taizi', 'zhongshu', 'menxia', 'shangshu'].includes(r.id)).map(r => `${r.id} (${r.titre || r.nom})`).join(', ')
       const rappel = dernierMotif ? `\n\nTon plan précédent a été rejeté par menxia pour ce motif : ${dernierMotif}\nCorrige le plan en conséquence.` : ''
-      const planPrompt = `Ordre du propriétaire : ${texte}\n\nAgents actifs disponibles pour les sous-tâches : ${ministeres}. Chaque sous-tâche vise un seul agent actif, avec un objectif, une zone ou une source cible et un livrable attendu. Aucune sous-tâche compteur (exécutions, agents, robots, tâches, zones au catalogue) : seules des mesures réelles de sources datées sont livrables.\nRéponds uniquement en JSON : {"taches":[{"role":"...","titre":"...","action":"lecture","consigne":"..."}]}. Actions possibles : lecture, creer_agent, creer_sous_agent, creer_robot. Une entrée par sous-tâche, sans doublon, avec une consigne concrète distincte du titre.${rappel}`
+      const planPrompt = `Ordre du propriétaire : ${texte}\n\nAgents actifs disponibles pour les sous-tâches : ${ministeres}. Chaque sous-tâche vise un seul agent actif, avec un titre, une consigne concrète et un livrable attendu (document Markdown écrit dans l'OUTBOX ou mesure réelle de source datée). Pour une mission générale, répartis le travail entre les ministères utiles : chacun produit un vrai livrable avec ses outils et son modèle. Aucune sous-tâche compteur (exécutions, agents, robots, tâches, zones au catalogue).\nRéponds uniquement en JSON : {"taches":[{"role":"...","titre":"...","action":"lecture","consigne":"...","livrable":"..."}]}. Actions possibles : lecture, creer_agent, creer_sous_agent, creer_robot. Une entrée par sous-tâche, sans doublon, avec une consigne concrète distincte du titre.${rappel}`
       const planOut = await villeEdictModel(db, env, tacheId, 'zhongshu', planPrompt, `Directive de zhongshu : ${zRole?.directive || ''}`, 'planification')
       let parsed = { parsed: false, taches: [] }
       if (planOut.ok) parsed = villeEdictParsePlan(planOut.text, roles)
@@ -954,7 +1095,7 @@ async function villeEdictRun(db, env, tacheId, texte) {
         revue = { approuve: false, motif: 'Plan vide : aucune sous-tâche concrète à exécuter.' }
         await villeEdictTrace(db, tacheId, 'menxia', 'rejet', revue.motif, 0)
       } else {
-        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète, s'il vise un agent retiré ou un compteur interne (exécutions, agents, robots, tâches, zones au catalogue), ou s'il est incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu) sont elles aussi fournies par le système et doivent produire une livraison neuve par ministère actif. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
+        const revPrompt = `Plan proposé par zhongshu :\n${JSON.stringify(plan)}\n\nContrôle ce plan : refuse uniquement s'il est vide, sans consigne concrète, s'il vise un agent retiré ou un compteur interne (exécutions, agents, robots, tâches, zones au catalogue), ou s'il est incohérent avec l'ordre. Les sous-tâches marquées action creer_agent, creer_sous_agent ou creer_robot sont fournies par le système avec nom, fonction/directive et bureau renseignés : elles sont valides. Les sous-tâches de livraison ATLAS (hubu, bingbu, libu) sont elles aussi fournies par le système et doivent produire une livraison neuve par ministère actif. Une mission générale doit produire un document OUTBOX réel par ministère actif. Réponds uniquement en JSON : {"approuve":true|false,"motif":"..."}.`
         const revOut = await villeEdictModel(db, env, tacheId, 'menxia', revPrompt, `Directive de menxia : ${mRole?.directive || ''}`, 'revue')
         const data = revOut.ok ? villeEdictJson(revOut.text) : null
         const lisible = data && typeof data === 'object' && !Array.isArray(data) && (typeof data.approuve === 'boolean' || data.approuve === 'true' || data.approuve === 'false' || data.ok === true)
@@ -993,7 +1134,8 @@ async function villeEdictRun(db, env, tacheId, texte) {
       await villeEdictTrace(db, tacheId, 'shangshu', 'distribution', `Distribution à ${plan.length} sous-tâche(s) : ${distribution.join(', ')}.`, 1)
       resultats = []
       if (zoneNote) await villeEdictTrace(db, tacheId, 'zhongshu', 'zone', zoneNote, 1).catch(() => {})
-      for (const item of plan) {
+      for (let itemIndex = 0; itemIndex < plan.length; itemIndex++) {
+        const item = plan[itemIndex]
         await villeEdictSetState(db, tacheId, 'en_cours')
         const role = EDICT_ALIAS(item.role)
         if (!canTalk.has(role)) {
@@ -1022,6 +1164,16 @@ async function villeEdictRun(db, env, tacheId, texte) {
           continue
         }
         const consigne = item.consigne || item.titre || texte
+        const mesureItem = ATLAS_DELIVERY_ROLES.includes(role) && (atlasOrder || Boolean(zoneChoice?.matched) || /\b(istat|atlas|pharmac\w*|donn[ée]es?|mesures?|relev[ée]s?)\b/i.test(`${item.titre || ''} ${consigne}`))
+        if (!mesureItem) {
+          const mr = await villeEdictMissionExecuter(db, env, { tacheId, item, index: itemIndex, role, ch: mCh, consigne, texte, equipeRoles })
+          resultats.push({
+            role, titre: item.titre, action: item.action, ok: Boolean(mr.ok), texte: mr.texte,
+            tacheId: mr.tacheId || null, livraisons: mr.livraisons || [],
+            ...(mr.ok ? { fichier: mr.fichier, outbox_id: mr.outbox_id, cout: mr.cout, execution_modele: mr.execution_modele, execution_livraison: mr.execution_livraison } : {}),
+          })
+          continue
+        }
         let facts = []
         try { facts = (await villeRunTools(db, env, mCh, consigne, 'tache-' + tacheId)).facts } catch {}
         // Une tâche d'agent à la fois : Shangshu crée la tâche, vérifie les droits et la

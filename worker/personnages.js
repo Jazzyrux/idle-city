@@ -198,7 +198,7 @@ function villeReasoningText(value) {
   if (typeof value === 'object') return villeReasoningText(value.text ?? value.reasoning ?? value.reasoning_content ?? value.content ?? '')
   return ''
 }
-function villeModelContent(raw, message = {}) {
+function villeModelContent(raw, message = {}, opts = {}) {
   const parts = ['reasoning_content', 'reasoning', 'reasoning_details'].map(k => villeReasoningText(message[k])).filter(Boolean)
   let text = String(raw ?? '').trim()
   text = text.replace(/<(think|thinking|reasoning)>([\s\S]*?)<\/\1>/gi, (_, __, inner) => { parts.push(String(inner).trim()); return '' }).trim()
@@ -216,7 +216,7 @@ function villeModelContent(raw, message = {}) {
     } catch {}
   }
   const reasoning = parts.map(villeReasoningText).filter(Boolean).join('\n').trim().slice(0, 6000)
-  return { text: smoothVilleText(text), reasoning }
+  return { text: opts.raw ? text.trim() : smoothVilleText(text), reasoning }
 }
 function smoothVilleText(input) {
   let text = String(input ?? '').trim()
@@ -281,7 +281,7 @@ function villeToolIntents(text) {
   for (const [connector, re] of rules) if (re.test(lower) && out.length < 2) out.push({ connector, query: ['documents', 'observations', 'connecteurs'].includes(connector) ? '' : villeToolQuery(connector, raw), explicit: false })
   return out
 }
-async function villeRunTools(db, env, ch, text, channel) {
+async function villeRunTools(db, env, ch, text, channel, meta = {}) {
   const intents = villeToolIntents(text)
   if (!intents.length) return { facts: [], tools: [], refusals: [] }
   const facts = [], tools = [], refusals = []
@@ -290,13 +290,14 @@ async function villeRunTools(db, env, ch, text, channel) {
     const started = Date.now()
     const log = async (output, ok, opts = {}) => await villeBudgetEnregistrerExecution(db, {
       personnage: ch.id, kind: 'outil', tool: connector,
-      input: { question: text.slice(0, 300), query: intent.query || '', channel },
+      input: { question: text.slice(0, 300), query: intent.query || '', channel, ...(meta.tacheAgent != null ? { tache_agent: Number(meta.tacheAgent) } : {}) },
       output: String(output).slice(0, 900), ok, at: started, ms: Date.now() - started, bureau: ch.office || null,
       facturer: opts.facturer ?? false, budget_bloque: Boolean(opts.budget_bloque), cout: opts.budget_bloque ? 0 : null,
       detail: opts.detail || null,
     }).catch(() => null)
     const known = ['istat', 'ckan', 'annuaire', 'observations', 'documents', 'connecteurs', 'mcp'].includes(connector)
-    const allowed = known && (connector === 'mcp' ? (ch.tools || []).includes('mcp') : (ch.connectors || []).includes(connector))
+    const localTool = ['documents', 'connecteurs'].includes(connector) && (ch.tools || []).includes(connector)
+    const allowed = known && (connector === 'mcp' ? (ch.tools || []).includes('mcp') : ((ch.connectors || []).includes(connector) || localTool))
     if (!allowed) {
       const reason = known
         ? `Outil « ${connector} » refusé : ${ch.name} n'a pas ce droit (connecteurs autorisés : ${(ch.connectors || []).join(', ') || 'aucun'}${(ch.tools || []).includes('mcp') ? ', mcp' : ''}).`
@@ -328,12 +329,12 @@ async function villeRunTools(db, env, ch, text, channel) {
   return { facts, tools, refusals }
 }
 
-async function villeModel(env, ch, history, question, context) {
+async function villeModel(env, ch, history, question, context, opts = {}) {
   const sys = `Tu es ${ch.name}, ${ch.role}. Caractère : ${ch.temperament} Façon de parler : ${ch.speech} Consigne : ${ch.instruction} Tu ne mens jamais et tu cites uniquement les faits réels fournis.`
   if (env?.VILLE_MODEL) {
     const r = await env.VILLE_MODEL({ personnage: ch, system: sys, history, question, context })
     if (!r?.text || !String(r.text).trim()) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
-    const parsed = villeModelContent(r.text, { reasoning: r.reasoning ?? r.reasoning_content })
+    const parsed = villeModelContent(r.text, { reasoning: r.reasoning ?? r.reasoning_content }, { raw: Boolean(opts.raw) })
     if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
     return { text: parsed.text, model: r.model || ch.model || 'auto', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }
@@ -342,7 +343,10 @@ async function villeModel(env, ch, history, question, context) {
     if (context) lines.push('Faits réels disponibles :', context)
     if (history.length) lines.push('Historique récent de la conversation :', ...history.slice(-8).map(m => `${m.role === 'user' ? 'Propriétaire' : (m.senderName || 'Agent')} : ${m.body}`))
     lines.push('Message du propriétaire : ' + question)
-    const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} Réponds en français, brièvement, en texte simple, sans JSON et sans balises Markdown, sans inventer de chiffre. Tiens compte de l'historique et cite les résultats réels des outils fournis.\n\n` + lines.join('\n')
+    const format = opts.raw
+      ? 'Réponds en Markdown structuré et complet, sans JSON, sans inventer de fait ni de chiffre.'
+      : 'Réponds en français, brièvement, en texte simple, sans JSON et sans balises Markdown, sans inventer de chiffre.'
+    const prompt = `Tu es ${ch.name}, ${ch.role}. ${ch.temperament} ${ch.speech} ${ch.instruction} ${format} Tiens compte de l'historique et cite les résultats réels des outils fournis.\n\n` + lines.join('\n')
     let r
     try { r = await env.GATEWAY(ch.profile ?? 0, [{ role: 'user', content: prompt.slice(-6000) }], { session: 'ville-' + ch.id, agent: ch.id }) }
     catch (error) { throw Object.assign(Error('Passerelle OpenClaw indisponible : ' + String(error?.message || error).slice(0, 160)), { status: 503 }) }
@@ -359,7 +363,7 @@ async function villeModel(env, ch, history, question, context) {
     if (Array.isArray(raw)) raw = raw.map(p => typeof p === 'string' ? p : (p?.text ?? p?.content ?? '')).filter(Boolean).join('\n')
     if ((raw == null || raw === '') && typeof data?.choices?.[0]?.text === 'string') raw = data.choices[0].text
     if ((raw == null || raw === '') && typeof data?.output_text === 'string') raw = data.output_text
-    const parsed = villeModelContent(raw, message)
+    const parsed = villeModelContent(raw, message, { raw: Boolean(opts.raw) })
     if (!parsed.text) {
       const reason = parsed.reasoning ? 'Le modèle a rendu un raisonnement sans réponse finale' : 'Réponse vide du modèle'
       throw Object.assign(Error(reason), { status: 502 })
@@ -368,7 +372,7 @@ async function villeModel(env, ch, history, question, context) {
   }
   if (env?.DESK_CHAT) {
     const answer = await env.DESK_CHAT({ agent: ch.profile ?? 0, question, work: context, personnage: ch.name, system: sys, session: 'ville-' + ch.id })
-    const parsed = typeof answer?.text === 'string' ? villeModelContent(answer.text, { reasoning: answer.reasoning ?? answer.reasoning_content }) : { text: '', reasoning: '' }
+    const parsed = typeof answer?.text === 'string' ? villeModelContent(answer.text, { reasoning: answer.reasoning ?? answer.reasoning_content }, { raw: Boolean(opts.raw) }) : { text: '', reasoning: '' }
     if (!parsed.text) throw Object.assign(Error('Réponse vide du modèle'), { status: 502 })
     return { text: parsed.text, model: 'DESK_CHAT', ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}) }
   }

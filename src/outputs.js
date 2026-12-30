@@ -351,6 +351,8 @@ function ficheDelivery(d, atlasData) {
   const x = d.delivery || {}
   const v = deliveryView(x)
   const z = x.zone || {}, s = x.source || {}
+  const c = x.contenu && typeof x.contenu === 'object' ? x.contenu : null
+  const mission = c?.kind === 'livrable-mission'
   return `<div class="ficheHead"><button type="button" class="btn small ghost" data-fiche-back>${ficheState.stack.length > 1 ? '← Retour' : '← Ville'}</button><h2>Livraison · ${esc(v.zone)}</h2><button type="button" class="btn small ghost" data-fiche-close aria-label="Fermer">Fermer ×</button></div>
     ${chainHtml(x)}
     <article class="fact"><small>Mesure livrée</small><b class="big">${esc(valueDash(x.value, x.unit))}</b><span>Thème ${esc(dash(x.theme))} · mesurée le ${esc(whenDash(x.measuredAt))} · écrite le ${esc(whenDash(x.writtenAt))}</span><small class="mono">${esc(dash(x.id))}</small></article>
@@ -363,8 +365,9 @@ function ficheDelivery(d, atlasData) {
       <div><small>Destination</small><b>${esc(v.zone)}</b><span>${esc(zoneMeta(z))} · fichier ${esc(dash(x.fichier))}</span></div>
     </div>
     <article><small>Source · URL</small><p>${sourceLinks(s.url)}</p><small>${esc([s.file, s.licence, s.releve ? 'relevé ' + s.releve : ''].filter(Boolean).join(' · ') || DASH)}</small></article>
-    ${x.contenu ? `<article><small>Contenu enregistré</small><p class="mono">${esc(Object.entries(x.contenu).map(([k, val]) => k.replaceAll('_', ' ') + ' : ' + (val && typeof val === 'object' ? JSON.stringify(val) : String(val))).join(' · '))}</p></article>` : ''}
+    ${mission ? `<article class="fact"><small>Livrable produit par le modèle</small><b>${esc(dash(c.titre))}</b><small>Agent ${esc(dash(c.agent))} · modèle ${esc(dash(c.modele))} · tâche agent n°${esc(dash(c.tache_agent))}</small><small>Coût modèle ${esc(c.cout_modele == null ? DASH : countDash(c.cout_modele))} ₳ · écriture OUTBOX ${esc(c.cout_livraison == null ? DASH : countDash(c.cout_livraison))} ₳ · total ${esc(countDash(c.cout_total))} ₳</small><small>Outils réels : ${esc((Array.isArray(c.outils) ? c.outils : []).map(o => `${o.connector} ${o.ok ? 'ok' : 'échec'}`).join(' · ') || DASH)}</small>${c.extrait ? `<small>Extrait du modèle : ${esc(String(c.extrait).slice(0, 180))}</small>` : ''}</article>` : (x.contenu ? `<article><small>Contenu enregistré</small><p class="mono">${esc(Object.entries(x.contenu).map(([k, val]) => k.replaceAll('_', ' ') + ' : ' + (val && typeof val === 'object' ? JSON.stringify(val) : String(val))).join(' · '))}</p></article>` : '')}
     <div class="bar">
+      ${x.task?.id != null ? `<button type="button" class="btn small ghost" data-ordre-open="${esc(x.task.id)}">Ouvrir la mission n°${esc(x.task.id)} · tâches et livrables</button>` : ''}
       ${x.agent?.id ? `<button type="button" class="btn small" data-open-ville-agent="${esc(x.agent.id)}">Ouvrir le fil de ${esc(x.agent.name || x.agent.id)}</button>` : ''}
       ${x.bureau?.id ? `<button type="button" class="btn small ghost" data-visit-bureau="${esc(x.bureau.id)}">Visiter le bureau en ville</button>` : ''}
     </div>
@@ -389,7 +392,7 @@ function ficheAgent(d) {
     <h3>Fichiers OUTBOX de l'agent</h3>
     ${outboxBlock(d.outbox, 6)}
     <h3>Livraisons produites · ${esc(countDash(d.count))}</h3>
-    <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : '<p class="muted">Aucune livraison ATLAS pour cet agent.</p>'}</div>`
+    <div class="prodList">${(d.deliveries || []).length ? d.deliveries.map(deliveryListRow).join('') : '<p class="muted">Aucune livraison pour cet agent.</p>'}</div>`
 }
 
 function ficheBureau(d) {
