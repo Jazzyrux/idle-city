@@ -806,7 +806,11 @@ async function villeEdictCreate(db, env, { type = 'agent', nom = '', role = '', 
   type = ['agent', 'sous-agent', 'robot'].includes(type) ? type : 'agent'
   const rules = await villeEdictRules(db)
   const org = villeOrg()
-  const agentsCount = Number((await sql(db, 'SELECT COUNT(*) n FROM ville_personnages').first())?.n || 0)
+  // Le plafond compte les agents actifs, pas les personnages retirés : même mesure que
+  // le diagnostic des besoins (villeAutonomieBesoins), pour que la décision et la
+  // commande de création ne se contredisent plus.
+  const allChars = await getPersonnages(db)
+  const agentsCount = allChars.filter(c => c.kind !== 'robot' && estAgentActif(c)).length
   const robotsCount = Number((await sql(db, "SELECT COUNT(*) n FROM ville_edict_robots WHERE statut!='retire'").first())?.n || 0)
   const capAgents = Number.isFinite(Number(rules.plafondAgents)) ? Number(rules.plafondAgents) : 0
   const capRobots = Number.isFinite(Number(rules.plafondRobots)) ? Number(rules.plafondRobots) : 0

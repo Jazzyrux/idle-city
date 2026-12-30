@@ -416,6 +416,86 @@ test('Autonomie · les escalades ouvertes réelles sont closes par Taizi avec ef
   } finally { f.cleanup() }
 })
 
+test('Autonomie · un besoin mesuré hors ATLAS crée un agent avec sa tâche, son livrable et sa décision', async () => {
+  const f = fixture()
+  try {
+    const vue0 = await f.getJson('/edict/autonomie')
+    assert.ok(vue0.besoins.fileEnAttente >= 1, 'file ouverte mesurée sans mesure ATLAS pour le bureau de nuit')
+    const res = await f.cycle()
+    const vue = await f.getJson('/edict/autonomie')
+    const creation = (res.creations || []).find(x => x.bureau === 'nuit' && x.cible)
+    assert.ok(creation, 'création réelle pour le besoin mesuré du bureau nuit')
+    assert.equal(creation.mesure, 'mission')
+    const dec = vue.decisions.find(d => ['recruter', 'creer_sous_agent'].includes(d.action) && d.cible === creation.cible && d.statut === 'appliquee')
+    assert.ok(dec, 'décision de recrutement appliquée au journal')
+    assert.equal(dec.effet.cree, true)
+    assert.equal(dec.effet.mesure, 'mission')
+    assert.equal(dec.declencheur.bureau, 'nuit')
+    assert.ok(dec.declencheur.fileEnAttente >= 1, 'mesure de départ : file en attente du bureau')
+    const task = f.DB.prepare('SELECT * FROM ville_taches_agents WHERE agent=? ORDER BY id DESC LIMIT 1').bind(creation.cible).first()
+    assert.ok(task && task.etat === 'terminee', 'tâche agent de la recrue exécutée et terminée')
+    assert.ok(JSON.parse(task.livraison || '[]').length >= 1, 'livraison neuve rattachée à la tâche')
+    assert.equal(Number(dec.effet.tache_agent), Number(task.id))
+    const liv = f.DB.prepare('SELECT * FROM ville_livraisons WHERE agent=? LIMIT 1').bind(creation.cible).first()
+    assert.ok(liv && Number(liv.tache_agent) === Number(task.id), 'livraison réelle liée à la tâche')
+    assert.equal(f.DB.prepare('SELECT COUNT(*) n FROM ville_edict_creations WHERE cible=?').bind(creation.cible).first().n, 1)
+    // Le cycle suivant note le travail livré : la chaîne mesure → décision → tâche → livraison → notation est réelle.
+    await f.cycle()
+    const vue2 = await f.getJson('/edict/autonomie')
+    const note = vue2.decisions.find(d => d.action === 'noter' && d.cible === creation.cible)
+    assert.ok(note && note.effet.xpGagne >= 1 && note.declencheur.livraisons >= 1, 'notation XP sur livraison réelle de la recrue')
+  } finally { f.cleanup() }
+})
+
+test('Autonomie · sans livraison réelle, les succès répétés ne donnent ni XP ni promotion en boucle', async () => {
+  const f = fixture()
+  try {
+    const now = Date.now()
+    const row = f.DB.prepare("SELECT data FROM ville_personnages WHERE id='zhongshu'").first()
+    const data = JSON.parse(row.data)
+    data.hr = { grade: 60, xp: 3094, note: 100, evaluations: 5, lastEvalExecId: 0, lastEvalAt: 0, lastPromotionAt: 0, xpApresPromotion: 3094, sanctions: [], mouvements: [], affectation: null }
+    f.DB.prepare("UPDATE ville_personnages SET data=? WHERE id='zhongshu'").bind(JSON.stringify(data)).run()
+    const addExecs = at => {
+      for (let i = 0; i < 11; i++) {
+        f.DB.prepare('INSERT INTO ville_executions(personnage,kind,tool,input,output,ok,at,ms,bureau) VALUES(?,?,?,?,?,?,?,?,?)')
+          .bind('zhongshu', 'outil', 'controle-interne', '{}', 'Succès sans livraison', 1, at + i, 5, 'mairie').run()
+      }
+    }
+    addExecs(now)
+    await f.cycle()
+    let hr = JSON.parse(f.DB.prepare("SELECT data FROM ville_personnages WHERE id='zhongshu'").first().data).hr
+    assert.equal(hr.grade, 60, 'aucune promotion sur 11 succès sans livraison')
+    assert.equal(hr.xp, 3094, 'aucun XP gagné sans livraison réelle')
+    const note = f.DB.prepare("SELECT declencheur,effet FROM ville_autonomie_decisions WHERE action='noter' AND cible='zhongshu' ORDER BY id DESC LIMIT 1").first()
+    assert.ok(note, 'notation réelle du travail constaté')
+    assert.equal(JSON.parse(note.effet).xpGagne, 0)
+    addExecs(now + 3600000)
+    await f.cycle()
+    hr = JSON.parse(f.DB.prepare("SELECT data FROM ville_personnages WHERE id='zhongshu'").first().data).hr
+    assert.equal(hr.grade, 60, 'toujours aucune promotion au cycle suivant sans livraison')
+    assert.equal(hr.xp, 3094, 'XP toujours borné par les livraisons')
+    const promotions = f.DB.prepare("SELECT * FROM ville_autonomie_decisions WHERE action='promouvoir'").all().results || []
+    for (const p of promotions) {
+      const d = JSON.parse(p.declencheur)
+      assert.ok(d.livraisons >= 1, 'toute promotion exige une livraison réelle')
+      assert.ok(d.livraisonsCumulees >= 1 && d.gradeApres <= d.plafondGrade, 'grade borné par les livraisons cumulées')
+    }
+    assert.ok(!promotions.some(p => p.cible === 'zhongshu'), 'aucune promotion en boucle pour Zhongshu')
+  } finally { f.cleanup() }
+})
+
+test('Autonomie · le plafond d’agents compte les actifs, pas les personnages retirés', async () => {
+  const f = fixture()
+  try {
+    // 10 actifs et 24 retirés : plafond 11 laisse une place réelle malgré un total de 34 lignes.
+    f.DB.prepare("UPDATE ville_edict_regles SET valeur='11' WHERE cle='plafondAgents'").run()
+    const r = await f.postJson('/edict/creer', { type: 'agent', nom: 'Agent place active', role: 'Mesure active', directive: 'Mesure une source réelle.', bureau: 'bases', par: 'libu_hr' })
+    assert.equal(r.status, 200, JSON.stringify(r.json))
+    assert.equal(r.json.ok, true)
+    assert.equal(f.DB.prepare('SELECT COUNT(*) n FROM ville_edict_creations WHERE nom=?').bind('Agent place active').first().n, 1)
+  } finally { f.cleanup() }
+})
+
 test('Autonomie · l’écran des décisions est réellement servi et relié à la ville et aux bureaux', async () => {
   const DB = openDB()
   const get = p => worker.fetch(new Request('https://local' + p), { DB })

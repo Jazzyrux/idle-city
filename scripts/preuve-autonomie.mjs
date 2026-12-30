@@ -185,7 +185,7 @@ async function main() {
   for (const b of (Array.isArray(besoins.bureaux) ? besoins.bureaux : [])) {
     const total = Number(b?.besoins?.total) || 0
     if (!total && Number(b?.budgetRestant) >= Number(b?.budget ?? 300)) continue
-    console.log(`  Bureau ${fmt(b.label || b.id)} : besoins=${fmt(total)} (bloquées ${fmt(b.besoins?.tachesBloquees)}, mesures ${fmt(b.besoins?.mesuresEnAttente)}, missions ${fmt(b.besoins?.missionsSansAgent)}) · budget ${fmt(b.budgetRestant)}/${fmt(b.budget)} ₳ · agents=${fmt(b.agents)}`)
+    console.log(`  Bureau ${fmt(b.label || b.id)} : besoins=${fmt(total)} (bloquées ${fmt(b.besoins?.tachesBloquees)}, mesures ${fmt(b.besoins?.mesuresEnAttente)}, missions ${fmt(b.besoins?.missionsSansAgent)}, file ${fmt(b.besoins?.fileEnAttente)}) · budget ${fmt(b.budgetRestant)}/${fmt(b.budget)} ₳ · agents=${fmt(b.agents)}`)
   }
   const refus = fresh.filter(d => isCreation(d) && d.statut === 'refusee')
   console.log(`Refus de création pendant la vérification : ${refus.length}`)

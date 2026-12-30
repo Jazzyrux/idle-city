@@ -290,16 +290,20 @@ test('Orchestration · city, production et autonomie exposent équipe, tâches, 
         if (t.etat === 'terminee') assert.ok(t.livraisons.length >= 1 && t.livraison, 'tâche finie avec livraison neuve : ' + t.id)
       }
       assert.ok(v.livraisonsNeufs24h.length >= 5, name + ' : livraisons neuves des 24 h')
+      const agentsActifs = new Set(v.equipe.actifs.map(e => e.agent))
       for (const l of v.livraisonsNeufs24h) {
         assert.equal(l.neuve, true)
-        assert.ok(['hubu', 'bingbu', 'libu'].includes(l.agent.id), 'agent de mesure : ' + l.agent.id)
+        // Un agent neuf recruté sur un besoin mesuré peut livrer lui-même ; il doit alors être actif dans l’équipe.
+        assert.ok(['hubu', 'bingbu', 'libu'].includes(l.agent.id) || agentsActifs.has(l.agent.id), 'agent de mesure actif : ' + l.agent.id)
         assert.ok(!/exécutions|agents|robots|tâches|zones au catalogue/i.test(l.unit), 'pas un compteur : ' + l.unit)
         assert.ok(l.provenance && (l.provenance.source || l.provenance.file || l.provenance.url), 'provenance présente')
         assert.ok(l.zone.key && l.zone.label, 'zone réelle')
         assert.ok(l.task && l.task.agentTask != null, 'rattachée à sa tâche d’agent')
       }
       assert.ok(Array.isArray(v.hierarchieTravail) && v.hierarchieTravail.length >= 1, name + ' : hiérarchie ordre → plan → tâches → livraisons')
-      const h = v.hierarchieTravail[0]
+      // Un ordre de renfort RH peut être plus récent que l’ordre du cycle : on vérifie la chaîne complète du cycle.
+      const h = v.hierarchieTravail.find(x => Array.isArray(x.plan) && x.plan.length >= 3 && x.taches.length >= 3 && x.livraisons.length >= 5)
+      assert.ok(h, 'hiérarchie complète ordre → plan → tâches → livraisons')
       assert.ok(h.ordre.id && h.ordre.etat === 'terminee')
       assert.ok(Array.isArray(h.plan) && h.plan.length >= 3, 'plan réel')
       assert.ok(h.taches.length >= 3, 'tâches du plan')

@@ -537,6 +537,8 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
     byAgent.get(e.personnage).push(e)
   }
   const out = { notes: [], promotions: [], sanctions: [], constats: [] }
+  const livByAgent = new Map()
+  for (const l of livRows) livByAgent.set(l.agent, (livByAgent.get(l.agent) || 0) + 1)
   for (const ch of chars) {
     if (ch.id === 'libu_hr' || ch.kind === 'robot') continue
     const hr = villeRhEtatLire(ch)
@@ -552,7 +554,10 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
     const livs = newLivs.length
     const successes = successesExec + livs + (onlyClosed ? closed.filter(t => t.etat === 'terminee').length : 0)
     const note = successes + failures > 0 ? Math.round(100 * successes / (successes + failures)) : null
-    const xpGain = successes + livs
+    // L'XP ne vient que du travail livré : +1 XP par livraison réelle, +1 XP de qualité
+    // quand le cycle de travail n'a aucun échec. Une exécution réussie sans livraison
+    // (ou un simple tour de cycle) ne donne aucun XP.
+    const xpGain = livs === 0 ? 0 : livs + (failures === 0 ? livs : 0)
     const xpAvant = hr.xp
     const noteAvant = hr.note
     const evalAvant = hr.evaluations
@@ -605,10 +610,14 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
         }))
       }
     }
-    // Promotion réelle : succès mesuré sans échec, XP au-dessus de la moyenne du bureau
-    // et strictement supérieur à l'XP de la promotion précédente. Aucun seuil chiffré en dur :
-    // seuls la mesure du travail, les pairs réels et la progression de l'agent décident.
-    if (successes > 0 && failures === 0) {
+    // Promotion réelle, bornée par le travail livré et sa qualité : au moins une nouvelle
+    // livraison réelle depuis la dernière évaluation, aucun échec, et le grade ne dépasse
+    // jamais 1 + le nombre cumulé de livraisons réelles de l'agent (un grade par livraison).
+    // Un agent qui n'a que des exécutions réussies sans livraison ne monte plus : le nombre
+    // de cycles ou de succès d'exécution n'entre pas dans la progression.
+    const totalLivs = livByAgent.get(ch.id) || 0
+    const plafondGrade = 1 + totalLivs
+    if (livs > 0 && failures === 0 && hr.grade < plafondGrade) {
       const peers = chars.filter(c => c.id !== ch.id && !c.chef && c.kind !== 'robot' && autonomieEffectiveOffice(c) === office)
       const peerXps = peers.map(c => Number(c.hr?.xp || 0))
       const moyenne = peerXps.length ? peerXps.reduce((n, v) => n + v, 0) / peerXps.length : 0
@@ -622,8 +631,8 @@ async function villeRhEvaluer(db, { cycleId = null, now = Date.now() } = {}) {
         out.promotions.push(await villeAutonomieLog(db, {
           cycle: cycleId, at: now, acteur: 'libu_hr', categorie: 'rh', bureau: office, action: 'promouvoir',
           cible: ch.id, cible_label: ch.name || ch.id,
-          motif: `Promu grade ${avant} → ${hr.grade} · ${successes} succès sans échec, ${livs} livraison(s), ${hr.xp} XP (moyenne du bureau ${bureau || '—'} : ${Math.round(moyenne * 10) / 10}${xpPromotionAvant != null ? `, XP à la promotion précédente : ${xpPromotionAvant}` : ''})`,
-          declencheur: { xp: hr.xp, moyenneBureau: Math.round(moyenne * 10) / 10, xpPromotionAvant, gradeAvant: avant, gradeApres: hr.grade, succes: successes, echecs: failures, livraisons: livs },
+          motif: `Promu grade ${avant} → ${hr.grade} · ${livs} livraison(s) réelle(s) sans échec (${totalLivs} cumulée(s), plafond de grade ${plafondGrade}), ${hr.xp} XP (moyenne du bureau ${bureau || '—'} : ${Math.round(moyenne * 10) / 10}${xpPromotionAvant != null ? `, XP à la promotion précédente : ${xpPromotionAvant}` : ''})`,
+          declencheur: { xp: hr.xp, moyenneBureau: Math.round(moyenne * 10) / 10, xpPromotionAvant, gradeAvant: avant, gradeApres: hr.grade, succes: successes, echecs: failures, livraisons: livs, livraisonsCumulees: totalLivs, plafondGrade },
           avant: { grade: avant, xp: xpAvant }, apres: { grade: hr.grade, xp: hr.xp },
           effet: { agent: ch.id, grade: hr.grade, gradeAvant: avant, xp: hr.xp },
         }))
@@ -715,11 +724,129 @@ async function villeRhAffecter(db, needs, { cycleId = null, now = Date.now() } =
 }
 
 // ── Renfort RH : un agent neuf (ou sous-agent/robot) créé parce qu'un besoin mesuré le justifie ──
+// Recrutement sur un besoin mesuré hors mesures ATLAS : mission sans agent ou tâche
+// ouverte de la file du bureau. L'agent créé reçoit un ordre réel, une tâche agent et un
+// livrable OUTBOX exécuté par la mission ; la décision et la mesure de départ restent au journal.
+async function villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId = null, now = Date.now(), logRefus, version = 1 } = {}) {
+  const mission = (needs.missionsSansAgent || []).find(m => m.bureau === bureau.id) || null
+  const tachesFile = (needs.fileEnAttente || []).filter(t => t.bureau === bureau.id)
+  const tacheFile = tachesFile.find(t => !t.agent) || tachesFile[0] || null
+  if (!mission && !tacheFile) return false
+  const refId = mission ? `mission:${mission.id}` : `file:${tacheFile.id}`
+  const refLabel = mission ? `mission « ${mission.label} »` : `tâche en attente « ${tacheFile.titre || 'n°' + tacheFile.id} »`
+  const key = `besoin:${bureau.id}:${refId}`
+  const prev = await villeAutonomieGetEtat(db, key)
+  if (prev && Number(prev.v) === version) {
+    if (prev.ok === true) {
+      const a = prev.cible ? await getPersonnage(db, prev.cible).catch(() => null) : null
+      if (a && estAgentActif(a)) return false
+    } else if (prev.ok === false) {
+      const inchange = prev.agents === needs.agentsCount && prev.robots === needs.robotsCount &&
+        prev.plafondAgents === needs.capAgents && prev.plafondRobots === needs.capRobots &&
+        prev.budgetRestant === bureau.budgetRestant
+      if (inchange) return false
+    }
+  }
+  let type = null
+  if (needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
+  else if (needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents) type = 'sous-agent'
+  const action = type === 'sous-agent' ? 'creer_sous_agent' : 'recruter'
+  const declencheur = {
+    bureau: bureau.id, zone: refId, zoneLabel: refLabel, role: 'mission', roleMesure: 'mission', mesure: 'mission', source: 'missions sans agent / file en attente',
+    nombreMesuresManquantes: Math.max(1, (mission ? 1 : 0) + tachesFile.length, Number(bureau.mesuresEnAttente || 0)),
+    mission: mission ? { id: mission.id, label: mission.label, statut: mission.statut } : null,
+    tacheEnAttente: tacheFile ? { id: tacheFile.id, titre: tacheFile.titre, etat: tacheFile.etat } : null,
+    missionsSansAgent: bureau.missionsSansAgent, mesuresEnAttente: bureau.mesuresEnAttente, fileEnAttente: bureau.fileEnAttente, tachesBloquees: bureau.tachesBloquees,
+    scoreBureau: bureau.score, besoins: bureau.besoins,
+    agents: needs.agentsCount, plafondAgents: needs.capAgents, robots: needs.robotsCount, plafondRobots: needs.capRobots,
+    coutAgent: needs.coutAgent, coutSousAgent: needs.coutSousAgent, coutRobot: needs.coutRobot, budgetRestant: bureau.budgetRestant,
+  }
+  if (!type) {
+    const motif = `Renfort refusé pour le besoin mesuré du bureau ${bureau.label} (${refLabel}) : plafonds agents ${needs.agentsCount}/${needs.capAgents}, robots ${needs.robotsCount}/${needs.capRobots} (budget compteur : ${bureau.budgetRestant} ₳ restants).`
+    await logRefus({ key, bureauId: bureau.id, action, cible: refId, cibleLabel: refLabel, motif, declencheur, type: null })
+    return true
+  }
+  const zonePart = String(refLabel).replace(/\s+/g, ' ').trim().slice(0, 34)
+  const nom = `Renfort ${bureau.label} ${zonePart}`.slice(0, 60)
+  let hash = 2166136261
+  for (const c of `${bureau.id}|${refId}|${now}`) { hash ^= c.charCodeAt(0); hash = Math.imul(hash, 16777619) }
+  const tag = (hash >>> 0).toString(36).slice(0, 5)
+  const roleLabel = `Renfort ${tag} · ${bureau.label} · ${zonePart}`.slice(0, 120)
+  const direct = `Produire un livrable réel pour ${refLabel} du bureau ${bureau.label} : ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente, ${bureau.mesuresEnAttente} mesure(s) en attente.`
+  const started = Date.now()
+  const cr = await villeEdictCreate(db, env, {
+    type, nom, role: roleLabel, directive: direct, bureau: bureau.id,
+    parent: type === 'sous-agent' ? 'taizi' : null, par: 'libu_hr', tache: null, texte: direct, roleMesure: 'mission',
+  })
+  await villeAutonomieSetEtat(db, key, {
+    v: version, at: now, type, ok: Boolean(cr.ok), cible: cr.cible || null, raison: cr.message,
+    agents: needs.agentsCount, robots: needs.robotsCount, plafondAgents: needs.capAgents, plafondRobots: needs.capRobots,
+    budgetRestant: bureau.budgetRestant,
+  })
+  if (!cr.ok) {
+    const dec = await villeAutonomieLog(db, {
+      cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: bureau.id, action,
+      cible: refId, cible_label: refLabel, ref_mission: mission?.id || null,
+      motif: `Création refusée pour le besoin mesuré de ${bureau.label} (${refLabel}) : ${cr.message}`,
+      declencheur, avant: { agents: needs.agentsCount, robots: needs.robotsCount }, apres: { agents: needs.agentsCount, robots: needs.robotsCount },
+      effet: { cree: false, raison: cr.message, zone: refId }, statut: 'refusee',
+    })
+    out.refus.push(dec)
+    return true
+  }
+  if (type === 'robot') needs.robotsCount++
+  else needs.agentsCount++
+  let affectationId = null
+  if (mission) {
+    try {
+      const insAff = await sql(db, 'INSERT INTO ville_autonomie_affectations(mission,agent,role,bureau,projet,motif,cycle,at,statut) VALUES(?,?,?,?,?,?,?,?,?)',
+        mission.id, cr.cible, roleLabel, bureau.id, mission.projet || null, `Recrutement pour besoin mesuré · ${mission.label}`, cycleId, now, 'active').run()
+      affectationId = insAff?.meta?.last_row_id ?? null
+    } catch { affectationId = null }
+  }
+  let ordreId = null, tacheAgentId = null, tacheAgentErreur = null, livraisonIds = []
+  try {
+    const ordreTitre = `Renfort mesuré · ${bureau.label} · ${mission ? mission.label : (tacheFile?.titre || 'file en attente')}`.slice(0, 160)
+    const insOrdre = await sql(db, 'INSERT INTO ville_edict_taches(titre,ordre,etat,auteur,cree,maj) VALUES(?,?,?,?,?,?)', ordreTitre, direct, 'en_cours', 'libu_hr', now, now).run()
+    ordreId = insOrdre.meta.last_row_id
+    const item = { role: cr.cible, action: 'mission', titre: ordreTitre, consigne: direct, objectif: direct, livrable: `Livrable réel de l'agent ${cr.cible} pour ${bureau.label}.` }
+    await sql(db, 'UPDATE ville_edict_taches SET plan=?,distribution=? WHERE id=?', JSON.stringify([item]), JSON.stringify([cr.cible]), ordreId).run()
+    await villeEdictTrace(db, ordreId, 'libu_hr', type === 'sous-agent' ? 'creer_sous_agent' : 'creer_agent', cr.message, 1).catch(() => {})
+    const equipeRoles = new Map([[cr.cible, { agent: cr.cible, bureau: bureau.id, statut: 'actif' }]])
+    const chNew = await getPersonnage(db, cr.cible)
+    const exec = await villeEdictMissionExecuter(db, env, { tacheId: ordreId, item, index: 0, role: cr.cible, ch: chNew, consigne: direct, texte: direct, equipeRoles, now })
+    livraisonIds = (exec?.livraisons || []).map(l => l.id).filter(Boolean)
+    // Le retour de la mission porte l'ordre ; la tâche agent réelle se lit sur la livraison.
+    if (livraisonIds.length) {
+      const lrow = await sql(db, 'SELECT tache_agent FROM ville_livraisons WHERE id=?', livraisonIds[0]).first()
+      if (lrow?.tache_agent != null) tacheAgentId = Number(lrow.tache_agent)
+    }
+    if (tacheAgentId == null) {
+      const trow = await sql(db, 'SELECT id FROM ville_taches_agents WHERE agent=? AND ordre=? ORDER BY id DESC LIMIT 1', cr.cible, ordreId).first()
+      if (trow?.id != null) tacheAgentId = Number(trow.id)
+    }
+    if (!exec?.ok) tacheAgentErreur = String(exec?.texte || 'exécution de mission non aboutie').slice(0, 240)
+    await sql(db, 'UPDATE ville_edict_taches SET resultats=?,rapport=?,etat=?,maj=? WHERE id=?', JSON.stringify([{ role: cr.cible, ok: Boolean(exec?.ok), texte: String(exec?.texte || '').slice(0, 500), livraisons: livraisonIds, tacheId: tacheAgentId }]), String(exec?.texte || '').slice(0, 1000), exec?.ok ? 'terminee' : 'bloquee', Date.now(), ordreId).run()
+  } catch (e) { tacheAgentErreur = String(e?.message || e).slice(0, 240) }
+  out.created.push({ type, cible: cr.cible, nom, cout: cr.cout, bureau: bureau.id, zone: refId, mesure: 'mission', roleMesure: 'mission', tache: ordreId, tache_agent: tacheAgentId, tache_agent_erreur: tacheAgentErreur, mission: mission?.id || null, livraisons: livraisonIds, budgetRestant: cr.budgetRestant, message: cr.message })
+  const dec = await villeAutonomieLog(db, {
+    cycle: cycleId, at: started, acteur: 'libu_hr', categorie: 'rh', bureau: bureau.id, action,
+    cible: cr.cible, cible_label: nom, ref_mission: mission?.id || null,
+    motif: `${type === 'sous-agent' ? 'Sous-agent créé' : 'Agent recruté'} pour le besoin mesuré de ${bureau.label} : ${refLabel} · ${bureau.missionsSansAgent} mission(s) sans agent, ${bureau.fileEnAttente} tâche(s) en attente · coût ${cr.cout} ₳, reste ${cr.budgetRestant} ₳.${tacheAgentId ? ` Tâche agent n°${tacheAgentId} exécutée avec ${livraisonIds.length} livraison(s).` : ''}${tacheAgentErreur ? ` Commande non aboutie : ${tacheAgentErreur}.` : ''}`,
+    declencheur, avant: { agents: needs.agentsCount - 1, robots: needs.robotsCount, budgetRestant: bureau.budgetRestant + cr.cout },
+    apres: { cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, tache: ordreId, tache_agent: tacheAgentId, affectation: affectationId, livraisons: livraisonIds },
+    effet: { cree: true, type, cible: cr.cible, cout: cr.cout, budgetRestant: cr.budgetRestant, zone: refId, roleMesure: 'mission', mesure: 'mission', tache: ordreId, tache_agent: tacheAgentId, tache_agent_erreur: tacheAgentErreur, mission: mission?.id || null, affectation: affectationId, livraisons: livraisonIds },
+  })
+  out.creations.push(dec)
+  return true
+}
+
 async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now() } = {}) {
+  const RENFORT_ETAT_V = 2
   const out = { creations: [], created: [], refus: [] }
   const logRefus = async ({ key, bureauId, action, cible, cibleLabel, refTache = null, motif, declencheur, type = null }) => {
     await villeAutonomieSetEtat(db, key, {
-      at: now, type, ok: false, raison: motif, agents: needs.agentsCount, robots: needs.robotsCount,
+      v: RENFORT_ETAT_V, at: now, type, ok: false, raison: motif, agents: needs.agentsCount, robots: needs.robotsCount,
       plafondAgents: needs.capAgents, plafondRobots: needs.capRobots, budgetRestant: declencheur?.budgetRestant ?? null,
     })
     const dec = await villeAutonomieLog(db, {
@@ -832,47 +959,63 @@ async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now()
   const bureaux = [...(needs.bureaux || [])].filter(b => b.besoins?.total > 0).sort((a, b) => b.score - a.score || String(a.id).localeCompare(String(b.id)))
   for (const bureau of bureaux) {
     if (needs.agentsCount >= needs.capAgents && needs.robotsCount >= needs.capRobots) break
-    if (!bureau.mesuresEnAttente) continue
+    if (!bureau.mesuresEnAttente && !bureau.missionsSansAgent && !bureau.fileEnAttente) continue
     // Cherche une zone réelle avec des mesures manquantes non couvertes pour ce bureau.
+    // Plusieurs candidats sont essayés : un état ancien (recrutement déjà fait ou refus
+    // dépassé par un changement de plafond) ne masque plus les autres besoins du bureau.
     let candidate = null
-    for (const entry of pending) {
-      const zoneKey = entry.key || entry.zone?.key || null
-      if (!zoneKey) continue
-      const missing = (entry.missing || []).filter(m => {
-        const rkey = m.role || m.office
-        if (!m.office && !m.role) return false
-        return m.office === bureau.id || (bureau.mesuresParRole && (bureau.mesuresParRole[rkey] || 0) > 0)
-      })
-      if (!missing.length) continue
-      const byRole = new Map()
-      for (const m of missing) {
-        const role = m.role || null
-        const unit = m.unit || m.unite || null
-        if (!role || !unit) continue
-        if (covered.has(zoneKey + '|' + norm(unit))) continue
-        if (!byRole.has(role)) byRole.set(role, [])
-        if (!byRole.get(role).includes(unit)) byRole.get(role).push(unit)
+    if (bureau.mesuresEnAttente) {
+      for (const entry of pending) {
+        const zoneKey = entry.key || entry.zone?.key || null
+        if (!zoneKey) continue
+        const missing = (entry.missing || []).filter(m => {
+          const rkey = m.role || m.office
+          if (!m.office && !m.role) return false
+          return m.office === bureau.id || (bureau.mesuresParRole && (bureau.mesuresParRole[rkey] || 0) > 0)
+        })
+        if (!missing.length) continue
+        const byRole = new Map()
+        for (const m of missing) {
+          const role = m.role || null
+          const unit = m.unit || m.unite || null
+          if (!role || !unit) continue
+          if (covered.has(zoneKey + '|' + norm(unit))) continue
+          if (!byRole.has(role)) byRole.set(role, [])
+          if (!byRole.get(role).includes(unit)) byRole.get(role).push(unit)
+        }
+        if (!byRole.size) continue
+        const options = [...byRole.entries()].sort((a, b) => b[1].length - a[1].length || String(a[0]).localeCompare(String(b[0])))
+        for (const [role, units] of options) {
+          const zoneLabel = entry.zone?.label || entry.zone?.region || entry.zone?.code || zoneKey
+          const ckey = `besoin:${bureau.id}:${zoneKey}:${role}:${units.join(',')}`
+          const cprev = await villeAutonomieGetEtat(db, ckey)
+          if (cprev && Number(cprev.v) === RENFORT_ETAT_V) {
+            if (cprev.ok === true) {
+              const a = cprev.cible ? await getPersonnage(db, cprev.cible).catch(() => null) : null
+              if (a && estAgentActif(a)) continue
+            } else if (cprev.ok === false) {
+              const inchange = cprev.agents === needs.agentsCount && cprev.robots === needs.robotsCount &&
+                cprev.plafondAgents === needs.capAgents && cprev.plafondRobots === needs.capRobots &&
+                cprev.budgetRestant === bureau.budgetRestant
+              if (inchange) continue
+            }
+          }
+          candidate = { entry, zoneKey, zoneLabel, role, units, _key: ckey, _prev: cprev }
+          break
+        }
+        if (candidate) break
       }
-      if (!byRole.size) continue
-      const [role, units] = [...byRole.entries()].sort((a, b) => b[1].length - a[1].length || String(a[0]).localeCompare(String(b[0])))[0]
-      candidate = { entry, zoneKey, zoneLabel: entry.zone?.label || entry.zone?.region || entry.zone?.code || zoneKey, role, units }
-      break
     }
-    if (!candidate) continue
+    if (!candidate) {
+      await villeRhRenfortHorsAtlas(db, env, needs, bureau, out, { cycleId, now, logRefus, version: RENFORT_ETAT_V })
+      continue
+    }
     let type = null, parent = null
     const roleConnu = await getPersonnage(db, candidate.role).catch(() => null)
     if (needs.coutAgent > 0 && needs.agentsCount < needs.capAgents) type = 'agent'
     else if (roleConnu && needs.coutSousAgent > 0 && needs.agentsCount < needs.capAgents) { type = 'sous-agent'; parent = candidate.role }
     else if (needs.coutRobot > 0 && needs.robotsCount < needs.capRobots) type = 'robot'
-    const key = `besoin:${bureau.id}:${candidate.zoneKey}:${candidate.role}:${candidate.units.join(',')}`
-    const prev = await villeAutonomieGetEtat(db, key)
-    if (prev?.ok === true) continue
-    if (prev && prev.ok === false) {
-      const inchange = prev.agents === needs.agentsCount && prev.robots === needs.robotsCount &&
-        prev.plafondAgents === needs.capAgents && prev.plafondRobots === needs.capRobots &&
-        prev.budgetRestant === bureau.budgetRestant
-      if (inchange) continue
-    }
+    const key = candidate._key
     const mission = (needs.missionsSansAgent || []).find(m => m.bureau === bureau.id) || null
     const action = type === 'robot' ? 'commander_robot' : type === 'sous-agent' ? 'creer_sous_agent' : 'recruter'
     const declencheur = {
@@ -894,7 +1037,7 @@ async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now()
     // Un identifiant de mission unique par besoin réel : deux zones ou deux tâches
     // distinctes ne peuvent plus se heurter à la règle « un seul agent par mission ».
     let hash = 2166136261
-    for (const c of `${bureau.id}|${candidate.zoneKey}|${candidate.role}`) { hash ^= c.charCodeAt(0); hash = Math.imul(hash, 16777619) }
+    for (const c of `${bureau.id}|${candidate.zoneKey}|${candidate.role}|${now}`) { hash ^= c.charCodeAt(0); hash = Math.imul(hash, 16777619) }
     const tag = (hash >>> 0).toString(36).slice(0, 5)
     const roleLabel = `Renfort ${tag} · ${zonePart} · ${candidate.role}`.slice(0, 120)
     const direct = `Mesurer ${candidate.units.join(', ')} pour ${candidate.zoneLabel} (${candidate.zoneKey}) dans le bureau ${bureau.label} : ${bureau.mesuresEnAttente} mesure(s) en attente, ${bureau.missionsSansAgent} mission(s) sans agent. Source du relevé : ${needs.source?.file || 'relevé ATLAS'}.`
@@ -905,7 +1048,7 @@ async function villeRhRenfort(db, env, needs, { cycleId = null, now = Date.now()
       tache: null, texte: direct, roleMesure: type !== 'robot' ? candidate.role : null,
     })
     await villeAutonomieSetEtat(db, key, {
-      at: now, type, ok: Boolean(cr.ok), cible: cr.cible || null, raison: cr.message,
+      v: RENFORT_ETAT_V, at: now, type, ok: Boolean(cr.ok), cible: cr.cible || null, raison: cr.message,
       agents: needs.agentsCount, robots: needs.robotsCount, plafondAgents: needs.capAgents, plafondRobots: needs.capRobots,
       budgetRestant: bureau.budgetRestant,
     })
@@ -1216,16 +1359,25 @@ async function villeRhCampagne(db, env, ctx = {}) {
   const evaluation = await villeRhEvaluer(db, { cycleId: ctx.cycleId || null, now })
   const affectation = await villeRhAffecter(db, needs, { cycleId: ctx.cycleId || null, now })
   const renfort = await villeRhRenfort(db, env, needs, { cycleId: ctx.cycleId || null, now })
+  // Un agent recruté sur une mission ou une file a déjà livré son premier livrable
+  // réel : il est noté et sa progression mesurée dans le même cycle, sans attendre
+  // un tour de plus. Les autres agents n'ont rien de neuf : la seconde notation est vide.
+  const evaluation2 = (renfort.created || []).some(x => (x.livraisons || []).length > 0)
+    ? await villeRhEvaluer(db, { cycleId: ctx.cycleId || null, now: Date.now() })
+    : { notes: [], promotions: [], sanctions: [], constats: [] }
   const cloture = await villeAutonomieCloreBloquees(db, { cycleId: ctx.cycleId || null, now }).catch(() => ({ clotures: [], agents: [] }))
   const attentes = await villeAutonomieResoudreAttentes(db, { cycleId: ctx.cycleId || null, now }).catch(() => ({ approuvees: [], refusees: [], sensibles: [] }))
   const decisions = [
     ...evaluation.notes, ...evaluation.sanctions, ...evaluation.promotions,
+    ...evaluation2.notes, ...evaluation2.sanctions, ...evaluation2.promotions,
     ...affectation.mutations, ...affectation.affectations, ...renfort.refus, ...renfort.creations,
     ...cloture.clotures, ...cloture.agents, ...attentes.approuvees, ...attentes.refusees, ...attentes.sensibles,
   ]
   return {
     ok: true, at: now, cycleId: ctx.cycleId || null, needs,
-    notes: evaluation.notes.length, promotions: evaluation.promotions.length, sanctions: evaluation.sanctions.length,
+    notes: evaluation.notes.length + evaluation2.notes.length,
+    promotions: evaluation.promotions.length + evaluation2.promotions.length,
+    sanctions: evaluation.sanctions.length + evaluation2.sanctions.length,
     affectations: affectation.affectations.length, mutations: affectation.mutations.length,
     creations: renfort.created, refus: renfort.refus.length,
     clotures: cloture.clotures.length, cloturesAgents: cloture.agents.length,
