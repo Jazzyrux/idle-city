@@ -235,6 +235,9 @@ function villeApprobationDanger({ action, montant = null, seuil = 50, piece = nu
     if (!piece || !pieceAgent || piece === pieceAgent) return { danger: true, type: 'hors_piece', motif: 'Écriture hors de la pièce de l’agent : approbation requise.' }
     return { danger: true, type: 'hors_piece', motif: 'Écriture hors de la pièce de l’agent : approbation requise.' }
   }
+  if (/^commande_sensible/.test(a)) {
+    return { danger: true, type: 'commande', motif: 'Commande shell sensible : approbation requise avant exécution.' }
+  }
   return { danger: false, type: 'courante', motif: 'Action courante.' }
 }
 
@@ -352,6 +355,9 @@ async function villeApprobationDecider(db, env, data = {}) {
       })
       executionId = ex.id
       resultat = { type: 'depense', montant, depense_id: dep.depense_id, cout: dep.cout, budgetRestant: etat.resteAgent }
+    } else if (/^commande_sensible/.test(action)) {
+      if (!payload.commande) throw Error('Commande sensible manquante dans la demande.')
+      resultat = { type: 'commande_sensible', autorisee: true, commande: String(payload.commande).slice(0, 500), message: 'Commande autorisée par approbation ; l’agent peut l’exécuter avec approbation_id.' }
     } else if (/ecriture_hors_piece|ecrire_hors_piece/.test(action)) {
       const targetPiece = payload.piece ? await sql(db, 'SELECT * FROM ville_pieces WHERE id=?', String(payload.piece)).first() : null
       const targetBureau = payload.bureau || null

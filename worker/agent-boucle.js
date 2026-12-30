@@ -42,14 +42,37 @@ function villeOcHtmlTexte(html) {
     .replace(/&#x([0-9a-f]+);/gi, (_, n) => { try { return String.fromCodePoint(parseInt(n, 16)) } catch { return ' ' } })
     .replace(/\s+/g, ' ').trim()
 }
-function villeOcUrlPublique(raw) {
+function villeOcUrlPublique(raw, { local = false } = {}) {
   let u
   try { u = new URL(String(raw || '').trim()) } catch { throw Error('URL invalide : ' + String(raw || '').slice(0, 120)) }
   if (!/^https?:$/.test(u.protocol)) throw Error('Seules les URL http(s) sont autorisées.')
   const h = u.hostname.toLowerCase()
   if (u.username || u.password) throw Error('URL avec identifiants refusée.')
-  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || h === '[::1]' || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^0\./.test(h)) throw Error('Adresse locale ou privée refusée : ' + h)
+  const privee = h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || h === '[::1]' || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^0\./.test(h)
+  if (privee && !local) throw Error('Adresse locale ou privée refusée : ' + h)
   return u
+}
+// Commande shell sensible : une approbation réelle est exigée avant exécution.
+// Les commandes courantes (echo, ls, cat, node -e, tests) restent directes.
+function villeOcCommandeSensible(commande) {
+  const c = String(commande || '')
+  if (/(^|[;&|]\s*|\s)(rm|rmdir)\s+/.test(c) || /\brm\s+-[a-z]*[rf]/i.test(c)) return { type: 'suppression', motif: 'suppression de fichiers' }
+  if (/(^|\s)(sudo|su|chown|chmod|mkfs|mount|umount|shutdown|reboot|poweroff|halt|kill|pkill|killall)\b/.test(c)) return { type: 'systeme', motif: 'action système' }
+  if (/\bdd\s+if=/.test(c)) return { type: 'disque', motif: 'écriture disque brute' }
+  if (/\bgit\s+(push|reset|clean|rebase|checkout|merge)\b/.test(c)) return { type: 'git', motif: 'opération git sensible' }
+  if (/\b(npm|yarn|pnpm)\s+(publish|install|add|remove|uninstall)\b/.test(c) || /\b(pip|apt|apt-get)\s+(install|remove|uninstall)\b/.test(c)) return { type: 'paquets', motif: 'installation ou suppression de paquets' }
+  if (/\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh)\b/.test(c)) return { type: 'reseau', motif: 'script distant pipé vers un shell' }
+  if (/\b(mv|cp)\s+/.test(c) && /\s(\/(etc|usr|var|app|data|home|root)\b|~\/)/.test(c)) return { type: 'ecriture', motif: 'écriture hors espace de travail' }
+  if (/>\s*\/(?!dev\/null\b)/.test(c)) return { type: 'ecriture', motif: 'redirection vers un chemin absolu' }
+  return null
+}
+function villeOcChromiumExecutable() {
+  const fs = villeOcBuiltin('node:fs')
+  const proc = villeOcBuiltin('node:process')
+  const env = proc?.env || globalThis.process?.env || {}
+  const candidats = [env.IDLE_CHROMIUM, env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, env.CHROMIUM_PATH, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable']
+  for (const p of candidats) { if (p && fs?.existsSync?.(p)) return p }
+  return null
 }
 async function villeOcFetch(url, { timeout = 15000, headers = {} } = {}) {
   const fetchImpl = globalThis.fetch
@@ -77,9 +100,10 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'lire_fichier', description: 'Lire un fichier texte réel du projet ou du dossier de travail de l’agent.', parameters: { type: 'object', properties: { chemin: { type: 'string', description: 'Chemin relatif du fichier, ex. package.json ou notes.txt' }, limite: { type: 'integer', description: 'Nombre maximum de caractères renvoyés (défaut 6000).' } }, required: ['chemin'] } } },
     { type: 'function', function: { name: 'ecrire_fichier', description: 'Écrire un fichier réel dans le projet (le contenu est relu après écriture).', parameters: { type: 'object', properties: { chemin: { type: 'string', description: 'Chemin relatif, ex. notes/resultat.txt' }, contenu: { type: 'string', description: 'Contenu texte complet du fichier.' } }, required: ['chemin', 'contenu'] } } },
     { type: 'function', function: { name: 'lister_fichiers', description: 'Lister les fichiers et dossiers réels d’un dossier du projet.', parameters: { type: 'object', properties: { dossier: { type: 'string', description: 'Dossier relatif (défaut .).' } } } } },
-    { type: 'function', function: { name: 'executer_commande', description: 'Exécuter une vraie commande shell dans le conteneur du projet et renvoyer sortie et code de sortie.', parameters: { type: 'object', properties: { commande: { type: 'string', description: 'Commande shell, ex. node -v ou npm test' }, delai_ms: { type: 'integer', description: 'Délai maximum en millisecondes (défaut 15000, max 60000).' } }, required: ['commande'] } } },
+    { type: 'function', function: { name: 'executer_commande', description: 'Exécuter une vraie commande shell dans le conteneur du projet et renvoyer sortie et code de sortie. Une commande sensible (rm, sudo, chmod, git push, installation de paquets…) est refusée sans approbation : la première tentative crée une demande en attente et renvoie son numéro ; après approbation, rappeler la commande avec approbation_id.', parameters: { type: 'object', properties: { commande: { type: 'string', description: 'Commande shell, ex. node -v ou npm test' }, delai_ms: { type: 'integer', description: 'Délai maximum en millisecondes (défaut 15000, max 60000).' }, approbation_id: { type: 'integer', description: 'Numéro de l’approbation accordée pour une commande sensible.' } }, required: ['commande'] } } },
     { type: 'function', function: { name: 'recherche_web', description: 'Chercher réellement sur le web et renvoyer les titres, adresses et extraits trouvés.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Mots-clés de recherche.' } }, required: ['requete'] } } },
     { type: 'function', function: { name: 'lire_page', description: 'Ouvrir une page web réelle (http/https public) et en extraire le titre et le texte lisible.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Adresse http(s) publique.' }, limite: { type: 'integer', description: 'Nombre maximum de caractères (défaut 4000).' } }, required: ['url'] } } },
+    { type: 'function', function: { name: 'navigateur_ouvrir', description: 'Ouvrir une page dans un vrai navigateur headless Chromium (Playwright), attendre son rendu, puis extraire le titre et le texte visible ou le contenu d’un sélecteur CSS.', parameters: { type: 'object', properties: { url: { type: 'string', description: 'Adresse http(s) publique à ouvrir.' }, selecteur: { type: 'string', description: 'Sélecteur CSS facultatif, ex. #resultat ou main' }, limite: { type: 'integer', description: 'Nombre maximum de caractères renvoyés (défaut 4000).' } }, required: ['url'] } } },
     { type: 'function', function: { name: 'memoire_ecrire', description: 'Enregistrer un souvenir durable pour cet agent.', parameters: { type: 'object', properties: { texte: { type: 'string', description: 'Information à retenir.' } }, required: ['texte'] } } },
     { type: 'function', function: { name: 'memoire_lire', description: 'Relire les souvenirs de l’agent, filtrés par mots-clés si fournis.', parameters: { type: 'object', properties: { requete: { type: 'string', description: 'Mots-clés facultatifs.' } } } } },
     { type: 'function', function: { name: 'sous_agent', description: 'Confier une mission à un autre agent (sous-agent réel) et recevoir sa réponse.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant d’un agent de la ville (facultatif).' }, mission: { type: 'string', description: 'Demande précise confiée au sous-agent.' } }, required: ['mission'] } } },
@@ -92,7 +116,7 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'cle_ajouter', description: 'Ajouter une clé de fournisseur compatible OpenAI dans le coffre en base (jamais réaffichée) et recharger la gateway à chaud.', parameters: { type: 'object', properties: { nom: { type: 'string', description: 'Nom du fournisseur, ex. DeepSeek ou sandbase.' }, base_url: { type: 'string', description: 'Base URL compatible OpenAI, ex. https://api.deepseek.com.' }, modele: { type: 'string', description: 'Modèle par défaut du fournisseur.' }, cle: { type: 'string', description: 'Clé secrète ; rangée chiffrée au coffre, jamais réaffichée.' }, type: { type: 'string', enum: ['payant', 'gratuit'], description: 'payant pour la direction, gratuit pour le micro (déduit du nom si absent).' } }, required: ['nom', 'base_url', 'modele', 'cle'] } } },
   ]
 }
-const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'mission_router', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
+const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'navigateur_ouvrir', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'mission_router', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
 const VILLE_OC_OUTILS_PILOTAGE = ['gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
 const VILLE_OC_OUTILS_DIRECTION = [...VILLE_OC_OUTILS_PILOTAGE, 'mission_router']
 
@@ -173,6 +197,29 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     if (!cp) throw Error('Commandes indisponibles dans ce runtime.')
     const commande = String(args?.commande || '').trim()
     if (!commande) throw Error('Commande vide.')
+    const sensible = villeOcCommandeSensible(commande)
+    if (sensible) {
+      const idApp = Number(args?.approbation_id || 0)
+      if (!idApp) {
+        let appId = null
+        try {
+          const existante = await sql(db, "SELECT id FROM ville_approbations_sensibles WHERE agent=? AND action='commande_sensible' AND statut='en_attente' AND json_extract(payload,'$.commande')=? ORDER BY id DESC LIMIT 1", ch.id, commande).first()
+          if (existante?.id) appId = existante.id
+          else if (typeof villeApprobationDemander === 'function') {
+            const dem = await villeApprobationDemander(db, env, { agent: ch.id, bureau: ch.office || null, action: 'commande_sensible', cible: commande.slice(0, 160), motif: `Commande sensible (${sensible.type}) : ${sensible.motif}.`, payload: { commande } })
+            if (dem?.approbation?.id) appId = dem.approbation.id
+          }
+        } catch {}
+        throw Error(`Commande sensible refusée sans approbation (${sensible.type} : ${sensible.motif}).${appId ? ` Demande d’approbation n°${appId} créée en attente dans la baie d’approbation.` : ''}`)
+      }
+      const row = await sql(db, 'SELECT * FROM ville_approbations_sensibles WHERE id=?', idApp).first()
+      if (!row) throw Error('Approbation introuvable : n°' + idApp + '.')
+      const payloadApp = (() => { try { return JSON.parse(row.payload || '{}') } catch { return {} } })()
+      if (row.action !== 'commande_sensible' || String(payloadApp.commande || '') !== commande) throw Error(`Approbation n°${idApp} ne correspond pas à cette commande.`)
+      if (row.agent && row.agent !== ch.id) throw Error(`Approbation n°${idApp} destinée à un autre agent.`)
+      if (row.statut === 'refusee') throw Error(`Commande sensible refusée par approbation n°${idApp}.`)
+      if (row.statut !== 'executee' && row.statut !== 'approuvee') throw Error(`Commande sensible en attente d’approbation n°${idApp} (statut ${row.statut}).`)
+    }
     const delai = Math.max(1000, Math.min(60000, Number(args?.delai_ms) || 15000))
     const cwd = villeOcDossierAgent(ch)
     const r = await new Promise(resolve => {
@@ -209,6 +256,40 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     if (!contenu) throw Error('Page sans texte lisible.')
     const t = titre ? villeOcHtmlTexte(titre).slice(0, 200) : url
     return { ok: true, resume: `${url} · ${t} · ${contenu.length} caractères lus`, sortie: `Titre : ${t}\nURL : ${url}\n\n${contenu}` }
+  }
+  if (nom === 'navigateur_ouvrir') {
+    const proc = villeOcBuiltin('node:process')
+    const envLocal = env?.IDLE_BROWSER_LOCAL ?? proc?.env?.IDLE_BROWSER_LOCAL
+    const u = villeOcUrlPublique(args?.url, { local: envLocal === '1' || envLocal === true })
+    const limite = Math.max(300, Math.min(12000, Number(args?.limite) || 4000))
+    const selecteur = String(args?.selecteur || '').trim().slice(0, 200)
+    let pw = null
+    try { pw = await import('playwright-core') } catch { throw Error('Playwright indisponible dans ce runtime : navigateur headless impossible.') }
+    const executablePath = villeOcChromiumExecutable()
+    let navigateur = null
+    try {
+      navigateur = await pw.chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}), args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] })
+      const page = await navigateur.newPage({ viewport: { width: 1280, height: 800 } })
+      const reponsePage = await page.goto(u.href, { waitUntil: 'domcontentloaded', timeout: 20000 })
+      const statutHttp = reponsePage ? reponsePage.status() : null
+      if (statutHttp && statutHttp >= 400) throw Error('HTTP ' + statutHttp + ' sur ' + u.hostname + '.')
+      await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {})
+      const titreBrut = await page.title().catch(() => '')
+      const titre = String(titreBrut || u.href).replace(/\s+/g, ' ').trim().slice(0, 200)
+      let brut = ''
+      if (selecteur) {
+        const loc = page.locator(selecteur).first()
+        await loc.waitFor({ state: 'attached', timeout: 5000 })
+        brut = await loc.evaluate(el => String(el.innerText || el.textContent || '')).catch(() => '')
+      } else {
+        brut = await page.locator('body').evaluate(el => String(el.innerText || el.textContent || '')).catch(() => '')
+      }
+      const texte = String(brut || '').replace(/\s+/g, ' ').trim().slice(0, limite)
+      if (!texte) throw Error('Page sans texte lisible' + (selecteur ? ' pour le sélecteur ' + selecteur : '') + '.')
+      return { ok: true, resume: `${u.href} · ${titre} · ${texte.length} caractères lus` + (selecteur ? ` · sélecteur ${selecteur}` : ''), sortie: `Titre : ${titre}\nURL : ${page.url()}\n\n${texte}` }
+    } finally {
+      try { await navigateur?.close() } catch {}
+    }
   }
   if (nom === 'memoire_ecrire') {
     const texte = String(args?.texte || '').trim().slice(0, 800)

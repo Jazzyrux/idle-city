@@ -29,6 +29,6 @@ USER node
 RUN node --check scripts/vps.mjs && node -e "import('./dist/server/index.js').then(m=>{if(!m.default.fetch)process.exit(1)})" && node -e "require('playwright-core');import('node-llama-cpp').then(m=>m.getLlama({gpu:false,build:'never'}))"
 VOLUME ["/data"]
 EXPOSE 3000
-HEALTHCHECK --start-period=15m --interval=30s --timeout=6s CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
+HEALTHCHECK --start-period=5m --interval=60s --timeout=20s --retries=3 CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
 ENTRYPOINT ["/usr/bin/tini","-g","--"]
 CMD ["node","scripts/vps.mjs"]

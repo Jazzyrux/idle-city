@@ -385,11 +385,29 @@ async function villeDroitsView(db, env = null) {
     type: t.type, label: t.label, outil: t.outil, fournisseur: t.fournisseur || null, version: t.version || null,
     touches: t.touches || null, provenance_complete: Boolean(t.fournisseur && t.version && t.touches),
   }))
+  // Lignes de convoyage et préférences d'agent : preuves réelles déjà en base (tranche 4),
+  // exposées telles quelles pour l'écran de preuve ; absentes = tableau vide, jamais inventées.
+  let convoyages = []
+  try {
+    const rows = (await sql(db, 'SELECT * FROM ville_t4_convoyages ORDER BY id DESC LIMIT 12').all()).results || []
+    convoyages = rows.map(r => {
+      let essai = null, etapes = []
+      try { essai = JSON.parse(r.essai || 'null') } catch {}
+      try { etapes = JSON.parse(r.etapes || '[]') } catch {}
+      return { id: r.id, code: r.code, label: r.label, essai, etapes: Array.isArray(etapes) ? etapes : [], at: r.at }
+    })
+  } catch {}
+  let preferencesAgents = []
+  try {
+    const rows = (await sql(db, 'SELECT * FROM ville_t4_espaces ORDER BY id DESC LIMIT 24').all()).results || []
+    preferencesAgents = rows.map(r => ({ id: r.id, agent: r.agent, consignes: r.consignes, ame: r.ame, fuseau: r.fuseau, heure_locale: r.heure_locale, at: r.at }))
+  } catch {}
   return {
     ok: true, at: Date.now(), org,
     pieces, agents, sansPoste, types, journal, refus, outils,
     budget, recrutements: recrutementVue.recrutements, recrutementCounts: recrutementVue.counts, recrutementsTotal: recrutementVue.total,
     approbations, briefs, connexions, capacites, profils, travail, delegations, imports, coffre, applications, couloirs, quartNuit, openclaw,
+    convoyages, preferencesAgents,
     counts: {
       pieces: pieces.length, objetsActifs: activeObjectCount.n, postes: postes.length, agents: chars.length,
       sansPoste: sansPoste.length, refus: refus.length,

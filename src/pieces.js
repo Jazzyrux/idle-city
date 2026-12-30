@@ -490,8 +490,43 @@ function openclawHtml(d) {
   </section>`
 }
 
+function convoyagesHtml(d) {
+  const lignes = Array.isArray(d.convoyages) ? d.convoyages : []
+  const reussis = lignes.filter(c => c.essai?.ok === true).length
+  return `<section class="pieceSection" id="ecranConvoyages">
+    <h3>Lignes de convoyage · aperçu et essai réel</h3>
+    <p class="muted">Lignes ${esc(countDash(lignes.length))} · essais réels réussis ${esc(countDash(reussis))}.</p>
+    <div class="pieceList">${lignes.map(c => {
+      const essai = c.essai && typeof c.essai === 'object' ? c.essai : {}
+      const mesure = essai.essai && typeof essai.essai === 'object' ? essai.essai : {}
+      const ok = essai.ok === true
+      const etapes = Array.isArray(c.etapes) ? c.etapes : []
+      return `<article class="pieceCard" data-convoyage="${esc(c.id)}" data-essai="${ok ? 'reussi' : 'echoue'}">
+        <b>Ligne n°${esc(c.id)} · ${esc(dash(c.label || c.code))} · <span class="pieceTag">${ok ? 'essai réussi' : 'essai échoué'}</span></b>
+        <small>Étapes : ${esc(etapes.map(e => dash(e.outil || e)).join(' → ') || DASH)} · ${esc(c.code || DASH)}</small>
+        <small>Essai réel : ${esc(countDash(mesure.taches))} tâche(s) du cahier lue(s) · ${esc(countDash(mesure.agents))} agent(s) au budget réel · budget ${mesure.budget_ok === true ? 'vérifié' : 'non vérifié'} · ${esc(whenDash(c.at))}</small>
+      </article>`
+    }).join('') || '<p class="muted">Aucune ligne de convoyage essayée pour le moment.</p>'}</div>
+  </section>`
+}
+
+function preferencesAgentsHtml(d) {
+  const lignes = Array.isArray(d.preferencesAgents) ? d.preferencesAgents : []
+  const noms = new Map((Array.isArray(d.agents) ? d.agents : []).map(a => [a.id, a.name || a.id]))
+  return `<section class="pieceSection" id="ecranPreferencesAgent">
+    <h3>Préférences d’agent · consignes, âme et fuseau</h3>
+    <p class="muted">Préférences enregistrées ${esc(countDash(lignes.length))} · chaque ligne vient de l’espace de travail réel de l’agent.</p>
+    <div class="pieceList">${lignes.slice(0, 16).map(x => `<article class="pieceCard" data-preference-agent="${esc(x.agent)}">
+      <b>${esc(dash(noms.get(x.agent) || x.agent))} · fuseau ${esc(dash(x.fuseau))}</b>
+      <small>Consignes : ${esc(dash(x.consignes))}</small>
+      <small>Âme : ${esc(dash(x.ame))}</small>
+      <small>Heure locale calculée : ${esc(dash(x.heure_locale))} · enregistré ${esc(whenDash(x.at))}</small>
+    </article>`).join('') || '<p class="muted">Aucune préférence d’agent enregistrée.</p>'}</div>
+  </section>`
+}
+
 function starnetSectionsHtml(d) {
-  return budgetHtml(d.budget) + recrutementsHtml(d) + outilsProvenanceHtml(d) + connexionsHtml(d) + approbationsHtml(d) + briefsHtml(d) + coffreHtml(d) + profilsHtml(d) + openclawHtml(d) + starReseauHtml(d)
+  return budgetHtml(d.budget) + recrutementsHtml(d) + outilsProvenanceHtml(d) + connexionsHtml(d) + approbationsHtml(d) + briefsHtml(d) + coffreHtml(d) + profilsHtml(d) + convoyagesHtml(d) + preferencesAgentsHtml(d) + openclawHtml(d) + starReseauHtml(d)
 }
 
 // Vue compacte de l'onglet Production : pièces, postes et OUTBOX réels, sans menu séparé.
