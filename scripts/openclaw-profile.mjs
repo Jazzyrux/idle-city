@@ -252,7 +252,9 @@ export function writeOpenClawProfile(rootInput, options = {}) {
   const profileCount = Number.isInteger(options.profileCount) && options.profileCount > 0 ? options.profileCount : 96
 
   const defaultRef = directionRef || microRef || atlasRef
-  const microRefEffectif = microRef || defaultRef
+  // Le micro ne retombe jamais sur direction : sans fournisseur gratuit chargé,
+  // il utilise le modèle local atlas plutôt que le payant de la ville.
+  const microRefEffectif = microRef || atlasRef
 
   providers.atlas = {
     baseUrl: atlasUrl, api: 'openai-completions', apiKey: '${ATLAS_INFERENCE_KEY}',
@@ -272,7 +274,7 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     // Les profils génériques idle-* sont des micro-workers : ils suivent le gratuit
     // mesuré, jamais le payant de direction. Les agents nommés sont fixés plus bas.
     for (const [id, entry] of Object.entries(entries)) {
-      if (microRefs.length || directionRef) entry.model = { primary: microRefEffectif }
+      entry.model = { primary: microRefEffectif }
     }
     for (let i = 0; i < profileCount && microRefs.length; i++) {
       entries['micro-' + i] = { workspace: join(root, 'workspaces', 'micro-' + i), model: { primary: microRefEffectif } }
@@ -282,7 +284,8 @@ export function writeOpenClawProfile(rootInput, options = {}) {
       const fournisseur = String(a.fournisseur ?? '').trim().toLowerCase()
       // agentsProfil renvoie le champ français `bassin` ; les anciens appelants utilisent
       // `basin`. Accepter les deux évite qu'un agent micro tombe dans le payant par défaut.
-      const bassinAgent = a.bassin ?? a.basin
+      // Sans bassin explicite, l'agent est micro : seul `direction` peut recevoir le payant.
+      const bassinAgent = a.bassin ?? a.basin ?? 'micro'
       if (modele && modeleValide(modele) && modele !== 'auto') {
         if (fournisseur) {
           const f = fournisseursSlugs.find(x => x.slug === fournisseur || String(x.id).toLowerCase() === fournisseur || String(x.nom).toLowerCase() === fournisseur)

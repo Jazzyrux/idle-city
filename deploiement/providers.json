@@ -13,10 +13,10 @@
   "bassins": {
     "direction": {
       "label": "Direction",
-      "description": "Agents qui tournent en permanence pour diriger, planifier et orchestrer : Taizi le maire, les ministres, RH et tout rôle d'encadrement. Fournisseur payant déclaré prioritaire, mais la sélection mesure chaque fournisseur au moment de l'appel : sur 402/429/401/503, elle bascule sur le suivant configuré qui répond et journalise le code HTTP réel. Le primaire du profil est choisi d'après la dernière mesure, jamais un fournisseur mesuré 401/402.",
-      "agents": ["taizi", "zhongshu", "menxia", "shangshu", "hubu", "libu", "bingbu", "xingbu", "gongbu", "libu_hr", "main", "nova", "jarvis", "forge", "cartographe", "sentinelle", "batisseur"],
-      "roles": ["maire", "prince héritier", "ministre", "ministère", "département", "chef", "coordination", "coordinatrice", "directeur", "directrice", "responsable", "RH", "ressources humaines"],
-      "inclure_chefs": true,
+      "description": "Noyau de direction uniquement : Taizi, les départements et ministères, le rôle historique main et la coordination de la ville. Les chefs opérationnels, les renforts et les agents créés par la ville restent dans le bassin micro gratuit. Fournisseur payant déclaré prioritaire, mais la sélection mesure chaque fournisseur au moment de l'appel : sur 402/429/401/503, elle bascule sur le suivant configuré qui répond et journalise le code HTTP réel. Le primaire du profil est choisi d'après la dernière mesure, jamais un fournisseur mesuré 401/402.",
+      "agents": ["taizi", "zhongshu", "menxia", "shangshu", "hubu", "libu", "bingbu", "xingbu", "gongbu", "libu_hr", "main", "nova"],
+      "roles": ["maire", "prince héritier", "ministre", "RH", "ressources humaines"],
+      "inclure_chefs": false,
       "fournisseur": {
         "nom": "deepseek",
         "libelle": "DeepSeek officiel",

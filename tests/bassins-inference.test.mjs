@@ -39,7 +39,7 @@ test('Bassins · configuration unique : rôles de direction modifiables, modèle
   assert.equal(bassinPourAgent({ id: 'taizi', role: "Prince héritier · point d'entrée" }, CONFIG), 'direction')
   assert.equal(bassinPourAgent({ id: 'libu_hr', role: 'Ministère du personnel et des agents' }, CONFIG), 'direction')
   assert.equal(bassinPourAgent({ id: 'hubu', role: 'Ministère des données, des budgets et des rapports' }, CONFIG), 'direction')
-  assert.equal(bassinPourAgent({ id: 'forge', role: 'Chef du bureau des bases', chef: true }, CONFIG), 'direction')
+  assert.equal(bassinPourAgent({ id: 'forge', role: 'Chef du bureau des bases', chef: true }, CONFIG), 'micro', 'un chef opérationnel hors noyau reste micro')
   assert.equal(bassinPourAgent({ id: 'nova', role: 'Coordinatrice de la ville', chef: true }, CONFIG), 'direction')
   assert.equal(bassinPourAgent({ id: 'zaochao', role: 'Veille quotidienne et synthèse' }, CONFIG), 'micro')
   assert.equal(bassinPourAgent({ id: 'ultron', role: 'Contrôleur des preuves' }, CONFIG), 'micro')

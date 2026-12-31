@@ -38,6 +38,10 @@ export function bassinPourAgent(agent = {}, config = null) {
   const kind = infNorm(agent?.kind)
   const kindsMicro = (Array.isArray(micro.kinds) ? micro.kinds : ['robot', 'sous-agent']).map(infNorm)
   if (kind && kindsMicro.includes(kind)) return 'micro'
+  // Un bassin explicitement enregistré sur la fiche (promotion, création console)
+  // prime sur le classement par rôle ; un sous-agent ou robot reste micro ci-dessus.
+  const bassinForce = agent?.bassin === 'direction' || agent?.bassin === 'micro' ? agent.bassin : null
+  if (bassinForce) return bassinForce
   const id = String(agent?.id || '').trim().toLowerCase()
   const agentsDir = (Array.isArray(direction.agents) ? direction.agents : []).map(a => String(a).trim().toLowerCase())
   if (id && agentsDir.includes(id)) return 'direction'

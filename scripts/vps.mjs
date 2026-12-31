@@ -30,7 +30,7 @@ export async function agentsProfil(DB,infCfg){
  const liste=agentRows.map(row=>{
   let data={}
   try{data=JSON.parse(row.data||'{}')}catch{}
-  const bassin=bassinPourAgent({id:row.id,role:data.role||'',chef:data.chef===true,kind:data.kind||''},infCfg)
+  const bassin=bassinPourAgent({id:row.id,role:data.role||'',chef:data.chef===true,kind:data.kind||'',bassin:data.bassin},infCfg)
   const primBrut=primaires.get(row.id)||null
   const typePrim=primBrut?typesFournisseurs.get(String(primBrut.fournisseur||'').toLowerCase())||null:null
   // Un primaire d'un autre bassin (ex. payant resté sur un agent micro) est ignoré :
@@ -185,7 +185,7 @@ const tracerModele=async(options,modele)=>{
   if(!modele)return
   const id=String(options?.agent||'').trim();let bassin='micro'
   if(id){
-   try{const row=await DB.prepare('SELECT data FROM ville_personnages WHERE id=?').bind(id).first();const d=row?.data?JSON.parse(row.data):{};bassin=typeof runtime.classerAgent==='function'?runtime.classerAgent({id,role:d.role||'',chef:d.chef===true,kind:d.kind||''}):bassin}catch{}
+   try{const row=await DB.prepare('SELECT data FROM ville_personnages WHERE id=?').bind(id).first();const d=row?.data?JSON.parse(row.data):{};bassin=typeof runtime.classerAgent==='function'?runtime.classerAgent({id,role:d.role||'',chef:d.chef===true,kind:d.kind||'',bassin:d.bassin}):bassin}catch{}
   }
   await runtime.noterModeleEffectif?.(bassin,modele)
  }catch{}

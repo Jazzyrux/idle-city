@@ -695,7 +695,7 @@ async function villeOcAgentBoucle(db, env, ch, { question, history = [], channel
       if (!bassin) {
         try {
           bassin = typeof env?.GATEWAY_CONTROL?.classerAgent === 'function'
-            ? env.GATEWAY_CONTROL.classerAgent({ id: ch.id, role: ch.role || '', chef: ch.chef === true, kind: ch.kind || '' })
+            ? env.GATEWAY_CONTROL.classerAgent({ id: ch.id, role: ch.role || '', chef: ch.chef === true, kind: ch.kind || '', bassin: ch.bassin })
             : ((ch.kind === 'robot' || ch.kind === 'sous-agent') ? 'micro' : 'micro')
         } catch { bassin = 'micro' }
       }

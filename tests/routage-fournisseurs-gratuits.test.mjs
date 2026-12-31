@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDB } from '../scripts/db.mjs'
-import { createGatewayRuntime, infMigrerCleEnvVault, infSynchroniserFournisseursGratuits, loadInferenceConfig } from '../scripts/inference.mjs'
+import { bassinPourAgent, createGatewayRuntime, infMigrerCleEnvVault, infSynchroniserFournisseursGratuits, loadInferenceConfig } from '../scripts/inference.mjs'
 import { writeOpenClawProfile } from '../scripts/openclaw-profile.mjs'
 import { agentsProfil } from '../scripts/vps.mjs'
 
@@ -207,6 +207,52 @@ test('Routage · les gratuits de l’environnement sont semés en base avec leur
     assert.ok(Object.entries(config.agents.entries).every(([id, e]) => id === 'taizi' || ["zhongshu", "menxia", "shangshu", "libu", "hubu", "bingbu", "xingbu", "gongbu", "libu_hr", "main"].includes(id) || !String(e.model?.primary || '').startsWith('direction/')), 'seuls les agents de direction utilisent le payant')
   } finally {
     rmSync(dir2, { recursive: true, force: true })
+  }
+})
+
+test('Routage · 248 agents de la ville : seuls les 12 rôles de tête restent en direction, les renforts et métiers restent micro et ne prennent jamais le payant sans gratuit', async () => {
+  const DB = openDB(':memory:')
+  const cfg = loadInferenceConfig()
+  DB.prepare('DELETE FROM ville_personnages').run()
+  const noyau = ['taizi', 'zhongshu', 'menxia', 'shangshu', 'hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr', 'main', 'nova']
+  const roles = {
+    taizi: "Prince héritier · point d'entrée", zhongshu: 'Département de la planification', menxia: 'Département du contrôle qualité',
+    shangshu: "Département de l'exécution et de la compilation", hubu: 'Ministère des données, des budgets et des rapports',
+    libu: 'Ministère de la documentation et des normes', bingbu: 'Ministère du code, des algorithmes et des vérifications',
+    xingbu: "Ministère de la sécurité, de la conformité et de l'audit", gongbu: "Ministère des outils, de l'automatisation et du déploiement",
+    libu_hr: 'Ministère du personnel et des agents', main: 'Ancien rôle principal · compatibilité', nova: 'Coordinatrice de la ville',
+  }
+  for (const id of noyau) ajouterAgent(DB, id, roles[id], { chef: id === 'nova' })
+  // 236 agents réellement créés par les cycles : leurs rôles contiennent « département »,
+  // « ministère », « chef », « coordination » ou « responsable » sans être la direction.
+  for (let i = 0; i < 236; i++) {
+    const mot = ['département', 'ministère', 'chef de mission', 'coordination', 'responsable'][i % 5]
+    ajouterAgent(DB, `renfort-${i}`, `Renfort ${i} · ${mot} · zone ${i}`, { chef: i % 7 === 0 })
+  }
+  assert.equal(bassinPourAgent({ id: 'renfort-x', role: 'Renfort x · département · chef', chef: true }, cfg), 'micro')
+  const liste = await agentsProfil(DB, cfg)
+  assert.equal(liste.length, 248, 'aucun agent perdu')
+  assert.deepEqual(liste.filter(a => a.bassin === 'direction').map(a => a.id).sort(), [...noyau].sort(), 'seuls les 12 rôles de tête sont en direction')
+  assert.equal(liste.filter(a => a.bassin === 'micro').length, 236, 'les 236 renforts et métiers restent en micro')
+
+  // Même sans aucun fournisseur gratuit chargé, le profil ne donne jamais le payant
+  // aux idle-*, aux renforts ni aux métiers : repli local atlas uniquement.
+  const dir = mkdtempSync(join(tmpdir(), 'idle-routage-248-'))
+  try {
+    const providers = { direction: { nom: 'deepseek', baseUrl: 'https://api.deepseek.com', modele: 'deepseek-flash', cle: 'k' }, micro: [] }
+    const { config } = writeOpenClawProfile(dir, {
+      env: {}, providers, agents: liste, telegram: { token: '123:abc', chatId: '42' }, realEngine: true,
+    })
+    const entries = config.agents.entries
+    for (const id of noyau) assert.equal(entries[id].model.primary, 'direction/deepseek-flash', id + ' reste sur direction')
+    for (const id of ['idle-0', 'idle-95', 'renfort-0', 'renfort-123', 'renfort-235']) {
+      assert.equal(String(entries[id].model.primary).startsWith('direction/'), false, id + ' ne prend jamais le payant')
+      assert.equal(entries[id].model.primary, 'atlas/local')
+    }
+    assert.equal(String(config.agents.defaults.model.primary).startsWith('direction/'), false, 'le modèle par défaut reste hors payant')
+    assert.ok(Object.entries(entries).every(([id, e]) => noyau.includes(id) || !String(e.model?.primary || '').startsWith('direction/')), 'seuls les 12 rôles de tête utilisent DeepSeek payant')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
