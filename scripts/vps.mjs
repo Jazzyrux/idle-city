@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url'
 import {chmodSync,createReadStream,existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
 import {openClaw} from './gateway.mjs'
-import {createGatewayRuntime,providersFromEnv,infCompterFournisseurs,infMigrerCleEnvVault,loadInferenceConfig,bassinPourAgent} from './inference.mjs'
+import {createGatewayRuntime,providersFromEnv,infCompterFournisseurs,infMigrerCleEnvVault,infSynchroniserFournisseursGratuits,loadInferenceConfig,bassinPourAgent} from './inference.mjs'
 import {writeOpenClawProfile,openclawTelegramFromEnv,openclawVilleMcpUrl} from './openclaw-profile.mjs'
 import {createOpenClawProbe} from './openclaw-probe.mjs'
 import {createOpenClawSupervisor} from './openclaw-supervisor.mjs'
@@ -18,16 +18,25 @@ import {startEdictCycleLoop} from './cycle-loop.mjs'
 // et fournisseur primaire par agent (ville_inference_agents_primaires) sont ainsi répercutés.
 export async function agentsProfil(DB,infCfg){
  const agentRows=(await DB.prepare('SELECT id,data FROM ville_personnages ORDER BY id').all()).results||[]
- let primaires=new Map()
+ let primaires=new Map(),typesFournisseurs=new Map()
  try{
   const rows=(await DB.prepare('SELECT agent,fournisseur,modele FROM ville_inference_agents_primaires').all()).results||[]
   primaires=new Map(rows.map(r=>[r.agent,r]))
+ }catch{}
+ try{
+  const rows=(await DB.prepare('SELECT slug,type FROM ville_inference_fournisseurs').all()).results||[]
+  typesFournisseurs=new Map(rows.map(r=>[String(r.slug||'').toLowerCase(),String(r.type||'')]))
  }catch{}
  const liste=agentRows.map(row=>{
   let data={}
   try{data=JSON.parse(row.data||'{}')}catch{}
   const bassin=bassinPourAgent({id:row.id,role:data.role||'',chef:data.chef===true,kind:data.kind||''},infCfg)
-  const prim=primaires.get(row.id)||null
+  const primBrut=primaires.get(row.id)||null
+  const typePrim=primBrut?typesFournisseurs.get(String(primBrut.fournisseur||'').toLowerCase())||null:null
+  // Un primaire d'un autre bassin (ex. payant resté sur un agent micro) est ignoré :
+  // le micro reste sur les gratuits, la direction sur le payant.
+  const incompatible=(bassin==='micro'&&typePrim==='payant')||(bassin==='direction'&&typePrim==='gratuit')
+  const prim=incompatible?null:primBrut
   const modele=String(prim?.modele||data.model||'').trim()
   const outils=Array.isArray(data.outils)?data.outils.filter(x=>typeof x==='string'&&x):[]
   return {id:row.id,bassin,fournisseur:prim?.fournisseur||null,...(modele&&modele!=='auto'?{modele}:{}),...(outils.length?{outils}:{})}
@@ -145,9 +154,15 @@ runtime=createGatewayRuntime({db:DB,env:process.env,profilePath:configFile,onPro
 // via la route des fournisseurs, sans toucher aux fournisseurs gratuits de l'environnement.
 const migration=await infMigrerCleEnvVault(DB,runtime,process.env)
 if(migration.migre){
- nbBase=await infCompterFournisseurs(DB)
  console.log(`[inférence] clé DeepSeek migrée dans le coffre en base (empreinte ${migration.cle_empreinte||'—'}), fournisseurs gratuits conservés`)
 }else if(migration.ok===false)console.error('[inférence] migration clé DeepSeek impossible :',migration.error||migration.raison)
+// Les fournisseurs gratuits de l'environnement deviennent de vraies lignes en base
+// (et leurs comptes au coffre) avant la mesure et l'écriture du profil.
+const synchroGratuits=await infSynchroniserFournisseursGratuits(DB,runtime,process.env)
+if(synchroGratuits.ok){
+ nbBase=await infCompterFournisseurs(DB)
+ if(synchroGratuits.crees.length||synchroGratuits.comptes_ajoutes)console.log(`[inférence] fournisseurs gratuits synchronisés en base : ${synchroGratuits.fournisseurs.join(' → ')||'aucun'} (${synchroGratuits.crees.length} créé(s), ${synchroGratuits.comptes_ajoutes} compte(s))`)
+}else console.error('[inférence] synchronisation des fournisseurs gratuits impossible')
 await runtime.refresh('demarrage','serveur')
 // Mesure réelle de chaque fournisseur avant d'écrire le profil : le primaire OpenClaw est
 // choisi parmi ceux qui répondent (jamais un fournisseur mesuré 401/402), sans nom en dur.

@@ -269,9 +269,10 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     entries['idle-' + i] = { workspace: join(root, 'workspaces', String(i)) }
   }
   if (realMode) {
-    // Chaque profil sans agent nommé suit le bassin par défaut (direction si fournie).
+    // Les profils génériques idle-* sont des micro-workers : ils suivent le gratuit
+    // mesuré, jamais le payant de direction. Les agents nommés sont fixés plus bas.
     for (const [id, entry] of Object.entries(entries)) {
-      if (directionRef || microRefs.length) entry.model = { primary: directionRef || microRefs[0] || atlasRef }
+      if (microRefs.length || directionRef) entry.model = { primary: microRefEffectif }
     }
     for (let i = 0; i < profileCount && microRefs.length; i++) {
       entries['micro-' + i] = { workspace: join(root, 'workspaces', 'micro-' + i), model: { primary: microRefEffectif } }
@@ -279,18 +280,26 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     const refAgent = a => {
       const modele = String(a.modele ?? a.model ?? '').trim()
       const fournisseur = String(a.fournisseur ?? '').trim().toLowerCase()
+      // agentsProfil renvoie le champ français `bassin` ; les anciens appelants utilisent
+      // `basin`. Accepter les deux évite qu'un agent micro tombe dans le payant par défaut.
+      const bassinAgent = a.bassin ?? a.basin
       if (modele && modeleValide(modele) && modele !== 'auto') {
         if (fournisseur) {
           const f = fournisseursSlugs.find(x => x.slug === fournisseur || String(x.id).toLowerCase() === fournisseur || String(x.nom).toLowerCase() === fournisseur)
-          if (f) return modeleRef(f.id, modele)
-          // Fournisseur inconnu du profil : on ne fabrique pas de référence, retour au bassin.
-          return a.basin === 'micro' ? microRefEffectif : (directionRef || defaultRef)
+          // Un fournisseur payant ne peut jamais être choisi pour un agent micro.
+          if (f && !(bassinAgent === 'micro' && f.id === 'direction')) return modeleRef(f.id, modele)
+          // Fournisseur inconnu ou incompatible : retour au bassin de l'agent.
+          return bassinAgent === 'micro' ? microRefEffectif : (directionRef || defaultRef)
+        }
+        if (bassinAgent === 'micro') {
+          const m = microCandidats.find(x => typeof x.ref === 'string' && x.ref.endsWith('/' + modele)) || null
+          return m ? m.ref : microRefEffectif
         }
         if (directionOk) return modeleRef('direction', modele)
         const m = microCandidats.find(x => typeof x.ref === 'string' && x.ref.endsWith('/' + modele)) || null
         if (m) return m.ref
       }
-      return a.basin === 'micro' ? microRefEffectif : (directionRef || defaultRef)
+      return bassinAgent === 'micro' ? microRefEffectif : (directionRef || defaultRef)
     }
     const nomsMcp = new Set((Array.isArray(options.mcpTools) ? options.mcpTools : []).map(t => String(typeof t === 'string' ? t : (t?.name || '')).trim()).filter(Boolean))
     const outilsNatifs = {
@@ -326,7 +335,7 @@ export function writeOpenClawProfile(rootInput, options = {}) {
 
   // skipBootstrap empêche OpenClaw de créer BOOTSTRAP.md (le questionnaire « comment tu veux m'appeler »).
   // Les fichiers existants (AGENTS.md, IDENTITY.md, SOUL.md, USER.md) restent injectés dans le prompt.
-  const defaults = { skipBootstrap: true, maxConcurrent: 4, model: { primary: realMode ? defaultRef : atlasRef } }
+  const defaults = { skipBootstrap: true, maxConcurrent: 4, model: { primary: realMode ? microRefEffectif : atlasRef } }
   if (realMode) defaults.skills = []
   // Droits complets à la demande explicite du propriétaire (Jules) : la gateway et les outils
   // de la ville restent accessibles sans politique réduite, en mode réel comme en repli.

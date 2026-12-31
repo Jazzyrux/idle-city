@@ -11,13 +11,15 @@ if(!AGENTS.url && !AGENTS.local && !process.env.IDLE_MODEL){
  AGENTS.turns=3
 }
 import {openClaw} from './gateway.mjs'
-import {createGatewayRuntime,infMigrerCleEnvVault} from './inference.mjs'
+import {createGatewayRuntime,infMigrerCleEnvVault,infSynchroniserFournisseursGratuits} from './inference.mjs'
 import {sessionPool,chatService} from './desk.mjs'
 const DB=openDB(sextant?'.idle.sqlite':'.idle.sqlite.ecosystem')
 const RUNTIME=sextant?null:createGatewayRuntime({db:DB,env:process.env})
 if(RUNTIME){
  const migration=await infMigrerCleEnvVault(DB,RUNTIME,process.env)
  if(migration.migre)console.log(`[inférence] clé DeepSeek migrée dans le coffre en base (empreinte ${migration.cle_empreinte||'—'})`)
+ const synchroGratuits=await infSynchroniserFournisseursGratuits(DB,RUNTIME,process.env)
+ if(synchroGratuits.ok&&(synchroGratuits.crees.length||synchroGratuits.comptes_ajoutes))console.log(`[inférence] fournisseurs gratuits synchronisés en base : ${synchroGratuits.fournisseurs.join(' → ')||'aucun'} (${synchroGratuits.crees.length} créé(s), ${synchroGratuits.comptes_ajoutes} compte(s))`)
  await RUNTIME.refresh('demarrage','serveur');RUNTIME.setLegacy(openClaw(process.env))
 }
 const GATEWAY=RUNTIME?RUNTIME.gateway:openClaw(process.env)

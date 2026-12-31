@@ -1226,10 +1226,13 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       const nom = String(primaire.fournisseur).toLowerCase()
       const modelePrimaire = String(primaire.modele || infos?.model || opts.model || '').trim()
       const libre = state.some(p => p.name.toLowerCase() === nom)
-      if (libre) {
+      // Un primaire n'est honoré que dans son propre bassin : un agent micro ne
+      // consomme jamais le fournisseur payant, même si une ancienne ligne primaire
+      // payante est restée en base (changement ville-wide ou reprise).
+      if (bassin === 'micro' && libre) {
         return appelerMicro(messages, { ...opts, ...(modelePrimaire ? { model: modelePrimaire } : {}), fournisseurPrimaire: nom })
       }
-      if (dir && dir.name.toLowerCase() === nom) {
+      if (bassin === 'direction' && dir && dir.name.toLowerCase() === nom) {
         return appelerDirection(messages, { ...opts, ...(modelePrimaire ? { model: modelePrimaire } : {}) })
       }
     }
@@ -1943,6 +1946,98 @@ export function createGatewayRuntime(options = {}) {
     profilEcrire: (data, auteur) => profilEcrire(data, auteur),
   }
   return runtime
+}
+
+// Synchronisation idempotente des fournisseurs gratuits : chaque entrée de
+// IDLE_INFERENCE_PROVIDERS (source des URL, modèles, clés et comptes) devient une
+// ligne réelle de ville_inference_fournisseurs (type gratuit) et chaque compte non
+// encore présent est rangé chiffré dans le coffre. Aucune ligne existante n'est
+// supprimée ; les fournisseurs payants et les réglages déjà saisis sont conservés.
+// Ainsi fournisseur_changer, modele_changer et la gateway retrouvent les gratuits
+// par slug au démarrage, sans dépendre de la seule variable d'environnement.
+export async function infSynchroniserFournisseursGratuits(db, runtime = null, env = globalThis.process?.env || {}, auteur = 'demarrage') {
+  if (!db || typeof db.prepare !== 'function') return { ok: false, crees: [], comptes_ajoutes: 0, fournisseurs: [] }
+  await infAssurerTablesConsole(db)
+  infMesuresTable(db)
+  const cfg = runtime?.ctx?.cfg || loadInferenceConfig()
+  const providers = providersFromEnv(env)
+  if (!providers.length) return { ok: true, crees: [], comptes_ajoutes: 0, fournisseurs: [] }
+  const now = typeof runtime?.ctx?.now === 'function' ? runtime.ctx.now() : Date.now()
+  const groupes = new Map()
+  for (const p of providers) {
+    const slug = infSlugify(p.name)
+    if (!slug) continue
+    if (!groupes.has(slug)) groupes.set(slug, {
+      slug, nom: String(p.name).trim() || slug, baseUrl: p.baseUrl, modele: p.model,
+      cooldownSeconds: Number(p.cooldownSeconds) > 0 ? Math.round(Number(p.cooldownSeconds)) : null,
+      comptes: [],
+    })
+    const g = groupes.get(slug)
+    g.comptes.push({
+      cle: String(p.apiKey ?? '').trim(),
+      compte: String(p.account || 'principal'),
+      libelle: p.accountLabel || (p.account && p.account !== 'principal' ? p.account : null),
+    })
+  }
+  const ordreCfg = (Array.isArray(cfg?.bassins?.micro?.fournisseurs_gratuits) ? cfg.bassins.micro.fournisseurs_gratuits : [])
+    .map(n => infSlugify(n))
+  const slugs = [...groupes.keys()].sort((a, b) => {
+    const ia = ordreCfg.indexOf(a), ib = ordreCfg.indexOf(b)
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? Number.MAX_SAFE_INTEGER : ia) - (ib === -1 ? Number.MAX_SAFE_INTEGER : ib)
+    return a.localeCompare(b)
+  })
+  const rows = await infRowsFournisseurs(db)
+  const crees = []
+  let comptesAjoutes = 0
+  const details = []
+  for (const slug of slugs) {
+    const g = groupes.get(slug)
+    if (!g.baseUrl || !g.modele) continue
+    let row = rows.find(r => r.slug === slug) || null
+    if (row && row.type !== 'gratuit') {
+      details.push({ slug, ignore: 'fournisseur existant non gratuit' })
+      continue
+    }
+    if (!row) {
+      const cd = g.cooldownSeconds || Math.max(1, Number(cfg?.bassins?.micro?.cooldown_seconds) || DEFAULT_COOLDOWN_SECONDS)
+      await infExec(db, 'INSERT INTO ville_inference_fournisseurs(slug,nom,base_url,modele,type,prix_entree,prix_sortie,prix_cache,cooldown_seconds,actif,at,maj) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        slug, g.nom, g.baseUrl, g.modele, 'gratuit', 0, 0, 0, cd, 1, now, now)
+      crees.push(slug)
+      row = { slug, type: 'gratuit', actif: 1, base_url: g.baseUrl, modele: g.modele }
+    } else {
+      // Conserver les valeurs déjà réglées ; compléter seulement ce qui manque et
+      // réactiver un fournisseur gratuit désactivé pour qu'il soit réellement choisi.
+      const sets = [], vals = []
+      if (Number(row.actif) === 0) sets.push('actif=1')
+      if (!String(row.base_url || '').trim()) { sets.push('base_url=?'); vals.push(g.baseUrl) }
+      if (!String(row.modele || '').trim()) { sets.push('modele=?'); vals.push(g.modele) }
+      if (sets.length) await infExec(db, `UPDATE ville_inference_fournisseurs SET ${sets.join(',')}, maj=? WHERE id=?`, ...vals, now, row.id)
+    }
+    // Comptes du fournisseur : une ligne de coffre chiffrée par clé absente.
+    const existantes = await infAll(db, "SELECT empreinte FROM ville_cles_coffre WHERE fournisseur=? AND portee='inference' AND statut='configure'", slug)
+    const empreintes = new Set(existantes.map(r => String(r.empreinte || '')))
+    for (const c of g.comptes) {
+      if (!c.cle) continue
+      const empreinte = infEmpreinte(slug, c.cle)
+      if (empreintes.has(empreinte)) continue
+      const chiffre = await infChiffrer(db, c.cle)
+      const libelle = c.libelle || (g.comptes.length > 1 ? c.compte : g.nom)
+      await infExec(db, "INSERT INTO ville_cles_coffre(fournisseur,portee,libelle,empreinte,statut,at,maj,secret_chiffre) VALUES(?,?,?,?,?,?,?,?)",
+        slug, 'inference', infTexte(libelle, 120), empreinte, 'configure', now, now, chiffre)
+      empreintes.add(empreinte)
+      comptesAjoutes++
+    }
+    details.push({ slug, comptes: g.comptes.filter(c => c.cle).length })
+  }
+  const fournisseurs = slugs
+  if (crees.length || comptesAjoutes) {
+    try {
+      await runtime?.journaliser?.('fournisseurs_gratuits_synchronises',
+        `Fournisseurs gratuits en base : ${fournisseurs.join(' → ') || 'aucun'}${crees.length ? ` · ${crees.length} créé(s)` : ''}${comptesAjoutes ? ` · ${comptesAjoutes} compte(s) ajouté(s)` : ''}.`,
+        true, auteur, { parametres: { source: 'IDLE_INFERENCE_PROVIDERS' }, resultat: { ok: true, fournisseurs, crees, comptes_ajoutes: comptesAjoutes } })
+    } catch {}
+  }
+  return { ok: true, fournisseurs, crees, comptes_ajoutes: comptesAjoutes, details }
 }
 
 // Migration idempotente : range la clé payante fournie par l'environnement dans le coffre en base

@@ -394,7 +394,7 @@ test('Profil OpenClaw · modèle par agent, fournisseur primaire et droits outil
     })
     assert.equal(worker.openclawMcpTools().length, 13)
     const e = res.config.agents.entries
-    assert.equal(e.nadia.model.primary, 'direction/ds-agent')
+    assert.equal(e.nadia.model.primary, 'micro_sand-base/sand-model', 'un agent micro garde le fournisseur gratuit, jamais le payant')
     assert.deepEqual(e.nadia.tools, { allow: ['read', 'web_search', 'idle-ville__gateway_etat'] })
     assert.equal(e.libre.model.primary, 'micro_sand-base/sand-libre')
     assert.equal(e.libre.tools, undefined, 'aucun outil coché = aucun outil restreint (tous par défaut)')
