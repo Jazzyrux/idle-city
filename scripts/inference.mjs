@@ -9,7 +9,8 @@
 // La dernière mesure par fournisseur (HTTP réel, modèle répondu) pilote la préférence de primaire
 // du profil OpenClaw ; aucun nom de fournisseur n'est codé en dur dans la logique.
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, renameSync, copyFileSync, chmodSync, existsSync, mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
 
 export const PROVIDERS_CONFIG_URL = new URL('../deploiement/providers.json', import.meta.url)
@@ -522,6 +523,11 @@ async function infOne(db, sqlText, ...params) { try { return (await db.prepare(s
 async function infColonnes(db, table) { const rows = await infAll(db, 'PRAGMA table_info(' + table + ')'); return new Set(rows.map(r => r.name)) }
 async function infAjouterColonne(db, table, col, type) { const cols = await infColonnes(db, table); if (!cols.has(col)) await infExec(db, `ALTER TABLE ${table} ADD COLUMN ${col} ${type}`) }
 
+async function infAccolonneJournal(db) {
+  await infAjouterColonne(db, 'ville_gateway_journal', 'parametres', 'TEXT')
+  await infAjouterColonne(db, 'ville_gateway_journal', 'resultat', 'TEXT')
+}
+
 export async function infAssurerTablesConsole(db) {
   if (!db || typeof db.prepare !== 'function') return false
   if (infConsolePretes.has(db)) return true
@@ -538,7 +544,10 @@ export async function infAssurerTablesConsole(db) {
     await infExec(db, `CREATE TABLE IF NOT EXISTS ville_inference_modeles (
       bassin TEXT PRIMARY KEY, fournisseur_id INTEGER, modele TEXT, maj INTEGER NOT NULL)`)
     await infExec(db, `CREATE TABLE IF NOT EXISTS ville_gateway_journal (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, detail TEXT, ok INTEGER NOT NULL DEFAULT 1, auteur TEXT)`)
+      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, detail TEXT, ok INTEGER NOT NULL DEFAULT 1, auteur TEXT, parametres TEXT, resultat TEXT)`)
+    await infAccolonneJournal(db)
+    await infExec(db, `CREATE TABLE IF NOT EXISTS ville_inference_agents_primaires (
+      agent TEXT PRIMARY KEY, fournisseur TEXT NOT NULL, modele TEXT, maj INTEGER NOT NULL)`)
     infConsolePretes.add(db)
     return true
   } catch { return false }
@@ -597,6 +606,85 @@ async function infCoffreEcrireCle(db, slug, nom, cle, at) {
 }
 function infTexte(v, max = 200) { return String(v ?? '').trim().slice(0, max) }
 function infSlugify(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'fournisseur' }
+const INF_CLE_SECRETE = /(^|[_\-.])(cle|api_?key|token|secret|password|passwd|authorization)([_\-.]|$)/i
+function infSansSecret(valeur, profondeur = 0) {
+  if (profondeur > 8 || valeur === null || valeur === undefined) return valeur
+  if (Array.isArray(valeur)) return valeur.map(v => infSansSecret(v, profondeur + 1))
+  if (typeof valeur === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(valeur)) {
+      if (INF_CLE_SECRETE.test(k) && (typeof v === 'string' || typeof v === 'number')) { out[k] = '•••'; continue }
+      out[k] = infSansSecret(v, profondeur + 1)
+    }
+    return out
+  }
+  if (typeof valeur === 'string' && valeur.length > 1500) return valeur.slice(0, 1500) + '…'
+  return valeur
+}
+function infTrouverFournisseur(rows, valeur) {
+  const q = String(valeur ?? '').trim().toLowerCase()
+  if (!q) return null
+  return rows.find(r => String(r.id) === q || String(r.slug || '').toLowerCase() === q || String(r.nom || '').toLowerCase() === q) || null
+}
+const INF_MASQUE = '•••'
+function infFusionProfil(base, patch, profondeur = 0) {
+  if (profondeur > 12) return patch
+  if (patch === INF_MASQUE) return base !== undefined ? base : patch
+  if (Array.isArray(patch)) return patch.map((v, i) => infFusionProfil(Array.isArray(base) ? base[i] : undefined, v, profondeur + 1))
+  if (patch && typeof patch === 'object') {
+    const out = { ...(base && typeof base === 'object' && !Array.isArray(base) ? base : {}) }
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+      out[k] = infFusionProfil(out[k], v, profondeur + 1)
+    }
+    return out
+  }
+  return patch
+}
+function infValiderConfigOpenClaw(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return 'Configuration OpenClaw invalide : objet JSON attendu.'
+  try { JSON.parse(JSON.stringify(config)) } catch { return 'Configuration OpenClaw non sérialisable en JSON.' }
+  for (const cle of ['gateway', 'tools', 'agents', 'channels', 'session', 'models', 'mcp', 'bindings', 'discovery', 'plugins']) {
+    if (config[cle] !== undefined && (config[cle] === null || typeof config[cle] !== 'object' || Array.isArray(config[cle]) && cle !== 'bindings')) {
+      if (cle === 'bindings' && Array.isArray(config[cle])) continue
+      return `Section « ${cle} » invalide dans la configuration OpenClaw.`
+    }
+  }
+  if (config.agents?.entries !== undefined) {
+    if (!config.agents.entries || typeof config.agents.entries !== 'object' || Array.isArray(config.agents.entries)) return 'agents.entries doit être un objet.'
+    for (const [id, entree] of Object.entries(config.agents.entries)) {
+      if (!entree || typeof entree !== 'object' || Array.isArray(entree)) return `Entrée d'agent invalide : ${id}.`
+      if (entree.workspace !== undefined && typeof entree.workspace !== 'string') return `Workspace invalide pour l'agent ${id}.`
+      if (entree.model !== undefined && (typeof entree.model !== 'object' || Array.isArray(entree.model))) return `Modèle invalide pour l'agent ${id}.`
+      if (entree.tools !== undefined && (entree.tools === null || typeof entree.tools !== 'object' || Array.isArray(entree.tools))) return `Outils invalides pour l'agent ${id}.`
+      if (entree.tools?.allow !== undefined && !Array.isArray(entree.tools.allow)) return `tools.allow doit être un tableau pour l'agent ${id}.`
+    }
+  }
+  if (config.gateway !== undefined && config.gateway !== null) {
+    if (config.gateway.port !== undefined && !Number.isInteger(Number(config.gateway.port))) return 'gateway.port doit être un entier.'
+  }
+  if (config.tools?.alsoAllow !== undefined && !Array.isArray(config.tools.alsoAllow)) return 'tools.alsoAllow doit être un tableau.'
+  return null
+}
+function infResumeProfil(config) {
+  const entries = config?.agents?.entries && typeof config.agents.entries === 'object' ? config.agents.entries : {}
+  const modeles = {}
+  for (const [id, e] of Object.entries(entries)) {
+    if (e && typeof e === 'object' && (e.model || String(id).startsWith('idle-'))) continue
+    const ref = e?.model?.primary || config?.agents?.defaults?.model?.primary || null
+    if (ref || e?.model) modeles[id] = ref || '—'
+  }
+  const agents = Object.keys(entries).filter(id => !/^idle-\d+$/.test(id) && !/^micro-\d+$/.test(id))
+  for (const id of agents) modeles[id] = entries[id]?.model?.primary || config?.agents?.defaults?.model?.primary || null
+  return {
+    modele_par_defaut: config?.agents?.defaults?.model?.primary || null,
+    modeles_par_agent: modeles,
+    sessions: config?.session ? { ...config.session } : null,
+    outils: config?.tools ? infSansSecret(config.tools) : null,
+    canaux: config?.channels && typeof config.channels === 'object' ? Object.keys(config.channels) : [],
+    agents: Object.keys(entries).length,
+  }
+}
 function infValiderBaseUrl(raw) {
   const s = infTexte(raw, 500).replace(/\/+$/, '')
   if (!s) return { error: 'Base URL requise.' }
@@ -891,6 +979,10 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     }
     const cooling = state.filter(p => p.coolUntil > nowMs)
     const eligible = state.filter(p => p.coolUntil <= nowMs)
+    const fournisseurPrimaire = String(options?.fournisseurPrimaire || '').trim().toLowerCase()
+    if (fournisseurPrimaire) {
+      eligible.sort((a, b) => (a.name.toLowerCase() === fournisseurPrimaire ? 0 : 1) - (b.name.toLowerCase() === fournisseurPrimaire ? 0 : 1))
+    }
     if (!eligible.length) {
       const prochain = Math.min(...state.map(p => p.coolUntil).filter(t => t > nowMs))
       const attente = Math.max(1, Math.ceil((prochain - nowMs) / 1000))
@@ -908,7 +1000,9 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     for (const p of eligible) {
       const wasDown = p.down
       const lastReasonAvant = p.lastReason
-      const result = await callProvider(p, { messages, options })
+      const estPrimaire = Boolean(fournisseurPrimaire) && p.name.toLowerCase() === fournisseurPrimaire
+      const optionsAppel = fournisseurPrimaire && !estPrimaire ? { ...options, model: undefined } : options
+      const result = await callProvider(p, { messages, options: optionsAppel })
       const at = now()
       infEnregistrer(db, 'micro', { at, ok: result.ok })
       const cool = await enregistrerResultatCompte(p, result, { bassin: 'micro', at, modele: result.model || p.model })
@@ -1110,10 +1204,13 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
       const row = await db.prepare('SELECT data,model FROM ville_personnages WHERE id=?').bind(id).first()
       if (!row?.data) return null
       const d = typeof row.data === 'string' ? JSON.parse(row.data) : row.data
+      let primaire = null
+      try { primaire = (await db.prepare('SELECT * FROM ville_inference_agents_primaires WHERE agent=?').bind(id).first()) || null } catch {}
       return {
         role: d?.role || '', chef: d?.chef === true, kind: d?.kind || '',
         bassin: d?.bassin === 'direction' || d?.bassin === 'micro' ? d.bassin : null,
         model: row.model && row.model !== 'auto' ? String(row.model) : '',
+        primaire: primaire && primaire.fournisseur ? { fournisseur: String(primaire.fournisseur), modele: primaire.modele || null } : null,
       }
     } catch { return null }
   }
@@ -1124,6 +1221,18 @@ export function createProviderGateway({ providers, db = null, fetchImpl = global
     const bassin = infos?.bassin || bassinPourAgent({ id, ...(infos || {}) }, config)
     const opts = { ...options }
     if (!opts.model && infos?.model) opts.model = infos.model
+    const primaire = infos?.primaire || null
+    if (primaire?.fournisseur) {
+      const nom = String(primaire.fournisseur).toLowerCase()
+      const modelePrimaire = String(primaire.modele || infos?.model || opts.model || '').trim()
+      const libre = state.some(p => p.name.toLowerCase() === nom)
+      if (libre) {
+        return appelerMicro(messages, { ...opts, ...(modelePrimaire ? { model: modelePrimaire } : {}), fournisseurPrimaire: nom })
+      }
+      if (dir && dir.name.toLowerCase() === nom) {
+        return appelerDirection(messages, { ...opts, ...(modelePrimaire ? { model: modelePrimaire } : {}) })
+      }
+    }
     if (bassin === 'direction') return appelerDirection(messages, opts)
     return appelerMicro(messages, opts)
   }
@@ -1260,18 +1369,27 @@ export function createGatewayRuntime(options = {}) {
   let mesureEnCours = false
   const notifier = async () => { if (typeof options.onChange === 'function') { try { await options.onChange(runtime) } catch {} } }
 
-  const ctx = { db, env, cfg, fetchImpl, now, timeoutMs }
+  const profileExplicite = Boolean(options.profilePath || env?.OPENCLAW_CONFIG_PATH)
+  const profileFichier = String(options.profilePath || env?.OPENCLAW_CONFIG_PATH || '/data/profiles/openclaw.json').trim()
+  const ctx = { db, env, cfg, fetchImpl, now, timeoutMs, profileFichier, profileExplicite }
 
-  async function journaliser(action, detail, ok = true, auteur = 'systeme') {
+  async function journaliser(action, detail, ok = true, auteur = 'systeme', meta = null) {
     if (!db) return
     await infAssurerTablesConsole(db)
-    await infExec(db, 'INSERT INTO ville_gateway_journal(at,action,detail,ok,auteur) VALUES(?,?,?,?,?)',
-      now(), infTexte(action, 80), infTexte(detail, 600), ok ? 1 : 0, infTexte(auteur || 'systeme', 60))
+    let parametres = null, resultat = null
+    try { if (meta && meta.parametres !== undefined) parametres = JSON.stringify(infSansSecret(meta.parametres)).slice(0, 2400) } catch {}
+    try { if (meta && meta.resultat !== undefined) resultat = JSON.stringify(infSansSecret(meta.resultat)).slice(0, 2400) } catch {}
+    await infExec(db, 'INSERT INTO ville_gateway_journal(at,action,detail,ok,auteur,parametres,resultat) VALUES(?,?,?,?,?,?,?)',
+      now(), infTexte(action, 80), infTexte(detail, 800), ok ? 1 : 0, infTexte(auteur || 'systeme', 60), parametres, resultat)
   }
   async function journalRecent(limit = 30) {
     if (!db) return []
     await infAssurerTablesConsole(db)
-    return (await infAll(db, 'SELECT * FROM ville_gateway_journal ORDER BY id DESC LIMIT ?', limit)).map(r => ({ ...r, ok: Number(r.ok) === 1 }))
+    const lire = v => { if (v === null || v === undefined || v === '') return null; try { return JSON.parse(v) } catch { return v } }
+    return (await infAll(db, 'SELECT * FROM ville_gateway_journal ORDER BY id DESC LIMIT ?', limit)).map(r => ({
+      ...r, ok: Number(r.ok) === 1, agent: r.auteur || null,
+      parametres: lire(r.parametres), resultat: lire(r.resultat),
+    }))
   }
 
   async function comptesDirection(slug, cleEnv, dirCfgBrut) {
@@ -1459,7 +1577,7 @@ export function createGatewayRuntime(options = {}) {
     await construire()
     await notifier()
     const detail = `Gateway redémarrée (génération ${generation}) · ${dernierDetail}`
-    await journaliser('redemarrage', detail, true, auteur)
+    await journaliser('redemarrage', detail, true, auteur, { parametres: { redemarrage: true }, resultat: { generation, actif: Boolean(actif) && routeInference, source, detail: dernierDetail } })
     return { ...(await etat()), ok: true, redemarre: true, message: 'Gateway redémarrée et rechargée depuis la base.' }
   }
 
@@ -1545,7 +1663,7 @@ export function createGatewayRuntime(options = {}) {
   // Sonde réelle de chaque compte fournisseur au démarrage (une seule fois par démarrage) :
   // enregistre le code HTTP, le modèle répondu et le prochain essai daté. Un compte déjà en
   // repos (Retry-After long persisté) n'est PAS rappelé avant son échéance.
-  async function mesurerFournisseurs({ auteur = 'sonde', force = false } = {}) {
+  async function mesurerFournisseurs({ auteur = 'sonde', force = false, fournisseur = null, compte = null } = {}) {
     await infAssurerTablesConsole(db)
     if (auteur === 'demarrage' && !force && mesureDemarrageCache) return { ...mesureDemarrageCache, deja_mesure: true }
     if (mesureEnCours) return { ok: true, at: now(), mesures: [], effectifs: JSON.parse(JSON.stringify(effectifs)), en_cours: true }
@@ -1620,7 +1738,11 @@ export function createGatewayRuntime(options = {}) {
         return mesure
       }
       const mesures = []
+      const filtreF = String(fournisseur || '').trim().toLowerCase()
+      const filtreC = String(compte || '').trim()
       for (const cible of ciblesSonde.comptes || []) {
+        if (filtreF && String(cible.nom || '').toLowerCase() !== filtreF) continue
+        if (filtreC && String(cible.compte || 'principal') !== filtreC) continue
         const m = await sonder(cible)
         if (m) mesures.push(m)
       }
@@ -1652,8 +1774,100 @@ export function createGatewayRuntime(options = {}) {
 
   function aDesFournisseurs() { return routeInference }
 
+  async function profilLire(auteur = 'taizi', { journaliser: avecJournal = true } = {}) {
+    const at = now()
+    let brut
+    try {
+      brut = readFileSync(profileFichier, 'utf8')
+    } catch (e) {
+      const error = `Profil OpenClaw introuvable ou illisible : ${profileFichier} (${e?.code || e?.message || 'erreur'}).`
+      if (avecJournal) await journaliser('profil_lu', error, false, auteur, { parametres: { chemin: profileFichier }, resultat: { ok: false, error } })
+      return { ok: false, status: 404, error, config_path: profileFichier, at }
+    }
+    let config
+    try { config = JSON.parse(brut) } catch (e) {
+      const error = `JSON du profil OpenClaw invalide : ${String(e?.message || e).slice(0, 180)}`
+      if (avecJournal) await journaliser('profil_lu', error, false, auteur, { parametres: { chemin: profileFichier }, resultat: { ok: false, error } })
+      return { ok: false, status: 409, error, config_path: profileFichier, at }
+    }
+    const resume = infResumeProfil(config)
+    const configMasque = infSansSecret(config)
+    if (avecJournal) await journaliser('profil_lu', `Profil OpenClaw lu : ${profileFichier} · ${Object.keys(config).length} section(s), ${resume.agents} agent(s), ${resume.canaux.length} canal(aux).`, true, auteur, {
+      parametres: { chemin: profileFichier }, resultat: { ok: true, chemin: profileFichier, sections: Object.keys(config), resume },
+    })
+    return { ok: true, config_path: profileFichier, config: configMasque, resume, at, message: `Profil OpenClaw lu : ${profileFichier}.`, resume_texte: `Profil OpenClaw ${profileFichier} : ${resume.agents} agent(s), modèle par défaut ${resume.modele_par_defaut || '—'}, ${resume.canaux.length} canal(aux).` }
+  }
+
+  async function profilEcrire(data = {}, auteur = 'taizi') {
+    const at = now()
+    const dossier = data && typeof data === 'object' ? data : {}
+    const echec = async (status, error) => {
+      await journaliser('profil_ecrit', error, false, auteur, { parametres: infSansSecret(dossier), resultat: { ok: false, error, chemin: profileFichier } })
+      return { ok: false, status, error, config_path: profileFichier, at }
+    }
+    const configFournie = dossier.config !== undefined ? dossier.config : dossier.json
+    const modifications = dossier.modifications !== undefined ? dossier.modifications : dossier.patch
+    if (configFournie === undefined && modifications === undefined) return await echec(400, 'Configuration attendue : champ config (objet ou JSON) ou modifications.')
+    let base = null
+    if (existsSync(profileFichier)) {
+      try { base = JSON.parse(readFileSync(profileFichier, 'utf8')) } catch (e) { return await echec(409, `Profil existant illisible, écriture refusée : ${String(e?.message || e).slice(0, 180)}`) }
+    } else if (!profileExplicite && dossier.creer !== true) {
+      return await echec(404, `Profil OpenClaw introuvable : ${profileFichier}.`)
+    }
+    let candidat = base && typeof base === 'object' && !Array.isArray(base) ? { ...base } : {}
+    if (configFournie !== undefined) {
+      let cfg = configFournie
+      if (typeof cfg === 'string') {
+        try { cfg = JSON.parse(cfg) } catch (e) { return await echec(400, `JSON invalide : ${String(e?.message || e).slice(0, 180)}`) }
+      }
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return await echec(400, 'Configuration OpenClaw invalide : objet JSON attendu.')
+      candidat = base ? infFusionProfil(candidat, cfg) : cfg
+    }
+    if (modifications !== undefined) {
+      let mods = modifications
+      if (typeof mods === 'string') {
+        try { mods = JSON.parse(mods) } catch (e) { return await echec(400, `Modifications JSON invalides : ${String(e?.message || e).slice(0, 180)}`) }
+      }
+      if (!mods || typeof mods !== 'object' || Array.isArray(mods)) return await echec(400, 'Modifications invalides : objet JSON attendu.')
+      candidat = infFusionProfil(candidat, mods)
+    }
+    const invalide = infValiderConfigOpenClaw(candidat)
+    if (invalide) return await echec(400, invalide)
+    let contenu
+    try { contenu = JSON.stringify(candidat, null, 2) } catch (e) { return await echec(400, `Configuration non sérialisable : ${String(e?.message || e).slice(0, 120)}`) }
+    let backup = null
+    try {
+      if (base !== null) {
+        const iso = new Date(at).toISOString().replace(/[:.]/g, '-')
+        backup = `${profileFichier}.bak-${iso}`
+        copyFileSync(profileFichier, backup)
+        try { chmodSync(backup, 0o600) } catch {}
+      } else {
+        mkdirSync(dirname(profileFichier), { recursive: true, mode: 0o700 })
+      }
+      const tmp = `${profileFichier}.tmp-${process.pid}-${at}`
+      writeFileSync(tmp, contenu, { mode: 0o600 })
+      renameSync(tmp, profileFichier)
+      try { chmodSync(profileFichier, 0o600) } catch {}
+      const relu = JSON.parse(readFileSync(profileFichier, 'utf8'))
+      if (JSON.stringify(relu) !== JSON.stringify(candidat)) throw Error('Relecture du profil différente du contenu écrit.')
+    } catch (e) {
+      return await echec(500, `Écriture du profil OpenClaw impossible : ${String(e?.message || e).slice(0, 180)}`)
+    }
+    if (typeof options.onProfileWritten === 'function') {
+      try { await options.onProfileWritten({ file: profileFichier, config: candidat, content: contenu }) } catch {}
+    }
+    const resume = infResumeProfil(candidat)
+    const resumeTexte = `Profil OpenClaw écrit : ${profileFichier}${backup ? ' · sauvegarde ' + backup : ' · création'} · ${Object.keys(candidat).length} section(s), ${resume.agents} agent(s), ${resume.canaux.length} canal(aux).`
+    await journaliser('profil_ecrit', resumeTexte, true, auteur, {
+      parametres: { chemin: profileFichier, sections_modifiees: Object.keys(dossier.config && typeof dossier.config === 'object' ? dossier.config : (dossier.modifications || dossier.patch || {})) },
+      resultat: { ok: true, chemin: profileFichier, backup, octets: Buffer.byteLength(contenu, 'utf8'), resume },
+    })
+    return { ok: true, config_path: profileFichier, backup, config: infSansSecret(candidat), resume, at, message: resumeTexte, resume_texte: resumeTexte }
+  }
+
   const runtime = {
-    gateway, refresh, restart, etat, journaliser, aDesFournisseurs, ctx,
+    gateway, refresh, restart, etat, journaliser, aDesFournisseurs, ctx, profilePath: profileFichier,
     setLegacy(fn) { legacy = typeof fn === 'function' ? fn : null },
     classerAgent(agent = {}) { return bassinPourAgent(agent, cfg) },
     modeleBassin(bassin) {
@@ -1720,7 +1934,13 @@ export function createGatewayRuntime(options = {}) {
     modeleEnregistrer: (data, auteur) => infRuntimeModeleEnregistrer(ctx, runtime, data, auteur),
     modeleTester: (data, auteur) => infRuntimeModeleTester(ctx, runtime, data, auteur),
     modeleChangerOutil: (args, auteur) => infRuntimeModeleChangerOutil(ctx, runtime, args, auteur),
+    fournisseurChanger: (args, auteur) => infRuntimeFournisseurChanger(ctx, runtime, args, auteur),
+    fournisseurEssai: (args, auteur) => infRuntimeFournisseurEssai(ctx, runtime, args, auteur, mesurerFournisseurs),
     cleAjouterOutil: (args, auteur) => infRuntimeCleAjouterOutil(ctx, runtime, args, auteur),
+    cleRemplacerOutil: (args, auteur) => infRuntimeCleRemplacerOutil(ctx, runtime, args, auteur),
+    cleTesterOutil: (args, auteur) => infRuntimeCleTesterOutil(ctx, runtime, args, auteur),
+    profilLire: (auteur, opts) => profilLire(auteur, opts),
+    profilEcrire: (data, auteur) => profilEcrire(data, auteur),
   }
   return runtime
 }
@@ -2068,18 +2288,205 @@ async function infRuntimeModeleChangerOutil(ctx, runtime, args = {}, auteur = 't
   return { ok: true, bassin, fournisseur: row.nom, modele, resume: `Modèle du bassin ${bassin} : ${row.nom} / ${modele}.`, sortie: `Bassin ${bassin} → fournisseur ${row.nom}, modèle ${modele}. Choix enregistré en base et gateway rechargée.` }
 }
 
+async function infRuntimeFournisseurChanger(ctx, runtime, args = {}, auteur = 'taizi') {
+  const { db, now } = ctx
+  await infAssurerTablesConsole(db)
+  const rows = await infRowsFournisseurs(db)
+  const idAgentBrut = infTexte(args.agent ?? args.personnage, 80)
+  const idAgent = ['', 'ville', 'tous', '*', 'all'].includes(idAgentBrut.toLowerCase()) ? null : idAgentBrut
+  const bassinArgs = args.bassin === 'direction' || args.bassin === 'micro' ? args.bassin : null
+  let row = infTrouverFournisseur(rows, args.fournisseur ?? args.fournisseur_id ?? args.slug ?? args.nom)
+  if (!row && bassinArgs && !args.fournisseur) {
+    const sel = await infOne(db, 'SELECT * FROM ville_inference_modeles WHERE bassin=?', bassinArgs)
+    const typeAttendu = bassinArgs === 'direction' ? 'payant' : 'gratuit'
+    row = rows.find(r => Number(r.id) === Number(sel?.fournisseur_id)) || rows.find(r => r.type === typeAttendu && Number(r.actif) !== 0) || null
+  }
+  if (!row) {
+    return { ok: false, status: 404, error: 'Fournisseur introuvable' + (args.fournisseur ? ' : ' + String(args.fournisseur).slice(0, 80) : ' (précisez fournisseur).') }
+  }
+  if (Number(row.actif) === 0) return { ok: false, status: 409, error: `Fournisseur ${row.nom} désactivé : réactivez-le avant de le choisir.` }
+  const bassin = row.type === 'payant' ? 'direction' : 'micro'
+  if (bassinArgs && bassinArgs !== bassin) return { ok: false, status: 400, error: `Le bassin ${bassinArgs} exige un fournisseur ${bassinArgs === 'direction' ? 'payant' : 'gratuit'} (${row.nom} est ${row.type}).` }
+  const modele = infTexte(args.modele ?? args.model, 120) || row.modele
+  if (!modele) return { ok: false, status: 400, error: 'Modèle requis.' }
+  const at = now()
+  if (idAgent) {
+    const pRow = await infOne(db, 'SELECT data,model FROM ville_personnages WHERE id=?', idAgent)
+    if (!pRow) return { ok: false, status: 404, error: 'Agent introuvable : ' + idAgent }
+    let data = {}
+    try { data = typeof pRow.data === 'string' ? JSON.parse(pRow.data || '{}') : (pRow.data || {}) } catch { data = {} }
+    const avant = { bassin: data.bassin === 'direction' || data.bassin === 'micro' ? data.bassin : null, modele: pRow.model && pRow.model !== 'auto' ? pRow.model : 'auto' }
+    data.bassin = bassin
+    data.model = modele
+    data.updated = at
+    await infExec(db, 'UPDATE ville_personnages SET data=?, model=?, updated=? WHERE id=?', JSON.stringify(data), modele, at, idAgent)
+    await infExec(db, `INSERT INTO ville_inference_agents_primaires(agent,fournisseur,modele,maj) VALUES(?,?,?,?)
+      ON CONFLICT(agent) DO UPDATE SET fournisseur=excluded.fournisseur, modele=excluded.modele, maj=excluded.maj`, idAgent, row.slug, modele, at)
+    const resume = `Agent ${idAgent} : fournisseur primaire ${row.nom} / ${modele} (bassin ${bassin}).`
+    await runtime.journaliser('fournisseur_change', resume, true, auteur, {
+      parametres: { portee: 'agent', agent: idAgent, fournisseur: row.slug, modele, bassin },
+      resultat: { ok: true, avant, apres: { bassin, modele }, fournisseur: row.slug, agent: idAgent },
+    })
+    await runtime.refresh(null)
+    return { ok: true, portee: 'agent', agent: idAgent, fournisseur: { id: row.id, slug: row.slug, nom: row.nom, type: row.type }, bassin, modele, avant, apres: { bassin, modele }, resume, sortie: resume + ' Enregistré en base, routeur rechargé et outil vérifié.' }
+  }
+  const res = await infRuntimeModeleEnregistrer(ctx, runtime, { bassin, fournisseur_id: row.id, modele }, auteur)
+  if (!res.ok) return res
+  const resume = `Fournisseur primaire de la ville (bassin ${bassin}) : ${row.nom} / ${modele}.`
+  await runtime.journaliser('fournisseur_change', resume, true, auteur, {
+    parametres: { portee: 'ville', fournisseur: row.slug, modele, bassin },
+    resultat: { ok: true, bassin, modele, fournisseur: row.slug, generation: res.generation ?? null },
+  })
+  return { ok: true, portee: 'ville', bassin, fournisseur: { id: row.id, slug: row.slug, nom: row.nom, type: row.type }, modele, resume, sortie: resume + ' Enregistré en base et gateway rechargée.' }
+}
+
+async function infRuntimeFournisseurEssai(ctx, runtime, args = {}, auteur = 'taizi', mesurerFournisseurs = null) {
+  const { db, now } = ctx
+  await infAssurerTablesConsole(db)
+  const rows = await infRowsFournisseurs(db)
+  const row = infTrouverFournisseur(rows, args.fournisseur ?? args.fournisseur_id ?? args.slug ?? args.nom)
+  if (!row) return { ok: false, status: 404, error: 'Fournisseur introuvable' + (args.fournisseur ? ' : ' + String(args.fournisseur).slice(0, 80) : '.') }
+  const compte = infTexte(args.compte ?? args.account, 80) || null
+  const at = now()
+  try {
+    if (compte) await infExec(db, 'UPDATE ville_inference_comptes SET retry_until=NULL, prochain_essai_at=NULL, retry_hint=0, maj=? WHERE fournisseur=? AND compte=?', at, row.slug, compte)
+    else await infExec(db, 'UPDATE ville_inference_comptes SET retry_until=NULL, prochain_essai_at=NULL, retry_hint=0, maj=? WHERE fournisseur=?', at, row.slug)
+    await infExec(db, 'UPDATE ville_inference_mesures SET retry_until=NULL, prochain_essai_at=NULL, maj=? WHERE fournisseur=?', at, row.slug)
+  } catch (e) {
+    return { ok: false, status: 500, error: 'Repos non remis à zéro : ' + String(e?.message || e).slice(0, 160) }
+  }
+  if (typeof mesurerFournisseurs !== 'function') return { ok: false, status: 503, error: 'Mesure des fournisseurs indisponible.' }
+  const out = await mesurerFournisseurs({ auteur, force: true, fournisseur: row.slug, compte })
+  const mesures = Array.isArray(out?.mesures) ? out.mesures : []
+  const mesure = mesures[0] || null
+  if (!mesure) {
+    const error = `Aucun compte à sonder pour ${row.nom}${compte ? ' (' + compte + ')' : ''} : fournisseur inactif ou non chargé.`
+    await runtime.journaliser('fournisseur_essai', error, false, auteur, { parametres: { fournisseur: row.slug, compte }, resultat: { ok: false, error } })
+    return { ok: false, status: 409, error, fournisseur: { id: row.id, slug: row.slug, nom: row.nom }, compte }
+  }
+  const essaiOk = Boolean(mesure.ok)
+  const http = mesure.http ?? null
+  const codeTxt = essaiOk ? `HTTP ${http || 200} — réponse OK` : (mesure.erreur || (http ? `HTTP ${http}` : 'échec'))
+  const resume = `${row.nom}${compte ? ' (' + compte + ')' : ''} remis en essai : ${codeTxt}${mesure.prochain_essai_iso ? ' · prochain essai ' + mesure.prochain_essai_iso : ''}.`
+  await runtime.journaliser('fournisseur_essai', resume, true, auteur, {
+    parametres: { fournisseur: row.slug, compte },
+    resultat: { ok: true, essai_ok: essaiOk, http, prochain_essai_at: mesure.prochain_essai_at ?? null, prochain_essai_iso: mesure.prochain_essai_iso ?? null, erreur: mesure.erreur || null },
+  })
+  return { ok: true, fournisseur: { id: row.id, slug: row.slug, nom: row.nom }, compte, http, essai_ok: essaiOk, mesure, mesures, prochain_essai_at: mesure.prochain_essai_at ?? null, message: resume, resume, sortie: resume }
+}
+
+async function infRuntimeCleTesterOutil(ctx, runtime, args = {}, auteur = 'taizi') {
+  const { db, fetchImpl, now } = ctx
+  await infAssurerTablesConsole(db)
+  const rows = await infRowsFournisseurs(db)
+  const row = infTrouverFournisseur(rows, args.fournisseur ?? args.fournisseur_id ?? args.slug ?? args.id ?? args.nom)
+  const nomFourni = infTexte(args.nom ?? args.fournisseur ?? args.fournisseur_id ?? args.id, 80)
+  const cleFournie = String(args.cle ?? args.api_key ?? args.apiKey ?? '').trim()
+  if (!row && !(nomFourni && (args.base_url ?? args.baseUrl) && (args.modele ?? args.model) && cleFournie)) {
+    return { ok: false, status: 404, error: 'Fournisseur introuvable' + (nomFourni ? ' : ' + nomFourni : '.') }
+  }
+  const baseUrlBrute = args.base_url ?? args.baseUrl ?? row?.base_url
+  const url = infValiderBaseUrl(baseUrlBrute)
+  if (url.error) return { ok: false, status: 400, error: url.error }
+  const modele = infTexte(args.modele ?? args.model, 120) || row?.modele || ''
+  if (!modele) return { ok: false, status: 400, error: 'Modèle requis pour tester la clé.' }
+  let cle = cleFournie
+  if (!cle && row) cle = await infCoffreLireCle(db, row.slug)
+  if (!cle) return { ok: false, status: 400, error: 'Clé requise : fournissez cle ou une clé déjà rangée au coffre pour ce fournisseur.' }
+  const res = await infAppelCourt({ baseUrl: url.value, modele, cle, fetchImpl, timeoutMs: 15000 })
+  const at = now()
+  const compte = infTexte(args.compte ?? args.account, 80) || 'principal'
+  const data = {
+    ok: Boolean(res.ok), http: res.http ?? null, fournisseur: row?.nom || nomFourni, slug: row?.slug || infSlugify(args.slug || nomFourni),
+    compte, modele, base_url: url.value, teste_cle: Boolean(cleFournie), ms: res.ms || 0,
+    erreur: res.ok ? '' : (res.erreur || (res.http ? `HTTP ${res.http}` : 'échec réseau')),
+    reponse: res.ok ? infTexte(res.reponse, 120) : null, at,
+  }
+  const detail = res.ok
+    ? `${data.fournisseur} : HTTP ${data.http || 200} — réponse « ${data.reponse || 'OK'} » en ${data.ms} ms.`
+    : `${data.fournisseur} : échec réel ${data.erreur}${data.http ? ' (HTTP ' + data.http + ')' : ''} — aucune écriture.`
+  await runtime.journaliser('cle_tester', detail, data.ok, auteur, {
+    parametres: { fournisseur: data.fournisseur, slug: data.slug, compte, modele, teste_cle: data.teste_cle },
+    resultat: { ok: data.ok, http: data.http, erreur: data.erreur, ms: data.ms },
+  })
+  return { ...data, message: detail, resume: detail, sortie: detail, test: { ...data } }
+}
+
+async function infRuntimeCleRemplacerOutil(ctx, runtime, args = {}, auteur = 'taizi') {
+  const { db, fetchImpl, now } = ctx
+  await infAssurerTablesConsole(db)
+  const rows = await infRowsFournisseurs(db)
+  const row = infTrouverFournisseur(rows, args.fournisseur ?? args.fournisseur_id ?? args.slug ?? args.id ?? args.nom)
+  if (!row) return { ok: false, status: 404, error: 'Fournisseur introuvable' + (args.fournisseur || args.nom ? ' : ' + String(args.fournisseur ?? args.nom).slice(0, 80) : '.') }
+  const cle = String(args.cle ?? args.api_key ?? args.apiKey ?? '').trim()
+  if (cle.length < 4) return { ok: false, status: 400, error: 'Clé requise (4 caractères minimum).' }
+  const url = infValiderBaseUrl(args.base_url ?? args.baseUrl ?? row.base_url)
+  if (url.error) return { ok: false, status: 400, error: url.error }
+  const modele = infTexte(args.modele ?? args.model, 120) || row.modele
+  const res = await infAppelCourt({ baseUrl: url.value, modele, cle, fetchImpl, timeoutMs: 15000 })
+  const at = now()
+  if (!res.ok) {
+    const http = res.http ?? null
+    const erreur = res.erreur || (http ? `HTTP ${http}` : 'échec réseau')
+    const error = `Clé refusée par ${row.nom} : ${erreur}${http ? ' (HTTP ' + http + ')' : ''}. Rien n'a été écrit.`
+    await runtime.journaliser('cle_remplacee', error, false, auteur, {
+      parametres: { fournisseur: row.slug, modele, compte: infTexte(args.compte ?? args.account, 80) || 'principal' },
+      resultat: { ok: false, http, erreur, ecriture: false },
+    })
+    return { ok: false, status: 422, error, http, http_code: http, ecriture: false, fournisseur: row.nom, modele, test: { ...res, at } }
+  }
+  const data = await infRuntimeFournisseurModifier(ctx, runtime, {
+    id: row.id, cle, ...(infTexte(args.modele ?? args.model, 120) ? { modele } : {}), ...(args.base_url || args.baseUrl ? { base_url: url.value } : {}),
+  }, auteur)
+  if (!data?.ok) return data
+  const resume = `Clé de ${row.nom} remplacée après test réel HTTP ${res.http || 200} (${res.ms || 0} ms) : coffre mis à jour, gateway rechargée.`
+  await runtime.journaliser('cle_remplacee', resume, true, auteur, {
+    parametres: { fournisseur: row.slug, modele, compte: infTexte(args.compte ?? args.account, 80) || 'principal' },
+    resultat: { ok: true, http: res.http || 200, empreinte: data.fournisseur?.cle_empreinte || null },
+  })
+  return { ...data, ok: true, http: res.http || 200, test: { ...res, at }, resume, sortie: resume, message: resume }
+}
+
 async function infRuntimeCleAjouterOutil(ctx, runtime, args = {}, auteur = 'taizi') {
-  const { cfg } = ctx
+  const { cfg, fetchImpl, db, now } = ctx
+  await infAssurerTablesConsole(db)
   const nom = infTexte(args.nom ?? args.fournisseur, 80)
+  if (!nom) return { ok: false, status: 400, error: 'Nom du fournisseur requis.' }
+  const url = infValiderBaseUrl(args.base_url ?? args.baseUrl)
+  if (url.error) return { ok: false, status: 400, error: url.error }
+  const modele = infTexte(args.modele ?? args.model, 120)
+  if (!modele) return { ok: false, status: 400, error: 'Modèle requis.' }
+  const cle = String(args.cle ?? args.api_key ?? args.apiKey ?? '').trim()
+  if (cle.length < 4) return { ok: false, status: 400, error: 'Clé requise (4 caractères minimum).' }
   let type = args.type === 'payant' || args.type === 'gratuit' ? args.type : null
   if (!type) {
     const defNom = infSlugify(cfg?.bassins?.direction?.fournisseur?.nom || 'deepseek')
     type = infSlugify(args.slug || nom) === defNom ? 'payant' : 'gratuit'
   }
+  const slug = infSlugify(args.slug || nom)
+  const existe = await infTrouverFournisseur(await infRowsFournisseurs(db), slug)
+  if (existe) return { ok: false, status: 409, error: `Un fournisseur « ${existe.slug} » existe déjà : utilisez cle_remplacer pour changer sa clé.`, fournisseur: existe.slug }
+  const test = await infAppelCourt({ baseUrl: url.value, modele, cle, fetchImpl, timeoutMs: 15000 })
+  const at = now()
+  if (!test.ok) {
+    const http = test.http ?? null
+    const erreur = test.erreur || (http ? `HTTP ${http}` : 'échec réseau')
+    const error = `Clé refusée par ${nom} : ${erreur}${http ? ' (HTTP ' + http + ')' : ''}. Rien n'a été écrit.`
+    await runtime.journaliser('cle_ajoutee', error, false, auteur, {
+      parametres: { nom, slug, type, base_url: url.value, modele },
+      resultat: { ok: false, http, erreur, ecriture: false },
+    })
+    return { ok: false, status: 422, error, http, http_code: http, ecriture: false, fournisseur: nom, modele, test: { ...test, at }, resume: error, sortie: error }
+  }
   const res = await infRuntimeFournisseurAjouter(ctx, runtime, {
-    nom, slug: args.slug, base_url: args.base_url ?? args.baseUrl, modele: args.modele ?? args.model, cle: args.cle ?? args.api_key, type,
+    nom, slug: args.slug, base_url: url.value, modele, cle, type,
   }, auteur)
   if (!res.ok) return res
   const f = res.fournisseur
-  return { ok: true, fournisseur: f, resume: `Clé de ${f.nom} rangée au coffre (empreinte ${f.cle_empreinte}), gateway rechargée.`, sortie: `Fournisseur ${f.nom} (${f.slug}) ajouté : type ${f.type}, base ${f.base_url}, modèle ${f.modele}, clé au coffre (empreinte ${f.cle_empreinte}, jamais réaffichée).` }
+  const resume = `Clé de ${f.nom} testée HTTP ${test.http || 200} puis rangée au coffre (empreinte ${f.cle_empreinte}), gateway rechargée.`
+  await runtime.journaliser('cle_ajoutee', resume, true, auteur, {
+    parametres: { nom: f.nom, slug: f.slug, type: f.type, base_url: f.base_url, modele: f.modele },
+    resultat: { ok: true, http: test.http || 200, empreinte: f.cle_empreinte },
+  })
+  return { ...res, ok: true, http: test.http || 200, test: { ...test, at }, resume, sortie: resume + ` Fournisseur ${f.nom} (${f.slug}) ajouté : type ${f.type}, base ${f.base_url}, modèle ${f.modele}, clé au coffre (empreinte ${f.cle_empreinte}, jamais réaffichée).` }
 }

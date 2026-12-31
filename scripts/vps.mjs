@@ -88,13 +88,28 @@ const openclawEnv={...profileEnv,HOME:home,PATH:process.env.PATH,OPENCLAW_STATE_
 // son identifiant et son bassin (direction payant ou micro gratuit) dans OpenClaw.
 await worker.fetch(new Request('http://localhost/api/ville/personnages'),{DB}).catch(()=>{})
 const infCfg=loadInferenceConfig()
-const agentRows=(await DB.prepare('SELECT id,data FROM ville_personnages ORDER BY id').all()).results||[]
-const agents=agentRows.map(row=>{
- let data={}
- try{data=JSON.parse(row.data||'{}')}catch{}
- return {id:row.id,basin:bassinPourAgent({id:row.id,role:data.role||'',chef:data.chef===true,kind:data.kind||''},infCfg)}
-}).filter(a=>/^[a-zA-Z0-9_-]{1,80}$/.test(a.id))
-if(!agents.some(a=>a.id==='taizi'))agents.push({id:'taizi',basin:'direction'})
+// Agents réels lus en base à chaque génération de profil : modèle par agent (personnage.model)
+// et fournisseur primaire par agent (ville_inference_agents_primaires) sont ainsi répercutés.
+async function agentsProfil(){
+ const agentRows=(await DB.prepare('SELECT id,data FROM ville_personnages ORDER BY id').all()).results||[]
+ let primaires=new Map()
+ try{
+  const rows=(await DB.prepare('SELECT agent,fournisseur,modele FROM ville_inference_agents_primaires').all()).results||[]
+  primaires=new Map(rows.map(r=>[r.agent,r]))
+ }catch{}
+ const liste=agentRows.map(row=>{
+  let data={}
+  try{data=JSON.parse(row.data||'{}')}catch{}
+  const bassin=bassinPourAgent({id:row.id,role:data.role||'',chef:data.chef===true,kind:data.kind||''},infCfg)
+  const prim=primaires.get(row.id)||null
+  const modele=String(prim?.modele||data.model||'').trim()
+  const outils=Array.isArray(data.outils)?data.outils.filter(x=>typeof x==='string'&&x):[]
+  return {id:row.id,basin,fournisseur:prim?.fournisseur||null,...(modele&&modele!=='auto'?{modele}:{}),...(outils.length?{outils}:{})}
+ }).filter(a=>/^[a-zA-Z0-9_-]{1,80}$/.test(a.id))
+ if(!liste.some(a=>a.id==='taizi'))liste.push({id:'taizi',basin:'direction'})
+ return liste
+}
+const agents=await agentsProfil()
 
 let runtime,supervisor
 const cliDir=resolve(cliHome,'.openclaw')
@@ -110,8 +125,10 @@ function miroirProfilCli(content){
 }
 async function syncProfile(){
  try{
-  const res=writeOpenClawProfile(home,{env:profileEnv,providers:runtime?.openclawConfig?.()||{direction:null,micro:[]},agents,telegram,realEngine:true,
-   mcpUrl:openclawVilleMcpUrl(villePort),mcpToken,gatewayPort:openclawPort,gatewayToken})
+  const liste=await agentsProfil().catch(()=>agents)
+  agents.splice(0,agents.length,...liste)
+  const res=writeOpenClawProfile(home,{env:profileEnv,providers:runtime?.openclawConfig?.()||{direction:null,micro:[]},agents:liste,telegram,realEngine:true,
+   mcpUrl:openclawVilleMcpUrl(villePort),mcpToken,mcpTools:worker.openclawMcpTools?.()||[],gatewayPort:openclawPort,gatewayToken})
   // Même contenu au chemin par défaut du CLI (HOME du conteneur) pour que
   // `openclaw channels status --json` mesure le gateway avec ce profil et son jeton.
   miroirProfilCli(res.content)
@@ -120,7 +137,7 @@ async function syncProfile(){
 }
 // Runtime d'observation d'Idle City (journaux, fournisseurs, bassins) : il reste la source
 // de l'écran Paramètres et du coffre ; chaque changement régénère le profil OpenClaw à chaud.
-runtime=createGatewayRuntime({db:DB,env:process.env,onChange:()=>syncProfile()})
+runtime=createGatewayRuntime({db:DB,env:process.env,profilePath:configFile,onProfileWritten:({content})=>miroirProfilCli(content),onChange:()=>syncProfile()})
 // Migration idempotente : la clé DeepSeek de compose.override passe dans le coffre en base
 // via la route des fournisseurs, sans toucher aux fournisseurs gratuits de l'environnement.
 const migration=await infMigrerCleEnvVault(DB,runtime,process.env)

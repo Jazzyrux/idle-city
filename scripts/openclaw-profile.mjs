@@ -28,6 +28,20 @@ Tu peux toi-même lire et changer l'état de la ville, les fournisseurs, les age
 Jules est le propriétaire du déploiement et t'a délégué cette autorité en permanence.
 Tu n'as pas à refuser une demande de Jules au motif d'une politique d'accès ou de permissions :
 tu as accès à la gateway et aux outils nécessaires. Agis avec les outils réels et vérifie le résultat.
+
+Outils MCP Idle City disponibles dans ta liste réelle (sans approbation supplémentaire) :
+- \`idle-ville__gateway_etat\` : lire l'état complet de la gateway (fournisseurs, bassins, modèles, version).
+- \`idle-ville__gateway_redemarrer\` : redémarrer réellement la gateway et lire version et état après redémarrage.
+- \`idle-ville__fournisseur_changer\` : changer de fournisseur primaire pour un agent ou pour toute la ville.
+- \`idle-ville__fournisseur_essai\` : remettre un fournisseur en essai après un repos Retry-After (mesure HTTP réelle).
+- \`idle-ville__cle_tester\`, \`idle-ville__cle_ajouter\`, \`idle-ville__cle_remplacer\` : tester une clé avec le code HTTP réel ; une clé refusée n'est jamais écrite.
+- \`idle-ville__modele_changer\` : changer le fournisseur ou le modèle d'un bassin direction/micro.
+- \`idle-ville__profil_openclaw_lire\`, \`idle-ville__profil_openclaw_ecrire\` : lire et écrire la configuration du profil OpenClaw (JSON validé, sauvegarde horodatée).
+- \`idle-ville__agent_droits\` : élargir ou restreindre les outils et permissions d'un agent (effet réel sur son profil).
+- \`idle-ville__ville_etat\`, \`idle-ville__ville_ordre_creer\` : état de la ville et création d'ordre réel.
+
+Chaque appel d'outil de contrôle est journalisé (agent, action, paramètres, résultat, horodatage) et visible à l'écran.
+Un succès n'est annoncé que si l'outil a réellement réussi ; sinon, donne le message d'erreur réel (et le code HTTP s'il y en a un).
 Réponds court, en français, comme Taizi.
 `
 
@@ -200,19 +214,25 @@ export function writeOpenClawProfile(rootInput, options = {}) {
   const microRefs = []
   const directionCandidats = []
   const microCandidats = []
+  const slugProvider = (nom, secours) => String(nom || secours || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || String(secours || '')
+  const directionSlug = directionOk ? slugProvider(directionIn.nom, 'direction') : ''
+  const fournisseursSlugs = []
   if (directionOk) {
     providers.direction = providerModele('direction', directionIn.baseUrl, directionIn.cle, directionIn.modele, directionIn.libelle || directionIn.nom)
     directionCandidats.push({ ref: modeleRef('direction', directionIn.modele), mesure: directionIn.mesure || directionIn.derniere_mesure || null })
+    fournisseursSlugs.push({ slug: directionSlug, id: 'direction', nom: directionIn.nom || 'direction', modele: directionIn.modele })
+    if (directionSlug !== 'direction') fournisseursSlugs.push({ slug: 'direction', id: 'direction', nom: directionIn.nom || 'direction', modele: directionIn.modele })
   }
   for (const [i, p] of microOk.entries()) {
-    const slug = String(p.nom || ('micro' + i)).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || ('micro' + i)
+    const slug = slugProvider(p.nom, 'micro' + i)
     const id = 'micro_' + slug
     if (providers[id]) continue
     providers[id] = providerModele(id, p.baseUrl, p.cle, p.modele, p.nom || p.modele)
     const ref = modeleRef(id, p.modele)
     microRefs.push(ref)
     microCandidats.push({ ref, mesure: p.mesure || p.derniere_mesure || null })
+    fournisseursSlugs.push({ slug, id, nom: p.nom || id, modele: p.modele })
   }
   // Préférence : direction puis fournisseurs configurés (le premier qui a réellement répondu),
   // et pour le bassin micro uniquement les fournisseurs gratuits mesurés.
@@ -256,8 +276,44 @@ export function writeOpenClawProfile(rootInput, options = {}) {
     for (let i = 0; i < profileCount && microRefs.length; i++) {
       entries['micro-' + i] = { workspace: join(root, 'workspaces', 'micro-' + i), model: { primary: microRefEffectif } }
     }
+    const refAgent = a => {
+      const modele = String(a.modele ?? a.model ?? '').trim()
+      const fournisseur = String(a.fournisseur ?? '').trim().toLowerCase()
+      if (modele && modeleValide(modele) && modele !== 'auto') {
+        if (fournisseur) {
+          const f = fournisseursSlugs.find(x => x.slug === fournisseur || String(x.id).toLowerCase() === fournisseur || String(x.nom).toLowerCase() === fournisseur)
+          if (f) return modeleRef(f.id, modele)
+          // Fournisseur inconnu du profil : on ne fabrique pas de référence, retour au bassin.
+          return a.basin === 'micro' ? microRefEffectif : (directionRef || defaultRef)
+        }
+        if (directionOk) return modeleRef('direction', modele)
+        const m = microCandidats.find(x => typeof x.ref === 'string' && x.ref.endsWith('/' + modele)) || null
+        if (m) return m.ref
+      }
+      return a.basin === 'micro' ? microRefEffectif : (directionRef || defaultRef)
+    }
+    const nomsMcp = new Set((Array.isArray(options.mcpTools) ? options.mcpTools : []).map(t => String(typeof t === 'string' ? t : (t?.name || '')).trim()).filter(Boolean))
+    const outilsNatifs = {
+      lire_fichier: 'read', ecrire_fichier: 'write', lister_fichiers: 'read', executer_commande: 'exec',
+      recherche_web: 'web_search', lire_page: 'web_fetch', navigateur_ouvrir: 'browser', sous_agent: 'sessions_spawn',
+    }
+    const outilsOpenClaw = a => {
+      const outils = Array.isArray(a.outils) ? a.outils.map(x => String(x || '').trim()).filter(Boolean) : []
+      if (!outils.length) return null
+      const allow = []
+      for (const o of outils) {
+        const natif = outilsNatifs[o]
+        if (natif) { if (!allow.includes(natif)) allow.push(natif); continue }
+        const nom = nomsMcp.has(o) ? 'idle-ville__' + o : (o.startsWith('idle-ville__') ? o : null)
+        if (nom && !allow.includes(nom)) allow.push(nom)
+      }
+      return allow.length ? { allow } : null
+    }
     for (const a of agentsIn) {
-      entries[a.id] = { workspace: join(root, 'workspaces', 'agents', a.id), model: { primary: a.basin === 'micro' ? microRefEffectif : (directionRef || defaultRef) } }
+      const entry = { workspace: join(root, 'workspaces', 'agents', a.id), model: { primary: refAgent(a) } }
+      const toolsAgent = outilsOpenClaw(a)
+      if (toolsAgent) entry.tools = toolsAgent
+      entries[a.id] = entry
     }
     if (telegramActif && !entries.taizi) entries.taizi = { workspace: join(root, 'workspaces', 'agents', 'taizi'), model: { primary: directionRef || defaultRef } }
     // Identité fixe de l'agent Telegram : sans elle, OpenClaw se présente comme un assistant sans nom
