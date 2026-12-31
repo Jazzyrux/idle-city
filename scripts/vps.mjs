@@ -1,5 +1,6 @@
 import {execFileSync} from 'node:child_process'
 import {resolve} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {chmodSync,createReadStream,existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
 import {openClaw} from './gateway.mjs'
@@ -13,6 +14,29 @@ import http from 'node:http'
 import worker from '../dist/server/index.js'
 import {startEdictCycleLoop} from './cycle-loop.mjs'
 
+// Agents réels lus en base à chaque génération de profil : modèle par agent (personnage.model)
+// et fournisseur primaire par agent (ville_inference_agents_primaires) sont ainsi répercutés.
+export async function agentsProfil(DB,infCfg){
+ const agentRows=(await DB.prepare('SELECT id,data FROM ville_personnages ORDER BY id').all()).results||[]
+ let primaires=new Map()
+ try{
+  const rows=(await DB.prepare('SELECT agent,fournisseur,modele FROM ville_inference_agents_primaires').all()).results||[]
+  primaires=new Map(rows.map(r=>[r.agent,r]))
+ }catch{}
+ const liste=agentRows.map(row=>{
+  let data={}
+  try{data=JSON.parse(row.data||'{}')}catch{}
+  const bassin=bassinPourAgent({id:row.id,role:data.role||'',chef:data.chef===true,kind:data.kind||''},infCfg)
+  const prim=primaires.get(row.id)||null
+  const modele=String(prim?.modele||data.model||'').trim()
+  const outils=Array.isArray(data.outils)?data.outils.filter(x=>typeof x==='string'&&x):[]
+  return {id:row.id,bassin,fournisseur:prim?.fournisseur||null,...(modele&&modele!=='auto'?{modele}:{}),...(outils.length?{outils}:{})}
+ }).filter(a=>/^[a-zA-Z0-9_-]{1,80}$/.test(a.id))
+ if(!liste.some(a=>a.id==='taizi'))liste.push({id:'taizi',bassin:'direction'})
+ return liste
+}
+
+async function demarrer(){
 const root=resolve(process.env.ATLAS_DATA||'/data')
 // Home par défaut du conteneur (utilisateur node) avant de le remplacer pour OpenClaw :
 // le CLI `openclaw channels status --json` lancé sans variables lit ce chemin.
@@ -88,28 +112,7 @@ const openclawEnv={...profileEnv,HOME:home,PATH:process.env.PATH,OPENCLAW_STATE_
 // son identifiant et son bassin (direction payant ou micro gratuit) dans OpenClaw.
 await worker.fetch(new Request('http://localhost/api/ville/personnages'),{DB}).catch(()=>{})
 const infCfg=loadInferenceConfig()
-// Agents réels lus en base à chaque génération de profil : modèle par agent (personnage.model)
-// et fournisseur primaire par agent (ville_inference_agents_primaires) sont ainsi répercutés.
-async function agentsProfil(){
- const agentRows=(await DB.prepare('SELECT id,data FROM ville_personnages ORDER BY id').all()).results||[]
- let primaires=new Map()
- try{
-  const rows=(await DB.prepare('SELECT agent,fournisseur,modele FROM ville_inference_agents_primaires').all()).results||[]
-  primaires=new Map(rows.map(r=>[r.agent,r]))
- }catch{}
- const liste=agentRows.map(row=>{
-  let data={}
-  try{data=JSON.parse(row.data||'{}')}catch{}
-  const bassin=bassinPourAgent({id:row.id,role:data.role||'',chef:data.chef===true,kind:data.kind||''},infCfg)
-  const prim=primaires.get(row.id)||null
-  const modele=String(prim?.modele||data.model||'').trim()
-  const outils=Array.isArray(data.outils)?data.outils.filter(x=>typeof x==='string'&&x):[]
-  return {id:row.id,basin,fournisseur:prim?.fournisseur||null,...(modele&&modele!=='auto'?{modele}:{}),...(outils.length?{outils}:{})}
- }).filter(a=>/^[a-zA-Z0-9_-]{1,80}$/.test(a.id))
- if(!liste.some(a=>a.id==='taizi'))liste.push({id:'taizi',basin:'direction'})
- return liste
-}
-const agents=await agentsProfil()
+const agents=await agentsProfil(DB,infCfg)
 
 let runtime,supervisor
 const cliDir=resolve(cliHome,'.openclaw')
@@ -125,7 +128,7 @@ function miroirProfilCli(content){
 }
 async function syncProfile(){
  try{
-  const liste=await agentsProfil().catch(()=>agents)
+  const liste=await agentsProfil(DB,infCfg).catch(()=>agents)
   agents.splice(0,agents.length,...liste)
   const res=writeOpenClawProfile(home,{env:profileEnv,providers:runtime?.openclawConfig?.()||{direction:null,micro:[]},agents:liste,telegram,realEngine:true,
    mcpUrl:openclawVilleMcpUrl(villePort),mcpToken,mcpTools:worker.openclawMcpTools?.()||[],gatewayPort:openclawPort,gatewayToken})
@@ -322,3 +325,6 @@ for(const signal of ['SIGTERM','SIGINT'])process.on(signal,async()=>{
  await supervisor?.stop().catch(()=>{})
  process.exit(0)
 })
+}
+const estCli=process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)
+if(estCli)await demarrer()
