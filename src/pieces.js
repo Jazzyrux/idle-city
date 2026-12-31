@@ -406,6 +406,22 @@ function openclawHtml(d) {
       <small>Sonde réelle du ${esc(whenDash(reel.at))} · source ${esc(dash(reel.source))} · ${esc(countDash(reel.duree_ms))} ms</small>`
       : `<small>${esc(reel?.raison || 'Sonde du gateway OpenClaw absente : aucun état vérifié affiché.')}</small>`}
   </article>`
+  const outilsControle = Array.isArray(oc.outils_controle) ? oc.outils_controle : []
+  const journalGateway = Array.isArray(oc.journal_gateway) ? oc.journal_gateway : []
+  const fmtOc = v => {
+    if (v === null || v === undefined) return ''
+    if (typeof v !== 'object') return String(v)
+    if (Array.isArray(v)) return v.map(fmtOc).filter(Boolean).join(', ')
+    return Object.entries(v).filter(([, x]) => x !== null && x !== undefined && x !== '').map(([k, x]) => k + ' : ' + fmtOc(x)).join(' · ')
+  }
+  const outilsControleHtml = `<article class="pieceCard" data-controle-outils>
+    <b>Outils MCP Idle City exposés aux agents (${esc(countDash(outilsControle.length))})</b>
+    ${outilsControle.map(o => `<small data-controle-outil="${esc(o.nom || o.name || '')}"><b>${esc(dash(o.nom || o.name))}</b> — ${esc(dash(o.description))}</small>`).join('') || `<small>${esc(DASH)}</small>`}
+  </article>`
+  const journalControleHtml = `<article class="pieceCard" data-controle-journal>
+    <b>Journal des actions des agents · ${esc(countDash(journalGateway.length))} événement(s)</b>
+    ${journalGateway.slice(0, 20).map(j => `<small data-controle-journal-entree="${esc(j.id)}">${j.ok ? '✓' : '✗'} ${esc(whenDash(j.at))} · agent ${esc(dash(j.agent || j.auteur))} · <b>${esc(dash(j.action))}</b>${j.parametres ? ' · paramètres ' + esc(fmtOc(j.parametres) || DASH) : ''}${j.resultat ? ' · résultat ' + esc(fmtOc(j.resultat) || DASH) : ''}${j.detail ? ' · ' + esc(j.detail) : ''}</small>`).join('') || `<small>${esc(DASH)}</small>`}
+  </article>`
   const supervisionHtml = supervision ? `<article class="pieceCard" data-openclaw-supervision="${esc(supervision.statut || '—')}" data-openclaw-supervision-pret="${supervision.pret ? 'oui' : 'non'}">
     <b>Supervision gateway · ${supervision.pret ? 'prête' : (supervision.statut === 'relance_attente' ? 'arrêtée, relance automatique programmée' : 'non prête')}${supervision.cycle?.en_pause ? ' · cycles en pause' : ''}</b>
     <small>${esc(countDash(supervision.redemarrages))} redémarrage(s) automatique(s) · ${supervision.actif ? 'processus actif' : 'processus absent'}${supervision.arret_depuis ? ' · arrêt depuis ' + esc(whenDash(supervision.arret_depuis)) : ''}${supervision.dernier_arret ? ' · dernier arrêt ' + esc(whenDash(supervision.dernier_arret.at)) + ' (' + esc(dash(supervision.dernier_arret.motif)) + ')' : ''}${supervision.prochaine_relance_at ? ' · prochaine relance ' + esc(whenDash(supervision.prochaine_relance_at)) : ''}${supervision.derniere_pret_at ? ' · dernière gateway prête ' + esc(whenDash(supervision.derniere_pret_at)) : ''}.</small>
@@ -423,6 +439,8 @@ function openclawHtml(d) {
     <h3>OpenClaw · canaux et moteur</h3>
     ${supervisionHtml}
     ${reelHtml}
+    ${outilsControleHtml}
+    ${journalControleHtml}
     <p class="muted">Canaux ${esc(countDash(c.canaux))} · branchés ${esc(countDash(c.canaux_branches))} · vérifiés en direct ${esc(countDash(c.canaux_verifies ?? 0))} · sessions ${esc(countDash(c.sessions))} · étapes ${esc(countDash(c.etapes))} · file ${esc(countDash(c.file))} (échecs ${esc(countDash(c.file_echecs))}) · souvenirs ${esc(countDash(c.memoire))} · délégations ${esc(countDash(c.delegations))} · présence ${esc(countDash(c.presence))}.</p>
     <h4>Canaux cœur (état réel)</h4>
     <div class="pieceList">${coeur.map(ch => `<article class="pieceJournal" data-openclaw-canal="${esc(ch.code)}" data-openclaw-canal-verifie="${ch.verifie ? '1' : '0'}">

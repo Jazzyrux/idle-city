@@ -11,6 +11,7 @@ export const CONSOLE_SECTIONS = [
   ['modeles', 'Modèles'],
   ['agents', 'Agents'],
   ['gateway', 'Gateway'],
+  ['profil', 'Profil OpenClaw'],
 ]
 
 export const consoleState = {
@@ -19,10 +20,13 @@ export const consoleState = {
 }
 
 const ACTION_LABELS = {
-  demarrage: 'Démarrage', redemarrage: 'Redémarrage de la gateway', cle_ajoutee: 'Clé ajoutée au coffre',
-  fournisseur_modifie: 'Fournisseur modifié', fournisseur_supprime: 'Fournisseur supprimé',
-  modele_change: 'Choix des modèles enregistré', test_fournisseur: 'Test fournisseur', test_modele: 'Test modèle',
-  rechargement: 'Rechargement de la gateway',
+  demarrage: 'Démarrage', redemarrage: 'Redémarrage de la gateway', cle_ajoutee: 'Clé ajoutée au coffre', cle_remplacee: 'Clé remplacée au coffre',
+  fournisseur_modifie: 'Fournisseur modifié', fournisseur_supprime: 'Fournisseur supprimé', fournisseur_change: 'Fournisseur primaire changé', fournisseur_essai: 'Fournisseur remis en essai',
+  modele_change: 'Choix des modèles enregistré', test_fournisseur: 'Test fournisseur', test_modele: 'Test modèle', cle_tester: 'Test de clé', cle_teste: 'Test de clé',
+  rechargement: 'Rechargement de la gateway', mesure_fournisseurs: 'Mesure des fournisseurs', profil_lu: 'Profil OpenClaw lu', profil_ecrit: 'Profil OpenClaw écrit',
+  gateway_etat: 'État de la gateway lu', gateway_redemarrer: 'Redémarrage de la gateway', modele_changer: 'Modèle changé', cle_ajouter: 'Ajout de clé', cle_remplacer: 'Remplacement de clé',
+  fournisseur_changer: 'Fournisseur primaire changé', fournisseur_essai: 'Fournisseur remis en essai', profil_openclaw_lire: 'Profil OpenClaw lu', profil_openclaw_ecrire: 'Profil OpenClaw écrit',
+  agent_droits: 'Droits agent modifiés',
 }
 const actionLabel = a => ACTION_LABELS[a] || String(a || '').replaceAll('_', ' ') || DASH
 
@@ -149,12 +153,19 @@ function outilsCases(outilsDispo, coches = []) {
   return `<div class="consoleOutils">${outilsDispo.map(o => `<label class="consoleCheck"><input type="checkbox" name="outils" value="${esc(o.nom)}"${set.has(o.nom) ? ' checked' : ''}><span>${esc(o.nom)}</span></label>`).join('')}</div>`
 }
 
+function permissionCases(dispo, coches = []) {
+  const set = new Set(coches || [])
+  if (!dispo.length) return `<small>Aucune permission déclarée par le serveur.</small>`
+  return `<div class="consoleOutils">${dispo.map(p => `<label class="consoleCheck"><input type="checkbox" name="permissions" value="${esc(p)}"${set.has(p) ? ' checked' : ''}><span>${esc(p)}</span></label>`).join('')}</div>`
+}
+
 function agentsView(data, st) {
   const m = data?.consoleAgents
   if (!m) return `<p class="ecranEmpty">Lecture des agents… — en attente de la réponse serveur.</p>`
   if (m.ok === false) return `<p class="errline">${esc(dash(m.error || 'Agents indisponibles.'))}</p>`
   const agents = Array.isArray(m.agents) ? m.agents : []
   const outilsDispo = Array.isArray(m.outils_disponibles) ? m.outils_disponibles : []
+  const permissionsDispo = Array.isArray(m.permissions_disponibles) ? m.permissions_disponibles : []
   const edition = st.editionAgent ? agents.find(a => String(a.id) === String(st.editionAgent)) : null
   const parent = st.parent ? agents.find(a => String(a.id) === String(st.parent)) : null
   const c = m.counts || {}
@@ -166,11 +177,13 @@ function agentsView(data, st) {
     actions.push(`<button type="button" class="consoleBtn" data-console-sous-agent="${esc(a.id)}">Sous-agent</button>`)
     const budget = a.budget === null || a.budget === undefined ? DASH : countDash(a.budget) + ' ₳'
     const outils = Array.isArray(a.outils) && a.outils.length ? a.outils.join(', ') : 'tous par défaut'
+    const permissions = Array.isArray(a.permissions) && a.permissions.length ? a.permissions.join(', ') : 'aucune'
     return `<article class="consoleCard" data-console-agent="${esc(a.id)}">
       <div class="consoleTop"><b>${esc(dash(a.nom))}</b><span class="consoleBadge ${a.bassin === 'direction' ? 'payant' : 'gratuit'}">${esc(a.bassin)}</span><span class="consoleBadge ${a.actif ? 'ok' : 'ko'}">${esc(a.actif ? 'actif' : 'arrêté')}</span>${a.kind === 'sous-agent' ? '<span class="consoleBadge">sous-agent</span>' : ''}</div>
       <small>${esc(dash(a.role))} · ${esc(dash(a.bureau))}${a.parent ? ' · parent ' + esc(a.parent) : ''}</small>
       <small>Modèle : ${esc(a.modele || 'auto')}${a.modele_effectif ? ' · effectif ' + esc(a.modele_effectif) : ''}</small>
       <small>Budget : ${esc(budget)} · dépensé ${esc(countDash(a.depense))} ₳ · outils : ${esc(outils)}</small>
+      <small data-console-agent-permissions>Permissions : ${esc(permissions)}</small>
       ${a.retire_motif && !a.actif ? `<small>Motif : ${esc(a.retire_motif)}</small>` : ''}
       <div class="consoleBtns">${actions.join('')}</div>
     </article>`
@@ -184,6 +197,7 @@ function agentsView(data, st) {
     <label>Modèle (vide = auto, modèle du bassin)<input class="consoleInput" name="modele" type="text" maxlength="80" placeholder="auto"></label>
     <label>Budget (₳)<input class="consoleInput" name="budget" type="number" min="0" step="any" placeholder="sans limite"></label>
     <div class="consoleSous"><small>Outils (aucun coché = tous les outils par défaut)</small>${outilsCases(outilsDispo, [])}</div>
+    <div class="consoleSous"><small>Permissions (aucune cochée = chat et mission)</small>${permissionCases(permissionsDispo, ['chat', 'mission'])}</div>
     <div class="consoleBtns">
       <button type="button" class="consoleBtn primary" data-console-creer-agent${st.busy ? ' disabled' : ''}>${parent ? 'Créer le sous-agent' : 'Créer l’agent'}</button>
       ${parent ? `<button type="button" class="consoleBtn" data-console-annuler-sous-agent>Annuler le sous-agent</button>` : ''}
@@ -198,6 +212,7 @@ function agentsView(data, st) {
     <label>Modèle (auto = modèle du bassin)<input class="consoleInput" name="modele" type="text" maxlength="80" value="${esc(edition.modele || 'auto')}"></label>
     <label>Budget (₳)<input class="consoleInput" name="budget" type="number" min="0" step="any" value="${edition.budget ?? ''}" placeholder="sans limite"></label>
     <div class="consoleSous"><small>Outils (aucun coché = tous les outils par défaut)</small>${outilsCases(outilsDispo, edition.outils || [])}</div>
+    <div class="consoleSous"><small>Permissions</small>${permissionCases(permissionsDispo, edition.permissions || [])}</div>
     <div class="consoleBtns">
       <button type="button" class="consoleBtn primary" data-console-enregistrer-agent-edition${st.busy ? ' disabled' : ''}>Enregistrer la configuration</button>
       <button type="button" class="consoleBtn" data-console-annuler-edition-agent>Annuler</button>
@@ -215,6 +230,13 @@ function agentsView(data, st) {
     ${formEdition}
     ${formCreation}
   </div>`
+}
+
+function fmtValeurConsole(v) {
+  if (v === null || v === undefined) return ''
+  if (typeof v !== 'object') return String(v)
+  if (Array.isArray(v)) return v.map(fmtValeurConsole).filter(Boolean).join(', ')
+  return Object.entries(v).filter(([, x]) => x !== null && x !== undefined && x !== '').map(([k, x]) => k + ' : ' + fmtValeurConsole(x)).join(' · ')
 }
 
 function gatewayView(data) {
@@ -240,9 +262,14 @@ function gatewayView(data) {
       <small>Telegram par le gateway : ${reel.telegram ? `${esc(dash(reel.telegram.lifecycle))} · ${reel.telegram.connected ? 'connecté' : 'non connecté'} · ${esc(dash(reel.telegram.mode))} · jeton ${esc(dash(reel.telegram.tokenSource))}` : 'canal absent'} · sondé ${reel.at ? esc(whenDash(reel.at)) : DASH}</small>
       <small>Diagnostic : ${esc(errs.length ? errs.join(' · ') : (reel.version_erreur ? 'version: ' + reel.version_erreur : (reel.ok ? 'aucune erreur de sonde' : 'aucune erreur détaillée')))}</small>`}
     </article>` : `<p class="ecranEmpty">Moteur OpenClaw réel : non vérifié (sonde absente).</p>`
+  const outilsControle = Array.isArray(g.outils_controle) ? g.outils_controle : []
+  const outilsHtml = `<h4>Outils MCP exposés aux agents</h4>
+    <div class="consoleList" data-controle-outils>${outilsControle.map(o => `<article class="consoleJournal" data-controle-outil="${esc(o.nom || o.name || '')}"><div class="consoleTop"><b>${esc(dash(o.nom || o.name))}</b></div><small>${esc(dash(o.description))}</small></article>`).join('') || `<p class="ecranEmpty">Aucun outil de contrôle déclaré.</p>`}</div>`
   const lignesJournal = journal.map(j => `<article class="consoleJournal" data-console-journal="${esc(j.id)}">
     <div class="consoleTop"><b>${esc(actionLabel(j.action))}</b><span class="consoleBadge ${j.ok ? 'ok' : 'ko'}">${esc(j.ok ? 'ok' : 'échec')}</span></div>
-    <small>${esc(whenDash(j.at))} · ${esc(dash(j.auteur))}</small>
+    <small>${esc(whenDash(j.at))} · agent ${esc(dash(j.agent || j.auteur))}</small>
+    ${j.parametres ? `<small data-console-journal-parametres>Paramètres : ${esc(fmtValeurConsole(j.parametres) || DASH)}</small>` : ''}
+    ${j.resultat ? `<small data-console-journal-resultat>Résultat : ${esc(fmtValeurConsole(j.resultat) || DASH)}</small>` : ''}
     ${j.detail ? `<p>${esc(j.detail)}</p>` : ''}
   </article>`).join('')
   return `<div class="consoleStack" data-console-vue="gateway">
@@ -256,8 +283,40 @@ function gatewayView(data) {
       <div class="consoleBtns"><button type="button" class="consoleBtn primary" data-console-redemarrer-gateway>Redémarrer la gateway</button></div>
     </article>
     ${reelHtml}
+    ${outilsHtml}
     <h4>Journal récent</h4>
     <div class="consoleJournalList">${lignesJournal || `<p class="ecranEmpty">Aucun événement au journal pour le moment.</p>`}</div>
+  </div>`
+}
+
+function profilView(data) {
+  const p = data?.consoleProfil
+  if (!p) return `<p class="ecranEmpty">Lecture du profil OpenClaw… — en attente de la réponse serveur.</p>`
+  if (p.ok === false) return `<p class="errline" data-console-profil-erreur>${esc(dash(p.error || 'Profil OpenClaw indisponible.'))}</p>`
+  const r = p.resume || {}
+  const modeles = r.modeles_par_agent && typeof r.modeles_par_agent === 'object' ? r.modeles_par_agent : {}
+  const lignesModeles = Object.entries(modeles).map(([id, ref]) => `<li>${esc(id)} · ${esc(dash(ref))}</li>`).join('')
+  const sessions = r.sessions ? fmtValeurConsole(r.sessions) : DASH
+  const outils = r.outils ? fmtValeurConsole(r.outils) : DASH
+  const canaux = Array.isArray(r.canaux) && r.canaux.length ? r.canaux.join(', ') : 'aucun'
+  const texte = JSON.stringify(p.config || {}, null, 2)
+  return `<div class="consoleStack" data-console-vue="profil">
+    <article class="consoleCard" data-controle-profil-resume>
+      <div class="consoleTop"><b>Profil OpenClaw</b><span class="consoleBadge ok">${esc(dash(p.config_path))}</span></div>
+      <small data-controle-profil-modele>Modèle par défaut : ${esc(dash(r.modele_par_defaut))} · ${esc(countDash(r.agents))} entrée(s) agent</small>
+      <small data-controle-profil-sessions>Sessions : ${esc(sessions)}</small>
+      <small data-controle-profil-outils>Outils : ${esc(outils)}</small>
+      <small data-controle-profil-canaux>Canaux : ${esc(canaux)}</small>
+      <small>Modèles par agent : ${esc(lignesModeles ? '' : DASH)}</small>
+      ${lignesModeles ? `<ul class="consoleListSimple">${lignesModeles}</ul>` : ''}
+    </article>
+    <form class="consoleForm" data-console-form="profil" autocomplete="off">
+      <h4>Configuration complète (JSON validé avant écriture, sauvegarde horodatée)</h4>
+      <textarea class="consoleInput" name="json" rows="18" spellcheck="false" data-console-profil-json>${esc(texte)}</textarea>
+      <div class="consoleBtns">
+        <button type="button" class="consoleBtn primary" data-console-enregistrer-profil>Enregistrer le profil</button>
+      </div>
+    </form>
   </div>`
 }
 
@@ -268,6 +327,7 @@ export function consoleViewHtml(data, ui = null) {
   if (st.section === 'modeles') vue = modelesView(data, st)
   else if (st.section === 'agents') vue = agentsView(data, st)
   else if (st.section === 'gateway') vue = gatewayView(data)
+  else if (st.section === 'profil') vue = profilView(data)
   else vue = fournisseursView(data, st)
   return `${sectionsNav(st)}${messageHtml(st)}${vue}`
 }
@@ -301,6 +361,11 @@ function champ(form, name) {
 }
 function coches(form) {
   return [...(form?.querySelectorAll('input[name="outils"]:checked') || [])].map(x => x.value)
+}
+function permissionsCochees(form) {
+  const tous = form?.querySelectorAll ? form.querySelectorAll('input[name="permissions"]') : null
+  if (!tous || !tous.length || typeof tous[0]?.checked !== 'boolean') return null
+  return [...tous].filter(x => x.checked).map(x => x.value)
 }
 function trouverAgent(id) {
   const liste = consoleState.derniereDonnee?.consoleAgents?.agents || []
@@ -343,6 +408,8 @@ async function creerAgent(form) {
     nom: champ(form, 'nom'), role: champ(form, 'role'), bassin: champ(form, 'bassin'), modele: champ(form, 'modele'),
     outils: coches(form), budget: budget === '' ? null : Number(budget),
   }
+  const perms = permissionsCochees(form)
+  if (perms) body.permissions = perms
   if (parent) { body.parent = parent; if (!body.nom) body.nom = 'Sous-agent de ' + (trouverAgent(parent)?.nom || parent) }
   await lancer(async () => {
     const j = await post(parent ? 'agents/sous-agent' : 'agents/creer', body)
@@ -359,6 +426,8 @@ async function sauverAgentEdition(form) {
     id, nom: champ(form, 'nom'), role: champ(form, 'role'), bassin: champ(form, 'bassin'), modele: champ(form, 'modele'),
     outils: coches(form), budget: budget === '' ? null : Number(budget),
   }
+  const perms = permissionsCochees(form)
+  if (perms) body.permissions = perms
   await lancer(async () => {
     const j = await post('agents/configurer', body)
     consoleState.editionAgent = null
@@ -496,6 +565,17 @@ export async function handleConsoleClick(target) {
   if (sousA) {
     consoleState.section = 'agents'; consoleState.parent = sousA.dataset.consoleSousAgent; consoleState.editionAgent = null
     consoleState.message = ''; consoleState.busy = false; emit(false); return true
+  }
+  const enrProfil = closest('[data-console-enregistrer-profil]')
+  if (enrProfil) {
+    const form = enrProfil.closest('form')
+    const zone = form?.querySelector('[name="json"]')
+    const texte = zone ? String(zone.value ?? '') : ''
+    await lancer(async () => {
+      const j = await post('profil', { json: texte })
+      setMsg(j.message || 'Profil OpenClaw écrit.', true, true)
+    })
+    return true
   }
   if (closest('[data-console-redemarrer-gateway]')) {
     await lancer(async () => {

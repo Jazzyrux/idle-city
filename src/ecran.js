@@ -52,6 +52,7 @@ export const ECRAN_ROUTES = {
   consoleModeles: '/api/ville/console/modeles',
   consoleAgents: '/api/ville/console/agents',
   consoleGateway: '/api/ville/console/gateway',
+  consoleProfil: '/api/ville/console/profil',
 }
 
 const FICHE_LABELS = {
@@ -560,7 +561,7 @@ function ensureEcran() {
   dlg.addEventListener('change', e => { handleConsoleChange(e.target) })
   dlg.addEventListener('click', e => {
     const t = e.target
-    if (typeof t.closest === 'function' && t.closest('[data-console-section],[data-console-editer-fournisseur],[data-console-annuler-edition],[data-console-supprimer-fournisseur],[data-console-tester-fournisseur],[data-console-enregistrer-fournisseur],[data-console-tester-modele],[data-console-enregistrer-modele],[data-console-creer-agent],[data-console-configurer-agent],[data-console-annuler-edition-agent],[data-console-annuler-sous-agent],[data-console-enregistrer-agent-edition],[data-console-arreter-agent],[data-console-relancer-agent],[data-console-promouvoir-agent],[data-console-sous-agent],[data-console-redemarrer-gateway]')) {
+    if (typeof t.closest === 'function' && t.closest('[data-console-section],[data-console-editer-fournisseur],[data-console-annuler-edition],[data-console-supprimer-fournisseur],[data-console-tester-fournisseur],[data-console-enregistrer-fournisseur],[data-console-tester-modele],[data-console-enregistrer-modele],[data-console-creer-agent],[data-console-configurer-agent],[data-console-annuler-edition-agent],[data-console-annuler-sous-agent],[data-console-enregistrer-agent-edition],[data-console-arreter-agent],[data-console-relancer-agent],[data-console-promouvoir-agent],[data-console-sous-agent],[data-console-redemarrer-gateway],[data-console-enregistrer-profil]')) {
       e.stopPropagation(); void handleConsoleClick(t); return
     }
     const hudAct = t.closest('[data-hud-act]')
