@@ -815,8 +815,20 @@ async function villeOpenClawVue(db, env = null) {
   }
   const a2aRows = (await sql(db, 'SELECT * FROM agent_messages ORDER BY id DESC LIMIT 6').all()).results || []
   const a2a = a2aRows.reverse().map(r => ({ ...r, de_nom: names.get(r.de) || r.de, vers_nom: names.get(r.vers) || r.vers }))
+  let journalGateway = []
+  try {
+    const ctrl = env?.GATEWAY_CONTROL || null
+    let rows = null
+    if (typeof ctrl?.journalRecent === 'function') rows = await ctrl.journalRecent(30)
+    else rows = (await sql(db, 'SELECT id,at,action,detail,ok,auteur,parametres,resultat FROM ville_gateway_journal ORDER BY id DESC LIMIT 30').all()).results || []
+    const parse = v => { try { return typeof v === 'string' && v ? JSON.parse(v) : (v || null) } catch { return null } }
+    journalGateway = (rows || []).map(j => ({ id: j.id, at: j.at, action: j.action, detail: j.detail || '', agent: j.agent || j.auteur || null, auteur: j.auteur || j.agent || null, ok: j.ok === true || Number(j.ok) === 1, parametres: parse(j.parametres), resultat: parse(j.resultat) }))
+  } catch {}
+  const outilsControle = typeof VILLE_OPENCLAW_MCP_TOOLS !== 'undefined' && Array.isArray(VILLE_OPENCLAW_MCP_TOOLS)
+    ? VILLE_OPENCLAW_MCP_TOOLS.map(t => ({ nom: t.name, name: t.name, description: t.description, schema: t.inputSchema, annotations: t.annotations || null })) : []
   return {
     ok: true, at: Date.now(), canaux: canaux.canaux, reel,
+    outils_controle: outilsControle, journal_gateway: journalGateway,
     supervision: typeof env?.OPENCLAW_SUPERVISION === 'function' ? env.OPENCLAW_SUPERVISION() : null,
     counts: {
       canaux: canaux.total, canaux_branches: canaux.branches, canaux_verifies: canaux.canaux.filter(c => c.verifie).length,

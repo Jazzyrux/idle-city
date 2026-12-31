@@ -114,11 +114,18 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'gateway_etat', description: 'Consulter l’état réel de la gateway : fournisseurs, bassins direction et micro, modèle actif et journal récent.', parameters: { type: 'object', properties: {} } } },
     { type: 'function', function: { name: 'gateway_redemarrer', description: 'Redémarrer réellement la gateway : elle est reconstruite depuis la base et le redémarrage est inscrit au journal.', parameters: { type: 'object', properties: {} } } },
     { type: 'function', function: { name: 'modele_changer', description: 'Changer le fournisseur ou le modèle d’un bassin (direction payant ou micro gratuit) ; le choix est enregistré en base et la gateway rechargée.', parameters: { type: 'object', properties: { bassin: { type: 'string', enum: ['direction', 'micro'], description: 'Bassin à modifier.' }, modele: { type: 'string', description: 'Nom du modèle (facultatif : modèle actuel du fournisseur).' }, fournisseur: { type: 'string', description: 'Nom ou slug du fournisseur (facultatif : fournisseur actuel du bassin).' } }, required: ['bassin'] } } },
-    { type: 'function', function: { name: 'cle_ajouter', description: 'Ajouter une clé de fournisseur compatible OpenAI dans le coffre en base (jamais réaffichée) et recharger la gateway à chaud.', parameters: { type: 'object', properties: { nom: { type: 'string', description: 'Nom du fournisseur, ex. DeepSeek ou sandbase.' }, base_url: { type: 'string', description: 'Base URL compatible OpenAI, ex. https://api.deepseek.com.' }, modele: { type: 'string', description: 'Modèle par défaut du fournisseur.' }, cle: { type: 'string', description: 'Clé secrète ; rangée chiffrée au coffre, jamais réaffichée.' }, type: { type: 'string', enum: ['payant', 'gratuit'], description: 'payant pour la direction, gratuit pour le micro (déduit du nom si absent).' } }, required: ['nom', 'base_url', 'modele', 'cle'] } } },
+    { type: 'function', function: { name: 'cle_ajouter', description: 'Ajouter un fournisseur et sa clé après un test HTTP réel : si la clé est fausse, le code HTTP réel est renvoyé et rien n’est écrit ; si elle est valide, elle est rangée au coffre (jamais réaffichée) et la gateway rechargée.', parameters: { type: 'object', properties: { nom: { type: 'string', description: 'Nom du fournisseur.' }, slug: { type: 'string', description: 'Slug facultatif du fournisseur.' }, base_url: { type: 'string', description: 'Base URL compatible OpenAI.' }, modele: { type: 'string', description: 'Modèle par défaut du fournisseur.' }, cle: { type: 'string', description: 'Clé secrète ; testée puis rangée chiffrée au coffre, jamais réaffichée.' }, type: { type: 'string', enum: ['payant', 'gratuit'], description: 'payant pour la direction, gratuit pour le micro (déduit du nom si absent).' } }, required: ['nom', 'base_url', 'modele', 'cle'] } } },
+    { type: 'function', function: { name: 'fournisseur_changer', description: 'Changer de fournisseur primaire pour un agent précis (champ agent) ou pour toute la ville (agent absent ou ville). Enregistré en base, routeur rechargé et journalisé.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant de l’agent ; absent ou ville = toute la ville.' }, fournisseur: { type: 'string', description: 'Nom, slug ou id du fournisseur à utiliser en primaire.' }, modele: { type: 'string', description: 'Modèle du fournisseur (facultatif).' }, bassin: { type: 'string', enum: ['direction', 'micro'], description: 'Bassin facultatif.' } } } } },
+    { type: 'function', function: { name: 'fournisseur_essai', description: 'Remettre un fournisseur ou un compte en essai après un repos Retry-After : efface son repos dans la table des comptes, refait une mesure HTTP réelle et renvoie le code obtenu.', parameters: { type: 'object', properties: { fournisseur: { type: 'string', description: 'Nom, slug ou id du fournisseur.' }, compte: { type: 'string', description: 'Compte précis facultatif.' } }, required: ['fournisseur'] } } },
+    { type: 'function', function: { name: 'cle_remplacer', description: 'Remplacer la clé d’un fournisseur existant après un test HTTP réel : si la clé est fausse, le code HTTP réel est renvoyé et rien n’est écrit.', parameters: { type: 'object', properties: { fournisseur: { type: 'string', description: 'Nom, slug ou id du fournisseur.' }, cle: { type: 'string', description: 'Nouvelle clé secrète ; testée puis rangée au coffre.' }, modele: { type: 'string', description: 'Modèle facultatif associé au test.' }, compte: { type: 'string', description: 'Compte facultatif.' } }, required: ['fournisseur', 'cle'] } } },
+    { type: 'function', function: { name: 'cle_tester', description: 'Tester une clé ou un compte de fournisseur avec un vrai appel HTTP et renvoyer le code réel, sans rien écrire.', parameters: { type: 'object', properties: { fournisseur: { type: 'string', description: 'Nom, slug ou id du fournisseur existant.' }, nom: { type: 'string', description: 'Nom du fournisseur pour une clé candidate inconnue.' }, base_url: { type: 'string', description: 'Base URL facultative.' }, modele: { type: 'string', description: 'Modèle facultatif.' }, cle: { type: 'string', description: 'Clé candidate facultative ; sans clé, teste la clé du coffre.' }, compte: { type: 'string', description: 'Compte facultatif.' } } } } },
+    { type: 'function', function: { name: 'profil_openclaw_lire', description: 'Lire la configuration réelle du profil OpenClaw (modèle par agent, sessions, outils, canaux) avec secrets masqués.', parameters: { type: 'object', properties: {} } } },
+    { type: 'function', function: { name: 'profil_openclaw_ecrire', description: 'Écrire la configuration du profil OpenClaw après validation JSON et sauvegarde horodatée (config complète ou modifications partielles).', parameters: { type: 'object', properties: { config: { description: 'Configuration complète (objet JSON ou chaîne JSON).' }, modifications: { type: 'object', description: 'Modifications partielles fusionnées dans le profil.' }, json: { type: 'string', description: 'Configuration JSON sous forme de texte.' } } } } },
+    { type: 'function', function: { name: 'agent_droits', description: 'Élargir ou restreindre les droits d’un agent (outils, permissions) avec effet réel sur son profil.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant de l’agent.' }, outils: { type: 'array', items: { type: 'string' }, description: 'Liste complète des outils autorisés.' }, permissions: { type: 'array', items: { type: 'string' }, description: 'Liste complète des permissions.' }, ajouter_outils: { type: 'array', items: { type: 'string' } }, retirer_outils: { type: 'array', items: { type: 'string' } }, ajouter_permissions: { type: 'array', items: { type: 'string' } }, retirer_permissions: { type: 'array', items: { type: 'string' } } }, required: ['agent'] } } },
   ]
 }
-const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'navigateur_ouvrir', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'git_livrer', 'mission_router', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
-const VILLE_OC_OUTILS_PILOTAGE = ['gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter']
+const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'navigateur_ouvrir', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'git_livrer', 'mission_router', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter', 'fournisseur_changer', 'fournisseur_essai', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits']
+const VILLE_OC_OUTILS_PILOTAGE = ['gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter', 'fournisseur_changer', 'fournisseur_essai', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits']
 const VILLE_OC_OUTILS_DIRECTION = [...VILLE_OC_OUTILS_PILOTAGE, 'mission_router']
 
 // File d'attente par agent : deux demandes rapprochées passent l'une après l'autre, aucune n'est perdue.
@@ -391,27 +398,74 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     if (nom === 'gateway_etat') {
       const e = await controle.etat()
       const d = e?.resume?.direction, m = e?.resume?.micro
+      const version = e?.openclaw_reel?.version || e?.version || null
       const lignes = [
-        `Gateway : ${e?.actif ? 'active' : 'sans fournisseur actif'} · mode ${e?.mode || '—'} · source ${e?.source || '—'} · génération ${e?.generation ?? '—'}`,
+        `Gateway : ${e?.actif ? 'active' : 'sans fournisseur actif'} · mode ${e?.mode || '—'} · source ${e?.source || '—'} · génération ${e?.generation ?? '—'}${version ? ` · version ${version}` : ''}`,
         d ? `Direction : ${d.nom} / ${d.modele} · ${d.disponible ? 'clé prête' : 'clé absente'} · ${Number(d.appels) || 0} appel(s) · ${(Number(d.cout_usd) || 0).toFixed(6)} $` : 'Direction : —',
         m ? `Micro : ${(m.fournisseurs || []).join(' → ') || 'aucun fournisseur'} · ${Number(m.appels_gratuits) || 0} appel(s) gratuit(s) · ${Number(m.attentes) || 0} attente(s)` : 'Micro : —',
         e?.journal?.length ? `Dernier événement : ${e.journal[0].action} — ${e.journal[0].detail || ''}` : 'Aucun événement au journal.',
       ]
-      return { ok: true, resume: 'état de la gateway consulté', sortie: lignes.join('\n') }
+      return { ok: true, resume: 'état de la gateway consulté', sortie: lignes.join('\n'), version, etat: { actif: e?.actif ?? null, generation: e?.generation ?? null, mode: e?.mode ?? null, version, fournisseurs: e?.fournisseurs || null, resume: e?.resume || null } }
     }
     if (nom === 'gateway_redemarrer') {
       const e = await controle.restart(ch.id)
-      return { ok: true, resume: `gateway redémarrée (génération ${e?.generation ?? '—'})`, sortie: `${e?.message || 'Gateway redémarrée.'}${e?.resume?.direction ? ` Direction : ${e.resume.direction.nom} / ${e.resume.direction.modele}.` : ''}` }
+      let apres = null
+      try { apres = await controle.etat() } catch {}
+      const version = e?.openclaw_reel?.version || apres?.openclaw_reel?.version || e?.version || null
+      return { ok: true, resume: `gateway redémarrée (génération ${e?.generation ?? '—'})`, version, generation: e?.generation ?? null, etat_apres: { actif: apres?.actif ?? null, generation: apres?.generation ?? e?.generation ?? null, version, mode: apres?.mode ?? null }, sortie: `${e?.message || 'Gateway redémarrée.'}${version ? ` Version ${version}.` : ''}${e?.resume?.direction ? ` Direction : ${e.resume.direction.nom} / ${e.resume.direction.modele}.` : ''}` }
     }
     if (nom === 'modele_changer') {
       const r = await controle.modeleChangerOutil(args || {}, ch.id)
       if (!r?.ok) throw Error(r?.error || 'Changement de modèle impossible.')
-      return { ok: true, resume: r.resume || 'modèle changé', sortie: r.sortie || r.resume || 'Modèle changé.' }
+      return { ok: true, resume: r.resume || 'modèle changé', sortie: r.sortie || r.resume || 'Modèle changé.', generation: r.generation ?? null, bassin: r.bassin || null, fournisseur: r.fournisseur || null, modele: r.modele || null }
     }
     if (nom === 'cle_ajouter') {
       const r = await controle.cleAjouterOutil(args || {}, ch.id)
-      if (!r?.ok) throw Error(r?.error || 'Ajout de clé impossible.')
-      return { ok: true, resume: r.resume || 'clé ajoutée au coffre', sortie: r.sortie || r.resume || 'Clé ajoutée.' }
+      if (!r?.ok) throw Error((r?.error || 'Ajout de clé impossible.') + (r?.http ? ` (HTTP ${r.http})` : ''))
+      return { ok: true, resume: r.resume || 'clé ajoutée au coffre', sortie: r.sortie || r.resume || 'Clé ajoutée.', http: r.http ?? null, test: r.test || null }
+    }
+    if (nom === 'fournisseur_changer') {
+      if (typeof controle.fournisseurChanger !== 'function') throw Error('Changement de fournisseur indisponible.')
+      const r = await controle.fournisseurChanger(args || {}, ch.id)
+      if (!r?.ok) throw Error(r?.error || 'Changement de fournisseur impossible.')
+      return { ok: true, resume: r.resume || 'fournisseur primaire changé', sortie: r.sortie || r.resume || 'Fournisseur primaire changé.', fournisseur: r.fournisseur || null, agent: r.agent || null, portee: r.portee || null, generation: r.generation ?? null }
+    }
+    if (nom === 'fournisseur_essai') {
+      if (typeof controle.fournisseurEssai !== 'function') throw Error('Remise en essai indisponible.')
+      const r = await controle.fournisseurEssai(args || {}, ch.id)
+      if (!r?.ok) throw Error((r?.error || 'Remise en essai impossible.') + (r?.http ? ` (HTTP ${r.http})` : ''))
+      return { ok: true, resume: r.resume || 'fournisseur remis en essai', sortie: r.sortie || r.resume || 'Fournisseur remis en essai.', http: r.http ?? null, essai_ok: r.essai_ok ?? null, prochain_essai_at: r.prochain_essai_at || null }
+    }
+    if (nom === 'cle_remplacer') {
+      if (typeof controle.cleRemplacerOutil !== 'function') throw Error('Remplacement de clé indisponible.')
+      const r = await controle.cleRemplacerOutil(args || {}, ch.id)
+      if (!r?.ok) throw Error((r?.error || 'Remplacement de clé impossible.') + (r?.http ? ` (HTTP ${r.http})` : ''))
+      return { ok: true, resume: r.resume || 'clé remplacée', sortie: r.sortie || r.resume || 'Clé remplacée.', http: r.http ?? null, test: r.test || null, empreinte: r.empreinte || null }
+    }
+    if (nom === 'cle_tester') {
+      if (typeof controle.cleTesterOutil !== 'function') throw Error('Test de clé indisponible.')
+      const r = await controle.cleTesterOutil(args || {}, ch.id)
+      if (!r?.ok) throw Error((r?.error || 'Clé refusée.') + (r?.http ? ` (HTTP ${r.http})` : ''))
+      return { ok: true, resume: r.resume || `clé testée HTTP ${r.http}`, sortie: r.sortie || r.resume || `Clé testée HTTP ${r.http}.`, http: r.http ?? null, test: r.test || null }
+    }
+    if (nom === 'profil_openclaw_lire') {
+      if (typeof controle.profilLire !== 'function') throw Error('Lecture du profil OpenClaw indisponible.')
+      const r = await controle.profilLire(ch.id)
+      if (!r?.ok) throw Error(r?.error || 'Lecture du profil impossible.')
+      const agentsN = Object.keys(r.config?.agents?.entries || {}).length
+      return { ok: true, resume: r.resume || 'profil OpenClaw lu', sortie: `Profil ${r.config_path || '—'} · ${Object.keys(r.config || {}).length} section(s), ${agentsN} entrée(s) agent, ${(r.resume?.canaux || []).length} canal(aux).`, config_path: r.config_path || null }
+    }
+    if (nom === 'profil_openclaw_ecrire') {
+      if (typeof controle.profilEcrire !== 'function') throw Error('Écriture du profil OpenClaw indisponible.')
+      const r = await controle.profilEcrire(args || {}, ch.id)
+      if (!r?.ok) throw Error(r?.error || 'Écriture du profil impossible.')
+      return { ok: true, resume: r.resume_texte || r.message || 'profil OpenClaw écrit', sortie: r.resume_texte || r.message || 'Profil OpenClaw écrit.', backup: r.backup || null, config_path: r.config_path || null }
+    }
+    if (nom === 'agent_droits') {
+      if (typeof villeAgentDroitsModifier !== 'function') throw Error('Gestion des droits agent indisponible.')
+      const r = await villeAgentDroitsModifier(db, env, args || {}, ch.id)
+      if (!r?.ok) throw Error(r?.error || 'Modification des droits impossible.')
+      return { ok: true, resume: r.resume || 'droits mis à jour', sortie: r.sortie || r.resume || 'Droits mis à jour.', agent: r.agent || null }
     }
   }
   if (nom === 'competence' || nom.startsWith('competence_')) {
@@ -443,11 +497,27 @@ async function villeOcTracerEtape(db, ch, nom, args, resultat, { started, ms, se
   } catch {}
   return etapeId
 }
+async function villeOcJournaliserOutil(db, ch, nom, args, resultat, ok, at = Date.now()) {
+  try {
+    await db.prepare('CREATE TABLE IF NOT EXISTS ville_gateway_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, detail TEXT, ok INTEGER NOT NULL DEFAULT 1, auteur TEXT, parametres TEXT, resultat TEXT)').run()
+  } catch {}
+  const propreArgs = villeOcArgsTrace(args || {})
+  const res = { ok: ok !== false }
+  for (const k of ['resume', 'http', 'version', 'generation', 'fournisseur', 'agent', 'portee', 'bassin', 'modele', 'backup', 'config_path', 'prochain_essai_at', 'essai_ok', 'empreinte']) {
+    if (resultat?.[k] !== undefined && resultat[k] !== null && resultat[k] !== '') res[k] = resultat[k]
+  }
+  const detail = String(resultat?.resume || resultat?.sortie || (ok ? 'Action exécutée.' : 'Échec.')).slice(0, 800)
+  try {
+    await db.prepare('INSERT INTO ville_gateway_journal(at,action,detail,ok,auteur,parametres,resultat) VALUES(?,?,?,?,?,?,?)')
+      .bind(at, String(nom).slice(0, 80), detail, ok === false ? 0 : 1, String(ch.id || 'agent').slice(0, 60), JSON.stringify(propreArgs).slice(0, 2400), JSON.stringify(res).slice(0, 2400)).run()
+  } catch {}
+}
 async function villeOcAgentOutil(db, env, ch, nom, args, ctx = {}) {
   const started = Date.now()
-  let ok = false, sortie = '', resume = '', sousOutils = null
+  let ok = false, sortie = '', resume = '', sousOutils = null, resultatBrut = null
   try {
     const r = await villeOcExecuterOutil(db, env, ch, nom, args && typeof args === 'object' ? args : {}, ctx)
+    resultatBrut = r
     ok = r.ok !== false
     sortie = String(r.sortie ?? r.resume ?? '')
     resume = String(r.resume ?? sortie)
@@ -455,6 +525,10 @@ async function villeOcAgentOutil(db, env, ch, nom, args, ctx = {}) {
   } catch (e) {
     sortie = 'Échec : ' + String(e?.message || e).slice(0, 400)
     resume = sortie
+    resultatBrut = { ok: false, resume: sortie }
+  }
+  if (VILLE_OC_OUTILS_PILOTAGE.includes(nom) && nom !== 'gateway_redemarrer') {
+    await villeOcJournaliserOutil(db, ch, nom, args, { ...(resultatBrut || {}), resume: resultatBrut?.resume || resume }, ok, started)
   }
   const ms = Math.max(0, Date.now() - started)
   let executionId = null

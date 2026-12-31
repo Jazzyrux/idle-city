@@ -115,7 +115,7 @@ test('Taizi · « redémarre ta gateway et remets-toi en route » exécute réel
   assert.equal(journal[0].ok, true)
   assert.ok(journal.some(j => j.action === 'modele_change' && j.auteur === 'taizi' && j.ok))
   assert.ok(journal.some(j => j.action === 'cle_ajoutee' && j.auteur === 'taizi' && j.ok))
-  assert.equal(journal.some(j => j.action === 'gateway_etat'), false, 'consulter l’état n’écrit pas au journal')
+  assert.equal(journal.some(j => j.action === 'gateway_etat'), true, 'consulter l’état est journalisé')
 
   const avantAppel = requests.length
   const micro = await rt.gateway(0, [{ role: 'user', content: 'Veille' }], { agent: 'zaochao' })

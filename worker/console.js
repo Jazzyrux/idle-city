@@ -17,10 +17,20 @@ function villeConsoleSlug(text) {
 }
 function villeConsoleTexte(v, max = 200) { return String(v ?? '').trim().slice(0, max) }
 function villeConsoleOutilsDisponibles() {
+  const out = []
+  const vus = new Set()
+  const ajouter = (nom, description) => {
+    if (!nom || vus.has(nom)) return
+    vus.add(nom)
+    out.push({ nom, description: description || '' })
+  }
   try {
-    if (typeof villeOcAgentSchemas === 'function') return villeOcAgentSchemas().map(s => ({ nom: s.function.name, description: s.function.description }))
+    if (typeof villeOcAgentSchemas === 'function') for (const s of villeOcAgentSchemas()) ajouter(s.function?.name, s.function?.description)
   } catch {}
-  return []
+  try {
+    if (typeof VILLE_OPENCLAW_MCP_TOOLS !== 'undefined' && Array.isArray(VILLE_OPENCLAW_MCP_TOOLS)) for (const t of VILLE_OPENCLAW_MCP_TOOLS) ajouter(t.name, t.description)
+  } catch {}
+  return out
 }
 function villeConsoleOutilsListe(raw) {
   if (raw === undefined) return { fourni: false, liste: [] }
@@ -44,6 +54,29 @@ function villeConsoleBudget(raw) {
   if (!Number.isFinite(n) || n < 0) return { error: 'Budget invalide : nombre positif attendu.' }
   return { fourni: true, valeur: Math.round(n * 100) / 100 }
 }
+function villeConsolePermissionsListe(raw) {
+  if (raw === undefined) return { fourni: false, liste: [] }
+  let arr = raw
+  if (typeof arr === 'string') arr = arr.split(/[,\s]+/).map(x => x.trim()).filter(Boolean)
+  if (!Array.isArray(arr)) return { error: 'Permissions invalides : liste ou texte séparé par des virgules attendu.' }
+  if (arr.length > 60) return { error: 'Trop de permissions (60 maximum).' }
+  const out = []
+  for (const x of arr) {
+    const nom = villeConsoleTexte(x, 48).toLowerCase()
+    if (!nom) continue
+    if (!/^[a-z0-9_-]{1,40}$/.test(nom)) return { error: 'Permission invalide : ' + nom + '.' }
+    if (!out.includes(nom)) out.push(nom)
+  }
+  return { fourni: true, liste: out }
+}
+function villeConsoleOutilsControle() {
+  try {
+    if (typeof VILLE_OPENCLAW_MCP_TOOLS !== 'undefined' && Array.isArray(VILLE_OPENCLAW_MCP_TOOLS)) {
+      return VILLE_OPENCLAW_MCP_TOOLS.map(t => ({ nom: t.name, description: t.description, schema: t.inputSchema, annotations: t.annotations || null }))
+    }
+  } catch {}
+  return []
+}
 
 async function villeConsoleAgentsVue(db, env = {}) {
   await ensureVille(db)
@@ -66,15 +99,17 @@ async function villeConsoleAgentsVue(db, env = {}) {
     const actif = eq ? eq.statut === 'actif' : (c.actif !== false && c.retire !== true)
     const budgetBrut = c.budget
     const budget = budgetBrut !== null && budgetBrut !== undefined && budgetBrut !== '' && Number.isFinite(Number(budgetBrut)) ? Number(budgetBrut) : null
+    const permissions = Array.isArray(c.permissions) ? c.permissions.map(x => String(x)).filter(Boolean) : []
     return {
       id: c.id, nom: c.name || c.id, role: c.role || '', chef: Boolean(c.chef), kind: c.kind || 'agent', parent: c.parent || null,
       bureau: c.office || null, bassin, bassin_force: Boolean(bassinForce), bassin_origine: bassinForce ? 'agent' : 'role',
       modele: modeleBrut || 'auto', modele_effectif: modeleBrut || modeleDefaut || null,
-      outils: Array.isArray(c.outils) ? c.outils : [], budget, depense: depMap.get(c.id) || 0,
+      outils: Array.isArray(c.outils) ? c.outils : [], permissions, budget, depense: depMap.get(c.id) || 0,
       actif, etat: actif ? 'actif' : 'arrete', retire_motif: c.retireMotif || null,
       statut: c.status || null, at: c.createdAt || null, maj: c.updated || null,
     }
   })
+  const permsDispo = [...new Set(['chat', 'mission', 'schedule', 'delegate', ...agents.flatMap(a => a.permissions)])]
   const counts = {
     total: agents.length, actifs: agents.filter(a => a.actif).length, arretes: agents.filter(a => !a.actif).length,
     direction: agents.filter(a => a.bassin === 'direction').length, micro: agents.filter(a => a.bassin === 'micro').length,
@@ -82,6 +117,7 @@ async function villeConsoleAgentsVue(db, env = {}) {
   return {
     ok: true, at: Date.now(), agents, counts, bassins: ['direction', 'micro'],
     outils_disponibles: villeConsoleOutilsDisponibles(),
+    permissions_disponibles: permsDispo,
   }
 }
 
@@ -106,6 +142,8 @@ async function villeConsoleAgentCreer(db, env, data = {}, { type = 'agent' } = {
   if (outils.error) return { ok: false, status: 400, error: outils.error }
   const budget = villeConsoleBudget(data.budget)
   if (budget.error) return { ok: false, status: 400, error: budget.error }
+  const perms = villeConsolePermissionsListe(data.permissions)
+  if (perms.error) return { ok: false, status: 400, error: perms.error }
   const org = villeOrg()
   const parentRow = parent ? await getPersonnage(db, parent) : null
   const bureauChoisi = villeConsoleTexte(data.bureau, 60)
@@ -125,7 +163,8 @@ async function villeConsoleAgentCreer(db, env, data = {}, { type = 'agent' } = {
     actif: true, retire: false, parent: parent || null, kind, createdBy: 'proprietaire', createdAt: now,
     temperament: 'Créé depuis le gestionnaire d’agents.', speech: 'Direct, factuel, cite les résultats réels.',
     instruction: direct, directive: direct,
-    tools: ['documents', 'production', 'factions', 'edict'], connectors: ['observations'], permissions: ['chat', 'mission'],
+    tools: ['documents', 'production', 'factions', 'edict'], connectors: ['observations'],
+    permissions: perms.fourni ? perms.liste : ['chat', 'mission'],
     outils: outils.liste, budget: budget.valeur, model: modele,
     shift: office === 'nuit' ? 'night' : 'day', building: b?.building || 'Mairie', room: b?.room || 'Conseil',
     profile, glyph: kind === 'sous-agent' ? '↳' : '✦', pack: 'ville',
@@ -174,6 +213,11 @@ async function villeConsoleAgentConfigurer(db, env, data = {}) {
     const outils = villeConsoleOutilsListe(data.outils)
     if (outils.error) return { ok: false, status: 400, error: outils.error }
     patch.outils = outils.liste
+  }
+  if (data.permissions !== undefined) {
+    const perms = villeConsolePermissionsListe(data.permissions)
+    if (perms.error) return { ok: false, status: 400, error: perms.error }
+    patch.permissions = perms.liste
   }
   if (data.budget !== undefined) {
     const budget = villeConsoleBudget(data.budget)
@@ -229,6 +273,84 @@ async function villeConsoleAgentSousAgent(db, env, data = {}) {
   return await villeConsoleAgentCreer(db, env, { ...data, nom, parent, bassin: 'micro' }, { type: 'sous-agent' })
 }
 
+async function villeAgentDroitsModifier(db, env, data = {}, auteur = 'taizi') {
+  const id = villeConsoleTexte(data.id ?? data.agent, 60)
+  if (!id) return { ok: false, status: 400, error: 'Agent requis.' }
+  const ch = await getPersonnage(db, id)
+  if (!ch) return { ok: false, status: 404, error: 'Agent introuvable : ' + id }
+  const avant = { outils: Array.isArray(ch.outils) ? [...ch.outils] : [], permissions: Array.isArray(ch.permissions) ? [...ch.permissions] : [] }
+  const patch = {}
+  const dispo = villeConsoleOutilsDisponibles().map(o => o.nom)
+  const validerOutil = nom => {
+    const n = villeConsoleTexte(nom, 60)
+    if (!n) return null
+    if (dispo.length && !dispo.includes(n)) return { error: 'Outil inconnu : ' + n + '.' }
+    return { nom: n }
+  }
+  const listeOutils = (raw, existants = null) => {
+    if (raw === undefined) return { fourni: false, liste: existants || [] }
+    let arr = raw
+    if (typeof arr === 'string') arr = arr.split(',').map(x => x.trim()).filter(Boolean)
+    if (!Array.isArray(arr)) return { error: 'Outils invalides : liste attendue.' }
+    const out = []
+    for (const x of arr) {
+      const v = validerOutil(x)
+      if (v?.error) return { error: v.error }
+      if (v?.nom && !out.includes(v.nom)) out.push(v.nom)
+    }
+    return { fourni: true, liste: out }
+  }
+  if (data.outils !== undefined || data.ajouter_outils !== undefined || data.retirer_outils !== undefined || data.outils_ajouter !== undefined || data.outils_retirer !== undefined) {
+    const base = data.outils !== undefined ? listeOutils(data.outils) : { liste: avant.outils }
+    if (base.error) return { ok: false, status: 400, error: base.error }
+    const liste = [...base.liste]
+    for (const cle of ['ajouter_outils', 'outils_ajouter']) {
+      if (data[cle] === undefined) continue
+      const add = listeOutils(data[cle])
+      if (add.error) return { ok: false, status: 400, error: add.error }
+      for (const n of add.liste) if (!liste.includes(n)) liste.push(n)
+    }
+    for (const cle of ['retirer_outils', 'outils_retirer']) {
+      if (data[cle] === undefined) continue
+      const rem = listeOutils(data[cle])
+      if (rem.error) return { ok: false, status: 400, error: rem.error }
+      const set = new Set(rem.liste)
+      for (let i = liste.length - 1; i >= 0; i--) if (set.has(liste[i])) liste.splice(i, 1)
+    }
+    patch.outils = liste
+  }
+  if (data.permissions !== undefined || data.ajouter_permissions !== undefined || data.retirer_permissions !== undefined || data.permissions_ajouter !== undefined || data.permissions_retirer !== undefined) {
+    const base = data.permissions !== undefined ? villeConsolePermissionsListe(data.permissions) : { liste: avant.permissions }
+    if (base.error) return { ok: false, status: 400, error: base.error }
+    const liste = [...base.liste]
+    for (const cle of ['ajouter_permissions', 'permissions_ajouter']) {
+      if (data[cle] === undefined) continue
+      const add = villeConsolePermissionsListe(data[cle])
+      if (add.error) return { ok: false, status: 400, error: add.error }
+      for (const n of add.liste) if (!liste.includes(n)) liste.push(n)
+    }
+    for (const cle of ['retirer_permissions', 'permissions_retirer']) {
+      if (data[cle] === undefined) continue
+      const rem = villeConsolePermissionsListe(data[cle])
+      if (rem.error) return { ok: false, status: 400, error: rem.error }
+      const set = new Set(rem.liste)
+      for (let i = liste.length - 1; i >= 0; i--) if (set.has(liste[i])) liste.splice(i, 1)
+    }
+    patch.permissions = liste
+  }
+  if (!Object.keys(patch).length) return { ok: false, status: 400, error: 'Rien à modifier : fournissez outils et/ou permissions (ou ajouter/retirer).' }
+  await setPersonnage(db, id, patch)
+  try { if (typeof env?.GATEWAY_CONTROL?.refresh === 'function') await env.GATEWAY_CONTROL.refresh(null) } catch {}
+  const apres = await getPersonnage(db, id)
+  const apresVue = { outils: Array.isArray(apres?.outils) ? apres.outils : [], permissions: Array.isArray(apres?.permissions) ? apres.permissions : [] }
+  const resume = `Droits de ${ch.name || id} mis à jour : ${apresVue.outils.length} outil(s), ${apresVue.permissions.length} permission(s).`
+  return {
+    ok: true, agent: { id, nom: ch.name || id, ...apresVue }, avant, apres: apresVue, auteur,
+    resume, sortie: resume + ` Outils : ${apresVue.outils.join(', ') || 'tous par défaut'}. Permissions : ${apresVue.permissions.join(', ') || 'aucune'}.`,
+    message: resume,
+  }
+}
+
 async function villeConsoleApi(req, env, pathname, url) {
   const db = env.DB
   const path = pathname.replace(/^\/console/, '').replace(/\/+$/, '') || '/'
@@ -238,7 +360,17 @@ async function villeConsoleApi(req, env, pathname, url) {
     if (req.method === 'GET') {
       if (path === '/fournisseurs') { if (!controle) return villeConsoleJson({ ok: false, error: 'Contrôle de la gateway indisponible sur ce serveur.' }); return villeConsoleReponse(await controle.fournisseursVue()) }
       if (path === '/modeles') { if (!controle) return villeConsoleJson({ ok: false, error: 'Contrôle de la gateway indisponible sur ce serveur.' }); return villeConsoleReponse(await controle.modelesVue()) }
-      if (path === '/gateway') { if (!controle) return villeConsoleJson({ ok: false, error: 'Contrôle de la gateway indisponible sur ce serveur.' }); return villeConsoleReponse(typeof controle.etat === 'function' ? await controle.etat() : null) }
+      if (path === '/gateway') {
+        if (!controle) return villeConsoleJson({ ok: false, error: 'Contrôle de la gateway indisponible sur ce serveur.' })
+        const etat = typeof controle.etat === 'function' ? await controle.etat() : null
+        return villeConsoleReponse({ ...(etat && typeof etat === 'object' ? etat : { ok: false, error: 'État vide.' }), outils_controle: villeConsoleOutilsControle() })
+      }
+      if (path === '/profil') {
+        if (!controle) return villeConsoleJson({ ok: false, error: 'Contrôle de la gateway indisponible sur ce serveur.' }, 200)
+        if (typeof controle.profilLire !== 'function') return villeConsoleJson({ ok: false, error: 'Lecture du profil OpenClaw indisponible sur ce serveur.' }, 200)
+        const r = await controle.profilLire('proprietaire', { journaliser: false })
+        return villeConsoleReponse(r)
+      }
       if (path === '/agents') return villeConsoleReponse(await villeConsoleAgentsVue(db, env))
       return villeConsoleErreur('Route inconnue.', 404)
     }
@@ -254,6 +386,11 @@ async function villeConsoleApi(req, env, pathname, url) {
     if (path === '/modeles') { const c = besoinControle(); if (c) return c; return villeConsoleReponse(await controle.modeleEnregistrer(body, 'proprietaire')) }
     if (path === '/modeles/tester') { const c = besoinControle(); if (c) return c; return villeConsoleReponse(await controle.modeleTester(body, 'proprietaire')) }
     if (path === '/gateway/redemarrer') { const c = besoinControle(); if (c) return c; return villeConsoleReponse(await controle.restart('proprietaire')) }
+    if (path === '/profil') {
+      const c = besoinControle(); if (c) return c
+      if (typeof controle.profilEcrire !== 'function') return villeConsoleErreur('Écriture du profil OpenClaw indisponible sur ce serveur.', 503)
+      return villeConsoleReponse(await controle.profilEcrire(body, 'proprietaire'))
+    }
     if (path === '/agents/creer') return villeConsoleReponse(await villeConsoleAgentCreer(db, env, body, { type: 'agent' }))
     if (path === '/agents/configurer') return villeConsoleReponse(await villeConsoleAgentConfigurer(db, env, body))
     if (path === '/agents/arreter') return villeConsoleReponse(await villeConsoleAgentArreter(db, env, body))
@@ -270,5 +407,6 @@ if (typeof globalThis !== 'undefined') {
   globalThis.__villeConsoleTestHooks = {
     villeConsoleApi, villeConsoleAgentsVue, villeConsoleAgentCreer, villeConsoleAgentConfigurer,
     villeConsoleAgentArreter, villeConsoleAgentRelancer, villeConsoleAgentPromouvoir, villeConsoleAgentSousAgent,
+    villeAgentDroitsModifier, villeConsolePermissionsListe,
   }
 }
