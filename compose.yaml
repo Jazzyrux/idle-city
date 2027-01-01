@@ -4,18 +4,21 @@ services:
     build: .
     platform: linux/amd64
     restart: unless-stopped
+    user: "0:0"
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
       - donnees:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /opt/idle-city:/hote
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro
     environment:
       ATLAS_AUTO: "${ATLAS_AUTO:-0}"
       ATLAS_DATA_ROOT: "${ATLAS_DATA_ROOT:-/data}"
       IDLE_GGUF: "${IDLE_GGUF:-}"
+      GIT_SSH_COMMAND: "ssh -i /data/secrets/git_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts"
     shm_size: 512m
-    security_opt:
-      - no-new-privileges:true
-    cap_drop: [ALL]
     logging:
       driver: local
       options:
