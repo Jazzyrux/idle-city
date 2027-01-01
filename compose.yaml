@@ -18,6 +18,9 @@ services:
       ATLAS_DATA_ROOT: "${ATLAS_DATA_ROOT:-/data}"
       IDLE_GGUF: "${IDLE_GGUF:-}"
       GIT_SSH_COMMAND: "ssh -i /data/secrets/git_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: "safe.directory"
+      GIT_CONFIG_VALUE_0: "/hote"
     shm_size: 512m
     logging:
       driver: local
