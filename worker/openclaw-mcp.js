@@ -166,6 +166,19 @@ const VILLE_OPENCLAW_MCP_TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
+  {
+    name: 'ville_tache_supprimer',
+    description: "Supprimer des tâches de la ville par filtre explicite de début de titre et renvoyer les comptes avant/après et le nombre réel de lignes supprimées. Le préfixe de titre est un argument obligatoire ; aucune valeur de titre n'est figée dans le code.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        titre_prefixe: { type: 'string', description: 'Préfixe exact du titre : seules les lignes dont le titre commence par ce texte sont supprimées (obligatoire, non vide).' },
+        table: { type: 'string', enum: ['ville_taches', 'ville_edict_taches'], description: 'Table cible (défaut : ville_taches).' },
+      },
+      required: ['titre_prefixe'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  },
 ]
 
 function villeOpenClawMcpToken(env = null) {
@@ -201,7 +214,7 @@ async function villeMcpAssurerJournal(db) {
 function villeMcpResumeResultat(resultat) {
   const r = resultat && typeof resultat === 'object' ? resultat : { message: String(resultat ?? '') }
   const out = {}
-  for (const k of ['ok', 'message', 'resume', 'sortie', 'error', 'http', 'http_code', 'generation', 'version', 'agent', 'fournisseur', 'modele', 'bassin', 'portee', 'compte', 'backup', 'config_path', 'prochain_essai_at', 'essai_ok', 'ecriture', 'empreinte']) {
+  for (const k of ['ok', 'message', 'resume', 'sortie', 'error', 'http', 'http_code', 'generation', 'version', 'agent', 'fournisseur', 'modele', 'bassin', 'portee', 'compte', 'backup', 'config_path', 'prochain_essai_at', 'essai_ok', 'ecriture', 'empreinte', 'table', 'filtre', 'avant', 'apres', 'correspondantes_avant', 'correspondantes_apres', 'supprimees']) {
     if (r[k] !== undefined && r[k] !== null && r[k] !== '') out[k] = r[k]
   }
   if (r.test && typeof r.test === 'object') out.test = { ok: r.test.ok, http: r.test.http ?? null, erreur: r.test.erreur || null, ms: r.test.ms ?? null, modele: r.test.modele || null }
@@ -226,6 +239,33 @@ async function villeMcpJournaliser(db, { tool, args, resultat, ok, auteur, detai
       .bind(at, action, texte, ok === false ? 0 : 1, String(auteur || 'taizi').slice(0, 60), parametres, res).run()
     return ins?.meta?.last_row_id ?? null
   } catch { return null }
+}
+
+async function villeTacheSupprimer(db, args = {}) {
+  const prefixe = typeof args?.titre_prefixe === 'string' ? args.titre_prefixe : ''
+  if (!prefixe.trim()) return { ok: false, code: 'params', error: 'Préfixe de titre requis : titre_prefixe doit être un texte non vide.' }
+  if (prefixe.length > 500) return { ok: false, code: 'params', error: 'Préfixe de titre trop long (500 caractères maximum).' }
+  const table = args?.table === undefined || args?.table === null || args?.table === '' ? 'ville_taches' : String(args.table)
+  const cible = table === 'ville_taches'
+    ? { table: 'ville_taches', colonne: 'title' }
+    : table === 'ville_edict_taches'
+      ? { table: 'ville_edict_taches', colonne: 'titre' }
+      : null
+  if (!cible) return { ok: false, code: 'params', error: 'Table cible invalide : ville_taches ou ville_edict_taches attendue.' }
+  const compter = async () => Number((await sql(db, `SELECT COUNT(*) n FROM ${cible.table}`).first())?.n || 0)
+  const compterPrefixe = async () => Number((await sql(db, `SELECT COUNT(*) n FROM ${cible.table} WHERE substr(${cible.colonne},1,length(?))=?`, prefixe, prefixe).first())?.n || 0)
+  const avant = await compter()
+  const correspondantesAvant = await compterPrefixe()
+  const suppression = await sql(db, `DELETE FROM ${cible.table} WHERE substr(${cible.colonne},1,length(?))=?`, prefixe, prefixe).run()
+  const supprimees = Number(suppression?.meta?.changes ?? 0)
+  const apres = await compter()
+  const correspondantesApres = await compterPrefixe()
+  const resume = `${supprimees} tâche(s) supprimée(s) dans ${cible.table} (préfixe « ${prefixe.slice(0, 120)} ») : ${avant} → ${apres} ligne(s), ${correspondantesAvant} → ${correspondantesApres} correspondance(s).`
+  return {
+    ok: true, table: cible.table, filtre: { titre_prefixe: prefixe },
+    avant, apres, correspondantes_avant: correspondantesAvant, correspondantes_apres: correspondantesApres,
+    supprimees, resume, message: resume, sortie: resume,
+  }
 }
 
 async function villeMcpAppelerOutil(nom, args, env, auteur) {
@@ -350,7 +390,13 @@ async function villeOpenClawMcp(req, env) {
       const data = { tache: tacheId, message, texte: texte.slice(0, 500), at }
       return reply({ result: { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: false } })
     }
-    const data = await villeMcpAppelerOutil(tool.name, args, env, auteur)
+    let data
+    if (tool.name === 'ville_tache_supprimer') {
+      data = await villeTacheSupprimer(db, args)
+      if (data?.code === 'params') return reply({ error: { code: -32602, message: 'Invalid params : ' + data.error } })
+    } else {
+      data = await villeMcpAppelerOutil(tool.name, args, env, auteur)
+    }
     const ok = data?.ok !== false
     await villeMcpJournaliser(db, { tool: tool.name, args, resultat: data, ok, auteur })
     const texte = JSON.stringify(data)

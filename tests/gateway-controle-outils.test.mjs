@@ -86,7 +86,7 @@ test('Outils MCP · liste réelle, état et redémarrage journalisés avec agent
   try {
     const liste = await mcp(s.env, 'tools/list')
     const noms = liste.json.result.tools.map(t => t.name)
-    for (const n of ['ville_ordre_creer', 'ville_etat', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'fournisseur_changer', 'fournisseur_essai', 'cle_ajouter', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits']) {
+    for (const n of ['ville_ordre_creer', 'ville_etat', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'fournisseur_changer', 'fournisseur_essai', 'cle_ajouter', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits', 'ville_tache_supprimer']) {
       assert.ok(noms.includes(n), 'outil listé : ' + n)
     }
     const etat = await mcpCall(s.env, 'gateway_etat', {}, 'taizi')
@@ -368,11 +368,58 @@ test('Droits agent · outils et permissions élargis/restreints avec effet réel
     const vue = await worker.fetch(new Request('https://local/api/ville/openclaw'), s.env)
     const vj = await vue.json()
     assert.equal(vue.status, 200)
-    assert.ok(Array.isArray(vj.outils_controle) && vj.outils_controle.length === 13)
+    assert.ok(Array.isArray(vj.outils_controle) && vj.outils_controle.length === 14)
     assert.ok(vj.outils_controle.some(o => o.nom === 'agent_droits'))
     assert.ok(Array.isArray(vj.journal_gateway) && vj.journal_gateway.length >= 4)
     const entree = vj.journal_gateway.find(x => x.action === 'agent_droits')
     assert.ok(entree && entree.agent === 'taizi' && entree.parametres && entree.resultat && entree.at > 0)
+  } finally { rmSync(s.dir, { recursive: true, force: true }) }
+})
+
+test('Tâches · suppression par préfixe explicite, comptes avant/après et rien d’autre supprimé', async () => {
+  const s = await setup()
+  try {
+    const ajouter = (table, titre) => {
+      if (table === 'ville_edict_taches') return s.DB.prepare('INSERT INTO ville_edict_taches(titre,ordre,etat,auteur,cree,maj) VALUES(?,?,?,?,?,?)').bind(titre, titre, 'recue', 'taizi', Date.now(), Date.now()).run()
+      return s.DB.prepare("INSERT INTO ville_taches(personnage,title,every_minutes,status,due,created) VALUES(?,?,?,?,?,?)").bind('taizi', titre, 60, 'active', Date.now(), Date.now()).run()
+    }
+    for (const titre of ['Cycle alpha', 'Cycle alpha bis', 'Autre tâche', 'Préfixe Cycle alpha', 'Cycle alpha 100%']) ajouter('ville_taches', titre)
+    const totalAvant = rows(s.DB, 'SELECT COUNT(*) n FROM ville_taches')[0].n
+    const r = await mcpCall(s.env, 'ville_tache_supprimer', { titre_prefixe: 'Cycle alpha' }, 'taizi')
+    assert.equal(r.isError, false, JSON.stringify(r.raw))
+    assert.equal(r.data.ok, true)
+    assert.equal(r.data.table, 'ville_taches')
+    assert.equal(r.data.avant, totalAvant)
+    assert.equal(r.data.apres, totalAvant - 3)
+    assert.equal(r.data.supprimees, 3)
+    assert.equal(r.data.correspondantes_avant, 3)
+    assert.equal(r.data.correspondantes_apres, 0)
+    assert.equal(rows(s.DB, "SELECT COUNT(*) n FROM ville_taches WHERE title LIKE 'Cycle alpha%'")[0].n, 0)
+    assert.equal(rows(s.DB, "SELECT COUNT(*) n FROM ville_taches WHERE title IN ('Autre tâche','Préfixe Cycle alpha')")[0].n, 2, 'les autres tâches restent')
+    const j = rows(s.DB, "SELECT * FROM ville_gateway_journal WHERE action='ville_tache_supprimer' ORDER BY id DESC LIMIT 1")[0]
+    assert.ok(j && j.auteur === 'taizi' && j.ok === 1)
+    assert.equal(JSON.parse(j.resultat).supprimees, 3)
+    // Le filtre est littéral : « % » ne sert pas de joker SQL.
+    ajouter('ville_taches', 'Cycle alpha 100%')
+    const pct = await mcpCall(s.env, 'ville_tache_supprimer', { titre_prefixe: 'Cycle alpha 100%' }, 'taizi')
+    assert.equal(pct.data.supprimees, 1)
+    assert.equal(rows(s.DB, "SELECT COUNT(*) n FROM ville_taches WHERE title='Autre tâche'")[0].n, 1)
+    // Préfixe vide ou table inconnue : refus explicite, aucune suppression.
+    const avantRefus = rows(s.DB, 'SELECT COUNT(*) n FROM ville_taches')[0].n
+    const vide = await mcpCall(s.env, 'ville_tache_supprimer', { titre_prefixe: '   ' }, 'taizi')
+    assert.equal(vide.raw.error?.code, -32602)
+    const badTable = await mcpCall(s.env, 'ville_tache_supprimer', { titre_prefixe: 'Cycle', table: 'unknown' }, 'taizi')
+    assert.equal(badTable.raw.error?.code, -32602)
+    assert.equal(rows(s.DB, 'SELECT COUNT(*) n FROM ville_taches')[0].n, avantRefus, 'aucune suppression sur refus')
+    // Cible explicite ville_edict_taches : seules les lignes du préfixe sont supprimées.
+    for (const titre of ['Cycle edict', 'Cycle edict 2', 'Ordre conservé']) ajouter('ville_edict_taches', titre)
+    const edAnt = rows(s.DB, 'SELECT COUNT(*) n FROM ville_edict_taches')[0].n
+    const ed = await mcpCall(s.env, 'ville_tache_supprimer', { titre_prefixe: 'Cycle edict', table: 'ville_edict_taches' }, 'taizi')
+    assert.equal(ed.isError, false, JSON.stringify(ed.raw))
+    assert.equal(ed.data.supprimees, 2)
+    assert.equal(ed.data.avant, edAnt)
+    assert.equal(ed.data.apres, edAnt - 2)
+    assert.equal(rows(s.DB, "SELECT COUNT(*) n FROM ville_edict_taches WHERE titre='Ordre conservé'")[0].n, 1)
   } finally { rmSync(s.dir, { recursive: true, force: true }) }
 })
 
@@ -392,7 +439,7 @@ test('Profil OpenClaw · modèle par agent, fournisseur primaire et droits outil
       ],
       mcpTools: worker.openclawMcpTools?.() || [],
     })
-    assert.equal(worker.openclawMcpTools().length, 13)
+    assert.equal(worker.openclawMcpTools().length, 14)
     const e = res.config.agents.entries
     assert.equal(e.nadia.model.primary, 'micro_sand-base/sand-model', 'un agent micro garde le fournisseur gratuit, jamais le payant')
     assert.deepEqual(e.nadia.tools, { allow: ['read', 'web_search', 'idle-ville__gateway_etat'] })

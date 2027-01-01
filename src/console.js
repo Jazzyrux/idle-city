@@ -26,7 +26,7 @@ const ACTION_LABELS = {
   rechargement: 'Rechargement de la gateway', mesure_fournisseurs: 'Mesure des fournisseurs', profil_lu: 'Profil OpenClaw lu', profil_ecrit: 'Profil OpenClaw écrit',
   gateway_etat: 'État de la gateway lu', gateway_redemarrer: 'Redémarrage de la gateway', modele_changer: 'Modèle changé', cle_ajouter: 'Ajout de clé', cle_remplacer: 'Remplacement de clé',
   fournisseur_changer: 'Fournisseur primaire changé', fournisseur_essai: 'Fournisseur remis en essai', profil_openclaw_lire: 'Profil OpenClaw lu', profil_openclaw_ecrire: 'Profil OpenClaw écrit',
-  agent_droits: 'Droits agent modifiés',
+  agent_droits: 'Droits agent modifiés', ville_tache_supprimer: 'Tâches supprimées',
 }
 const actionLabel = a => ACTION_LABELS[a] || String(a || '').replaceAll('_', ' ') || DASH
 

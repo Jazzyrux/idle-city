@@ -75,7 +75,7 @@ test('MCP Idle City · jeton obligatoire, outils listés et vrai ordre créé av
   assert.equal(notif.status, 202)
   const list = await (await post({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }, MCP_TOKEN)).json()
   const noms = list.result.tools.map(t => t.name)
-  assert.deepEqual(noms, ['ville_ordre_creer', 'ville_etat', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'fournisseur_changer', 'fournisseur_essai', 'cle_ajouter', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits'])
+  assert.deepEqual(noms, ['ville_ordre_creer', 'ville_etat', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'fournisseur_changer', 'fournisseur_essai', 'cle_ajouter', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits', 'ville_tache_supprimer'])
   const call = await (await post({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ville_ordre_creer', arguments: { texte: 'organise une fête de quartier demain' } } }, MCP_TOKEN)).json()
   assert.equal(call.result.isError, false, 'création MCP : ' + JSON.stringify(call.result))
   const out = JSON.parse(call.result.content[0].text)

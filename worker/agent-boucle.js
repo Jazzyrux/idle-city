@@ -122,10 +122,11 @@ function villeOcAgentSchemas() {
     { type: 'function', function: { name: 'profil_openclaw_lire', description: 'Lire la configuration réelle du profil OpenClaw (modèle par agent, sessions, outils, canaux) avec secrets masqués.', parameters: { type: 'object', properties: {} } } },
     { type: 'function', function: { name: 'profil_openclaw_ecrire', description: 'Écrire la configuration du profil OpenClaw après validation JSON et sauvegarde horodatée (config complète ou modifications partielles).', parameters: { type: 'object', properties: { config: { description: 'Configuration complète (objet JSON ou chaîne JSON).' }, modifications: { type: 'object', description: 'Modifications partielles fusionnées dans le profil.' }, json: { type: 'string', description: 'Configuration JSON sous forme de texte.' } } } } },
     { type: 'function', function: { name: 'agent_droits', description: 'Élargir ou restreindre les droits d’un agent (outils, permissions) avec effet réel sur son profil.', parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Identifiant de l’agent.' }, outils: { type: 'array', items: { type: 'string' }, description: 'Liste complète des outils autorisés.' }, permissions: { type: 'array', items: { type: 'string' }, description: 'Liste complète des permissions.' }, ajouter_outils: { type: 'array', items: { type: 'string' } }, retirer_outils: { type: 'array', items: { type: 'string' } }, ajouter_permissions: { type: 'array', items: { type: 'string' } }, retirer_permissions: { type: 'array', items: { type: 'string' } } }, required: ['agent'] } } },
+    { type: 'function', function: { name: 'ville_tache_supprimer', description: 'Supprimer des tâches d’une table de la ville dont le titre commence par un préfixe explicite fourni en argument, et renvoyer les comptes avant/après et le nombre réel de lignes supprimées.', parameters: { type: 'object', properties: { titre_prefixe: { type: 'string', description: 'Préfixe exact du titre (obligatoire, non vide).' }, table: { type: 'string', enum: ['ville_taches', 'ville_edict_taches'], description: 'Table cible (défaut : ville_taches).' } }, required: ['titre_prefixe'] } } },
   ]
 }
-const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'navigateur_ouvrir', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'git_livrer', 'mission_router', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter', 'fournisseur_changer', 'fournisseur_essai', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits']
-const VILLE_OC_OUTILS_PILOTAGE = ['gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter', 'fournisseur_changer', 'fournisseur_essai', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits']
+const VILLE_OC_OUTILS_NOMS = ['lire_fichier', 'ecrire_fichier', 'lister_fichiers', 'executer_commande', 'recherche_web', 'lire_page', 'navigateur_ouvrir', 'memoire_ecrire', 'memoire_lire', 'sous_agent', 'competence', 'workflow', 'git_livrer', 'mission_router', 'gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter', 'fournisseur_changer', 'fournisseur_essai', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits', 'ville_tache_supprimer']
+const VILLE_OC_OUTILS_PILOTAGE = ['gateway_etat', 'gateway_redemarrer', 'modele_changer', 'cle_ajouter', 'fournisseur_changer', 'fournisseur_essai', 'cle_remplacer', 'cle_tester', 'profil_openclaw_lire', 'profil_openclaw_ecrire', 'agent_droits', 'ville_tache_supprimer']
 const VILLE_OC_OUTILS_DIRECTION = [...VILLE_OC_OUTILS_PILOTAGE, 'mission_router']
 
 // File d'attente par agent : deux demandes rapprochées passent l'une après l'autre, aucune n'est perdue.
@@ -392,6 +393,12 @@ async function villeOcExecuterOutil(db, env, ch, nom, args, ctx = {}) {
     if (typeof villeEdictRunSafe === 'function') setTimeout(() => { villeEdictRunSafe(db, env, tacheId, texte).catch(() => {}) }, 0)
     return { ok: true, resume: `tâche réelle n°${tacheId} créée et routée aux ministères (zhongshu → menxia → shangshu)`, sortie: `Tâche réelle n°${tacheId} enregistrée dans la ville : « ${mission.slice(0, 200)} ». Elle est routée aux ministères : zhongshu planifie, menxia contrôle, shangshu distribue.` }
   }
+  if (nom === 'ville_tache_supprimer') {
+    if (typeof villeTacheSupprimer !== 'function') throw Error('Suppression de tâches indisponible.')
+    const r = await villeTacheSupprimer(db, args || {})
+    if (!r?.ok) throw Error(r?.error || 'Suppression de tâches impossible.')
+    return { ok: true, resume: r.resume || 'tâches supprimées', sortie: r.resume || 'Tâches supprimées.', table: r.table, filtre: r.filtre, avant: r.avant, apres: r.apres, correspondantes_avant: r.correspondantes_avant, correspondantes_apres: r.correspondantes_apres, supprimees: r.supprimees }
+  }
   if (VILLE_OC_OUTILS_PILOTAGE.includes(nom)) {
     const controle = env?.GATEWAY_CONTROL
     if (!controle) throw Error('Contrôle de la gateway indisponible sur ce serveur.')
@@ -503,7 +510,7 @@ async function villeOcJournaliserOutil(db, ch, nom, args, resultat, ok, at = Dat
   } catch {}
   const propreArgs = villeOcArgsTrace(args || {})
   const res = { ok: ok !== false }
-  for (const k of ['resume', 'http', 'version', 'generation', 'fournisseur', 'agent', 'portee', 'bassin', 'modele', 'backup', 'config_path', 'prochain_essai_at', 'essai_ok', 'empreinte']) {
+  for (const k of ['resume', 'http', 'version', 'generation', 'fournisseur', 'agent', 'portee', 'bassin', 'modele', 'backup', 'config_path', 'prochain_essai_at', 'essai_ok', 'empreinte', 'table', 'supprimees', 'avant', 'apres']) {
     if (resultat?.[k] !== undefined && resultat[k] !== null && resultat[k] !== '') res[k] = resultat[k]
   }
   const detail = String(resultat?.resume || resultat?.sortie || (ok ? 'Action exécutée.' : 'Échec.')).slice(0, 800)

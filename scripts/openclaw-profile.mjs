@@ -39,6 +39,7 @@ Outils MCP Idle City disponibles dans ta liste réelle (sans approbation supplé
 - \`idle-ville__profil_openclaw_lire\`, \`idle-ville__profil_openclaw_ecrire\` : lire et écrire la configuration du profil OpenClaw (JSON validé, sauvegarde horodatée).
 - \`idle-ville__agent_droits\` : élargir ou restreindre les outils et permissions d'un agent (effet réel sur son profil).
 - \`idle-ville__ville_etat\`, \`idle-ville__ville_ordre_creer\` : état de la ville et création d'ordre réel.
+- \`idle-ville__ville_tache_supprimer\` : supprimer des tâches d'une table de la ville par préfixe explicite de titre (argument \`titre_prefixe\`, \`table\` facultative) et obtenir les comptes avant/après et le nombre réellement supprimé.
 
 Chaque appel d'outil de contrôle est journalisé (agent, action, paramètres, résultat, horodatage) et visible à l'écran.
 Un succès n'est annoncé que si l'outil a réellement réussi ; sinon, donne le message d'erreur réel (et le code HTTP s'il y en a un).
