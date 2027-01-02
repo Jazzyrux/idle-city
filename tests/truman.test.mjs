@@ -634,3 +634,24 @@ test('Ville autonome · pénurie, employé absent et budget insuffisant sont exp
   assert.match(ficheTram, /arrêté · Conductrice absente/)
   assert.ok(!/undefined|NaN/.test(ficheTram))
 })
+
+test('Ville autonome · un retard accumulé ne bloque pas la boucle et garde sa progression', async () => {
+  const DB = openDB(':memory:')
+  const snap = await getEtat(DB)
+  const base = snap.horloge.epoch
+  const monde = JSON.parse(DB.prepare("SELECT valeur FROM truman_state WHERE cle='monde'").first().valeur)
+  const depart = base - 400 * 120000
+  monde.economie.dernierCycle = depart
+  DB.prepare("UPDATE truman_state SET valeur=? WHERE cle='monde'").bind(JSON.stringify(monde)).run()
+  const plan = DB.prepare("EXPLAIN QUERY PLAN SELECT COALESCE(SUM(montant),0) s FROM ville_economie WHERE circuit='quartier' AND compte=?").all().results
+    .map(r => r.detail).join(' ')
+  assert.match(plan, /idx_ville_economie_circuit_compte/, 'le solde par compte utilise l’index composite')
+  const t0 = performance.now()
+  await worker.trumanTick(DB, base, { budgetMs: 20 })
+  const ecoule = performance.now() - t0
+  assert.ok(ecoule < 1500, 'tick borné par le budget réel : ' + Math.round(ecoule) + ' ms')
+  const apres = JSON.parse(DB.prepare("SELECT valeur FROM truman_state WHERE cle='monde'").first().valeur)
+  assert.ok(apres.economie.dernierCycle > depart, 'la progression du rattrapage est enregistrée')
+  assert.ok(apres.economie.dernierCycle < base, 'le rattrapage rend la main sans rejouer tout le retard')
+  assert.equal(DB.prepare("SELECT COUNT(*) n FROM truman_state WHERE cle='verrou' AND maj=0").first().n, 1, 'verrou libéré en fin de tick')
+})

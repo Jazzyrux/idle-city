@@ -71,6 +71,9 @@ const TRUMAN_RESEAU_INITIAL = 55
 const TRUMAN_RESEAU_REQUIS = 60
 const TRUMAN_RESEAU_EXTENSION = 70
 const TRUMAN_VERROU_BAIL_MS = 60000
+// Budget réel d'un tick : même avec un retard accumulé, la boucle rend la main
+// régulièrement pour que les requêtes HTTP restent servies.
+const TRUMAN_TICK_BUDGET_MS = 150
 
 const TRUMAN_RUES = {
   chaussees: [
@@ -1120,15 +1123,28 @@ async function villeTrumanTick(db, now = Date.now(), options = {}) {
   const verrou = options.sansVerrou ? { owner: 'test', valeur: '' } : await trumanVerrouAcquerir(db, now)
   if (!verrou) return await trumanLireMonde(db, now)
   globalThis.__trumanTickEnCours = true
+  let transactionOuverte = false
   try {
-    return await villeTrumanTickCorps(db, now)
+    // Toutes les écritures du tick sont regroupées dans une transaction : sans cela,
+    // chaque INSERT ouvrait sa propre transaction SQLite et un cycle de 2 min simulées
+    // bloquait la boucle d'événements pendant près d'une seconde.
+    if (typeof db.exec === 'function') {
+      try { db.exec('BEGIN IMMEDIATE'); transactionOuverte = true } catch {}
+    }
+    const resultat = await villeTrumanTickCorps(db, now, { budgetMs: options.budgetMs })
+    if (transactionOuverte) { db.exec('COMMIT'); transactionOuverte = false }
+    return resultat
+  } catch (error) {
+    if (transactionOuverte) { try { db.exec('ROLLBACK') } catch {} }
+    throw error
   } finally {
     globalThis.__trumanTickEnCours = false
     if (!options.sansVerrou) await trumanVerrouLiberer(db, verrou)
   }
 }
 
-async function villeTrumanTickCorps(db, now = Date.now()) {
+async function villeTrumanTickCorps(db, now = Date.now(), { budgetMs = TRUMAN_TICK_BUDGET_MS } = {}) {
+  const echeance = Date.now() + Math.max(1, Number(budgetMs) || TRUMAN_TICK_BUDGET_MS)
   const monde = await trumanLireMonde(db, now)
   const sim = trumanSim(monde, now)
   let modifie = false
@@ -1158,7 +1174,7 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
   // 2. Économie du quartier : cycles de 2 min simulées (salaires, loyers, repas, impôts, dotations).
   {
     let steps = 0
-    while (monde.economie.dernierCycle + TRUMAN_ECO_CYCLE_MS <= now && steps < 400) {
+    while (monde.economie.dernierCycle + TRUMAN_ECO_CYCLE_MS <= now && steps < 400 && Date.now() < echeance) {
       const t = monde.economie.dernierCycle + TRUMAN_ECO_CYCLE_MS
       await trumanCycleEconomique(db, monde, t)
       modifie = true
@@ -1174,6 +1190,7 @@ async function villeTrumanTickCorps(db, now = Date.now()) {
     let nextReappro = cafe.dernierReappro + TRUMAN_REAPPRO_MS
     let steps = 0
     while (steps < 320) {
+      if (Date.now() >= echeance) break
       const t = Math.min(nextAuto, nextReappro)
       if (t > now) break
       const simT = trumanSim(monde, t)
