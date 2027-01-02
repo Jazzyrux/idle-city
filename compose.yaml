@@ -18,7 +18,7 @@ services:
       ATLAS_DATA_ROOT: "${ATLAS_DATA_ROOT:-/data}"
       IDLE_GGUF: "${IDLE_GGUF:-}"
       COMPOSE_PROJECT_NAME: "atlas"
-      COMPOSE_FILE: "/opt/idle-city/compose.yaml"
+      COMPOSE_FILE: "/hote/compose.yaml"
       GIT_SSH_COMMAND: "ssh -i /data/secrets/git_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts"
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: "safe.directory"
